@@ -208,6 +208,33 @@ pub fn build_test_receipt_escpos(store_name: &str, store_phone: &str, cfg: &Rece
     buf
 }
 
+/// QR menu table card ("QR'ni chop etish", cafe module `qr_menu`): shop name, a big native QR code of the public menu
+/// URL, "Menyuni ko'rish uchun skanerlang" and the URL itself (for typing). ESC/POS only: a TSPL receipt printer drops
+/// QR blocks, so the caller must not send this there (see [`tspl_receipts_enabled`]). Never opens the till.
+pub fn build_qr_menu_card_escpos(store_name: &str, url: &str, cfg: &ReceiptConfig) -> Vec<u8> {
+    let _enc = EncGuard::set(cfg.encoding);
+    let mut buf: Vec<u8> = vec![0x1B, 0x40];
+    buf.extend_from_slice(cfg.encoding.init_bytes());
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01]); // centre
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x11]); // bold, double width + height
+    push_ascii_line(&mut buf, store_name.trim());
+    buf.extend_from_slice(&[0x1D, 0x21, 0x00]);
+    push_ascii_line(&mut buf, "MENYU");
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    buf.push(b'\n');
+    // Short URLs: 8-dot modules (a version 3-4 symbol is ~260 dots, fits 58 mm paper) so phones read it from afar.
+    let module = if url.len() <= 80 { 8 } else { 0 };
+    push_qr_with_module(&mut buf, url.trim(), module);
+    buf.push(b'\n');
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    push_ascii_line(&mut buf, "Menyuni ko'rish uchun skanerlang");
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    push_ascii_line(&mut buf, url.trim());
+    buf.extend_from_slice(b"\n\n\n");
+    finish_receipt(&mut buf, cfg, false);
+    buf
+}
+
 /// The picker has room for this many printers; the printer name can always be typed by hand.
 const MAX_LISTED_PRINTERS: usize = 8;
 
@@ -562,6 +589,11 @@ static TSPL_RECEIPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 pub fn set_tspl_receipts(on: bool) {
     TSPL_RECEIPTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True when receipts are converted to TSPL (`printer_language` = `tspl`): such a printer drops ESC/POS QR codes.
+pub fn tspl_receipts_enabled() -> bool {
+    TSPL_RECEIPTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn usb_direct_enabled() -> bool {
@@ -963,6 +995,11 @@ fn send_raw_windows(printer_name: &str, data: &[u8]) -> Result<u32, String> {
 
 /// Native ESC/POS QR code (GS ( k), centered by the caller. Skips URLs the printer cannot hold.
 fn push_qr(buf: &mut Vec<u8>, data: &str) {
+    push_qr_with_module(buf, data, 0);
+}
+
+/// [`push_qr`] with an explicit module size in dots (1..=16); 0 = by payload length.
+fn push_qr_with_module(buf: &mut Vec<u8>, data: &str, module: u8) {
     let bytes = data.as_bytes();
     if bytes.is_empty() || bytes.len() > 700 {
         return;
@@ -970,7 +1007,15 @@ fn push_qr(buf: &mut Vec<u8>, data: &str) {
     let len = bytes.len() + 3;
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]); // model 2
     // Module size shrinks with the payload so the symbol stays within a 58 mm (384 dot) receipt.
-    let module = if bytes.len() <= 150 { 6 } else if bytes.len() <= 350 { 4 } else { 3 };
+    let module = if (1..=16).contains(&module) {
+        module
+    } else if bytes.len() <= 150 {
+        6
+    } else if bytes.len() <= 350 {
+        4
+    } else {
+        3
+    };
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, module]);
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]); // error correction M
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, (len & 0xFF) as u8, (len >> 8) as u8, 0x31, 0x50, 0x30]);
@@ -1232,6 +1277,24 @@ mod safety_tests {
         assert!(t(12_000, 1).contains("\"4\",0,1,1,\"12 000 so'm\""));
         assert!(t(1_250_000, 1).contains("\"3\",0,1,1,\"1 250 000 so'm\""));
         assert!(t(12_000, 0).contains("\"3\",0,1,1,\"12 000 so'm\""));
+    }
+
+    #[test]
+    fn qr_menu_card_has_store_name_big_qr_and_hint_without_drawer_kick() {
+        let mut cfg = ReceiptConfig::default();
+        cfg.drawer = true;
+        let url = "https://pos.baribiz.uz/menu/0123456789abcdef0123456789abcdef";
+        let b = build_qr_menu_card_escpos("Oqtepa", url, &cfg);
+        let text = String::from_utf8_lossy(&b);
+        assert!(text.contains("Oqtepa"));
+        assert!(text.contains("Menyuni ko'rish uchun skanerlang"));
+        assert!(text.contains(url));
+        // module size 8 for a short URL, the URL itself is the QR payload (len + 3 in pL pH)
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 8]));
+        let n = url.len() + 3;
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, (n & 0xFF) as u8, (n >> 8) as u8, 0x31, 0x50, 0x30]));
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]));
+        assert!(!b.ends_with(&DRAWER_KICK));
     }
 
     #[test]
