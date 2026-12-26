@@ -1,0 +1,197 @@
+// Bonus / keshbek (4-bosqich): kassadagi telefon oynasi va sozlash qiymatlari. Rust: `callbacks/cafe_loyalty.rs`,
+// DB: `cafe/loyalty.rs`. Do'kon rejimida yoki modul o'chiq bo'lsa `enabled = false`: hech narsa ko'rinmaydi.
+import { Theme } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+
+export global CafeLoyalty {
+    // Kassa (kafe + "Bonus (keshbek)" moduli)
+    in-out property <bool> enabled: false;
+    in-out property <bool> attached: false;      // faol chekka mijoz biriktirilgan
+    in-out property <bool> using: false;         // "bonus bilan to'lash" tanlangan
+    in-out property <string> chip-text: "";      // "90 123 45 67" ("" = biriktirilmagan)
+    in-out property <string> bonus-text: "";     // jamidagi "-4 000 so'm" ("" = qator ko'rinmaydi)
+
+    // Telefon oynasi
+    in-out property <bool> popup-open: false;
+    in-out property <string> phone-text: "";     // "90 123 45 67" (terilgan qismi)
+    in-out property <bool> found: false;         // 9 ta raqam to'g'ri, balans o'qildi
+    in-out property <bool> can-spend: false;
+    in-out property <string> balance-text: "";
+    in-out property <string> cap-text: "";
+    in-out property <string> popup-error: "";
+    callback open();
+    callback key(string);
+    callback attach(bool);                       // true = bonus bilan to'lash, false = faqat yig'ish
+    callback detach();
+    callback close();
+
+    // Sozlash oynasi (Biznes turi va modullar): modul qoralamada yoqilgan bo'lsa ko'rinadi
+    in-out property <bool> module-on: false;
+    in-out property <int> pct: 5;                // keshbek, % (0..20)
+    in-out property <int> min-sale: 0;           // eng kam xarid, so'm (0 = har qanday)
+    in-out property <int> max-share: 50;         // chekning necha foizi bonus bilan (0..100)
+}
+
+component LKey inherits Rectangle {
+    in property <string> label;
+    callback pressed();
+    height: 56px;
+    horizontal-stretch: 1;
+    border-radius: 12px;
+    background: lk-ta.pressed ? Theme.k-green-soft : Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: Theme.k-border;
+    lk-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pressed(); } }
+    if root.label != "back" && root.label != "clear": Text { text: root.label; font-size: 22px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+    if root.label == "clear": Text { text: "C"; font-size: 20px; font-weight: 800; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+    if root.label == "back": Icon { name: "backspace"; size: 24px; icon-color: Theme.k-text; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+}
+
+component LButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 52px;
+    border-radius: 12px;
+    background: root.primary ? (root.enabled ? Theme.k-green : Theme.k-off-bg) : Theme.k-key-bg;
+    border-width: root.primary ? 0px : 1.5px;
+    border-color: Theme.k-border;
+    opacity: root.enabled ? 1.0 : 0.6;
+    TouchArea { mouse-cursor: pointer; enabled: root.enabled; clicked => { root.clicked(); } }
+    Text {
+        width: parent.width - 16px;
+        x: 8px;
+        height: parent.height;
+        text: root.label;
+        font-size: 14px;
+        font-weight: 800;
+        color: root.primary ? (root.enabled ? #FFFFFF : Theme.k-muted) : Theme.k-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+export component CafeLoyaltyPopup inherits Rectangle {
+    background: #131B268C;
+    TouchArea { clicked => { CafeLoyalty.close(); } }
+
+    Rectangle {
+        width: Math.min(700px, parent.width - 24px);
+        height: Math.min(440px, parent.height - 24px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 20px;
+        background: Theme.k-key-bg;
+        drop-shadow-blur: 50px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #00000059;
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Bonus (keshbek)"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                    Text { text: "Mijozning telefon raqamini kiriting"; font-size: 13px; color: Theme.k-muted; }
+                }
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: Theme.k-field-bg;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeLoyalty.close(); } }
+                    Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 18px;
+
+                // telefon + klaviatura
+                VerticalLayout {
+                    width: 300px;
+                    spacing: 8px;
+                    Rectangle {
+                        height: 56px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        border-width: 2px;
+                        border-color: CafeLoyalty.found ? Theme.k-green : Theme.k-border;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 8px;
+                            Text { text: "+998"; font-size: 20px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: CafeLoyalty.phone-text != "" ? CafeLoyalty.phone-text : "__ ___ __ __";
+                                font-size: 22px;
+                                font-weight: 800;
+                                color: CafeLoyalty.phone-text != "" ? Theme.k-text : Theme.k-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    for row in [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["clear", "0", "back"]]: HorizontalLayout {
+                        spacing: 8px;
+                        for k in row: LKey { label: k; pressed => { CafeLoyalty.key(k); } }
+                    }
+                }
+
+                // balans va tugmalar
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 10px;
+                    Rectangle {
+                        height: 92px;
+                        border-radius: 14px;
+                        background: CafeLoyalty.found ? Theme.k-green-soft : Theme.k-field-bg;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 4px;
+                            Text { text: "BONUS QOLDIG'I"; font-size: 11px; font-weight: 800; color: Theme.k-muted; }
+                            Text {
+                                text: CafeLoyalty.found ? CafeLoyalty.balance-text : "—";
+                                font-size: 28px;
+                                font-weight: 800;
+                                color: Theme.k-text;
+                            }
+                        }
+                    }
+                    Text {
+                        text: CafeLoyalty.popup-error != "" ? CafeLoyalty.popup-error : CafeLoyalty.cap-text;
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: CafeLoyalty.popup-error != "" ? Theme.danger : Theme.k-text2;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    LButton {
+                        label: "Bonus bilan to'lash";
+                        primary: true;
+                        enabled: CafeLoyalty.found && CafeLoyalty.can-spend;
+                        clicked => { CafeLoyalty.attach(true); }
+                    }
+                    LButton {
+                        label: "Faqat bonus yig'ish";
+                        enabled: CafeLoyalty.found;
+                        clicked => { CafeLoyalty.attach(false); }
+                    }
+                    if CafeLoyalty.attached: LButton {
+                        label: "Mijozni chekdan olib tashlash";
+                        clicked => { CafeLoyalty.detach(); }
+                    }
+                }
+            }
+        }
+    }
+}

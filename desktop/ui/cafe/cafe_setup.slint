@@ -4,6 +4,7 @@ import { Theme, ReceiptCfg } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
 import { CafeStationsState, KitchenStationsModal } from "kitchen_stations.slint";
+import { CafeLoyalty } from "cafe_loyalty.slint";
 
 component TypeCard inherits Rectangle {
     in property <string> title;
@@ -400,6 +401,34 @@ export component CafeSetup inherits Rectangle {
                                     on: CafeState.service-dine-in-only;
                                     clicked => { CafeState.service-dine-in-only = !CafeState.service-dine-in-only; }
                                 }
+                            }
+                        }
+                        // Bonus (keshbek): modul qoralamada yoqilganda ko'rinadi. Qiymatlar "Saqlash" bilan yoziladi.
+                        if CafeLoyalty.module-on && CafeState.business-type != "shop": VerticalLayout {
+                            spacing: 8px;
+                            Text { text: "BONUS (KESHBEK)"; font-size: 11px; font-weight: 800; color: Theme.k-muted; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Stepper {
+                                    horizontal-stretch: 1;
+                                    label: "KESHBEK, %";
+                                    value: CafeLoyalty.pct == 0 ? "o'chiq" : CafeLoyalty.pct + "%";
+                                    minus => { CafeLoyalty.pct = Math.max(0, CafeLoyalty.pct - 1); }
+                                    plus => { CafeLoyalty.pct = Math.min(20, CafeLoyalty.pct + 1); }
+                                }
+                                Stepper {
+                                    horizontal-stretch: 1;
+                                    label: "BONUS BILAN TO'LOV";
+                                    value: CafeLoyalty.max-share + "%";
+                                    minus => { CafeLoyalty.max-share = Math.max(0, CafeLoyalty.max-share - 10); }
+                                    plus => { CafeLoyalty.max-share = Math.min(100, CafeLoyalty.max-share + 10); }
+                                }
+                            }
+                            Stepper {
+                                label: "BONUS UCHUN ENG KAM XARID";
+                                value: CafeLoyalty.min-sale == 0 ? "har qanday" : Math.floor(CafeLoyalty.min-sale / 1000) + " ming so'm";
+                                minus => { CafeLoyalty.min-sale = Math.max(0, CafeLoyalty.min-sale - 5000); }
+                                plus => { CafeLoyalty.min-sale = Math.min(1000000, CafeLoyalty.min-sale + 5000); }
                             }
                         }
                         // Fiskal chekdagi "Xizmat haqi" qatorining MXIK kodi (faqat xizmat haqi yoqilganda). Standart kod yo'q.
