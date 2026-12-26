@@ -629,7 +629,7 @@ fn status_view(status: &str) -> (&'static str, i32) {
     }
 }
 
-fn refresh_orders(ui: &MainWindow, st: &AppState) {
+pub(crate) fn refresh_orders(ui: &MainWindow, st: &AppState) {
     let g = ui.global::<CafeState>();
     match st.db.cafe_orders_today(200) {
         Ok(list) => {
