@@ -5,7 +5,9 @@
 //! - `GET  /api/v1/cafe/tables`      tables with their open order (id, total, opened_at, waiter)
 //! - `GET  /api/v1/cafe/orders/{id}` one OPEN order (paid / cancelled / unknown -> 404)
 //! - `POST /api/v1/cafe/orders`      append to the table's open order (opens one), idempotent by
-//!   `client_request_id`, optional kitchen round -> order JSON + `"kitchen":"printed|failed|skipped"`
+//!   `client_request_id`, optional kitchen round -> order JSON + `"kitchen":"printed|failed|skipped"`. A combo line
+//!   may carry optional `combo_picks: [{slot_no, product_id}]` (validated against the definition; absent = default
+//!   components, so older phones keep working). The menu lists swappable slots in `combo_slots`.
 //!
 //! Only answered when the shop is cafe / fast-food with the `tables` AND `waiter_app` modules on; otherwise every
 //! `/api/v1/cafe/*` path is 404 (the phone then says the kassa needs updating / the module is off).
@@ -20,6 +22,7 @@ use crate::cafe::waiter::{
     KITCHEN_SKIPPED,
 };
 use crate::cafe::stop_list::{blocked_message, StopReason};
+use crate::cafe::combos::ComboSlotPick;
 use std::collections::{HashMap, HashSet};
 
 type RouteResult = (u16, &'static str, String);
@@ -28,6 +31,7 @@ const MAX_ORDER_LINES: usize = 100;
 const MAX_LINE_QTY: i64 = 999;
 const MAX_MODIFIERS_PER_LINE: usize = 40;
 const MAX_REQUEST_ID_CHARS: usize = 64;
+const MAX_COMBO_PICKS_PER_LINE: usize = 16;
 
 fn not_found() -> RouteResult {
     (404, "Not Found", r#"{"error":"not found"}"#.to_string())
@@ -82,14 +86,24 @@ pub(crate) fn tashkent_rfc3339(iso: &str) -> String {
         .unwrap_or_else(|_| iso.to_string())
 }
 
-/// `(name, unit price, line total)` of an open-order line at today's catalog price (same rule as the kassa cart).
-/// A product that disappeared shows its id and costs 0.
-fn priced_line(db: &Database, product_id: &str, sold_as_pack: bool, qty: i64) -> (String, i64, i64) {
+/// The live combo pick of a line with stored slot picks (`None` = no picks, not a combo, or combos off: the line is
+/// priced as a plain product, exactly as before).
+fn line_combo(db: &Database, product_id: &str, picks: &[ComboSlotPick], as_pack: bool) -> Option<crate::cafe::combos::ComboPick> {
+    if picks.is_empty() {
+        return None;
+    }
+    db.cafe_combo_live_pick(product_id, picks, as_pack).ok().flatten()
+}
+
+/// `(name, unit price, line total)` of an open-order line at today's catalog price (same rule as the kassa cart,
+/// combo swaps' surcharges included). A product that disappeared shows its id and costs 0.
+fn priced_line(db: &Database, product_id: &str, sold_as_pack: bool, qty: i64, picks: &[ComboSlotPick]) -> (String, i64, i64) {
     match db.get_product_by_id(product_id) {
         Ok(p) => {
             let as_pack = sold_as_pack && !p.is_weighed && p.pack_qty > 1;
             let name = p.name.clone();
-            let line = crate::app_state::CartLine { product: p, sold_as_pack: as_pack, qty, marking_code: None, note: String::new(), combo: None };
+            let combo = line_combo(db, product_id, picks, as_pack);
+            let line = crate::app_state::CartLine { product: p, sold_as_pack: as_pack, qty, marking_code: None, note: String::new(), combo };
             (name, line.unit_price(), line.line_total())
         }
         Err(_) => (product_id.to_string(), 0, 0),
@@ -98,7 +112,7 @@ fn priced_line(db: &Database, product_id: &str, sold_as_pack: bool, qty: i64) ->
 
 fn order_total(db: &Database, order: &OpenOrder) -> i64 {
     order.lines.iter().fold(0i64, |acc, l| {
-        acc.saturating_add(priced_line(db, &l.product_id, l.sold_as_pack, l.qty).2)
+        acc.saturating_add(priced_line(db, &l.product_id, l.sold_as_pack, l.qty, &l.combo_picks).2)
     })
 }
 
@@ -107,9 +121,9 @@ pub(crate) fn order_json(db: &Database, order: &OpenOrder, kitchen: Option<&str>
     let mut total = 0i64;
     let mut lines = Vec::with_capacity(order.lines.len());
     for l in &order.lines {
-        let (name, price, line_total) = priced_line(db, &l.product_id, l.sold_as_pack, l.qty);
+        let (name, price, line_total) = priced_line(db, &l.product_id, l.sold_as_pack, l.qty, &l.combo_picks);
         total = total.saturating_add(line_total);
-        lines.push(serde_json::json!({
+        let mut line = serde_json::json!({
             "id": l.id,
             "product_id": l.product_id,
             "name": name,
@@ -118,7 +132,13 @@ pub(crate) fn order_json(db: &Database, order: &OpenOrder, kitchen: Option<&str>
             "note": l.note,
             "kitchen_sent_qty": l.kitchen_sent_qty.clamp(0, l.qty.max(0)),
             "is_modifier": modifiers.contains(&l.product_id),
-        }));
+        });
+        // Combo line with picks: the chosen components (additive fields; plain lines keep the old shape).
+        if let Some(pick) = line_combo(db, &l.product_id, &l.combo_picks, l.sold_as_pack) {
+            line["combo_items"] = serde_json::json!(combo_names(&pick.components()));
+            line["combo_picks"] = serde_json::json!(l.combo_picks);
+        }
+        lines.push(line);
     }
     let mut v = serde_json::json!({
         "id": order.id,
@@ -224,9 +244,14 @@ fn menu_response(db: &Database) -> RouteResult {
             .with_conn(|conn| Ok(crate::cafe::combos::default_components_conn(conn, &t.product_id)))
             .unwrap_or_default();
         if !comps.is_empty() {
-            let names: Vec<String> =
-                comps.iter().map(|c| if c.qty > 1 { format!("{} x{}", c.name, c.qty) } else { c.name.clone() }).collect();
-            item["combo_items"] = serde_json::json!(names);
+            item["combo_items"] = serde_json::json!(combo_names(&comps));
+            // Swappable slots for phones that can pick components (`combo_picks` in POST). Old phones ignore it and
+            // keep ordering the default components.
+            if let Ok(Some(def)) = db.cafe_combo(&t.product_id) {
+                if def.has_swaps() {
+                    item["combo_slots"] = combo_slots_json(&def, &stops);
+                }
+            }
         }
         let category = if t.category.trim().is_empty() { "Boshqa".to_string() } else { t.category.trim().to_string() };
         match categories.iter_mut().find(|(name, _)| *name == category) {
@@ -239,6 +264,40 @@ fn menu_response(db: &Database) -> RouteResult {
         .map(|(name, items)| serde_json::json!({"name": name, "items": items}))
         .collect();
     (200, "OK", serde_json::json!({"categories": categories, "modifier_groups": groups}).to_string())
+}
+
+fn combo_names(comps: &[crate::cafe::combos::ComboComponentLine]) -> Vec<String> {
+    comps.iter().map(|c| if c.qty > 1 { format!("{} x{}", c.name, c.qty) } else { c.name.clone() }).collect()
+}
+
+/// Menu `combo_slots`: every slot with its choices (index 0 = the default, surcharge 0). Deactivated swaps are left
+/// out; a sold-out / stopped swap is listed with `available: false` (the POST refuses it).
+fn combo_slots_json(def: &crate::cafe::combos::ComboDef, stops: &HashMap<String, StopReason>) -> serde_json::Value {
+    let slots: Vec<serde_json::Value> = def
+        .slots
+        .iter()
+        .map(|slot| {
+            let choices: Vec<serde_json::Value> = slot
+                .choices
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| *i == 0 || c.is_active)
+                .map(|(i, c)| {
+                    let mut v = serde_json::json!({
+                        "product_id": c.product_id,
+                        "name": c.name,
+                        "surcharge": c.surcharge.max(0),
+                        "is_default": i == 0,
+                        "available": i == 0 || !c.track_stock || c.stock_qty > 0,
+                    });
+                    mark_stopped(&mut v, stops, &c.product_id);
+                    v
+                })
+                .collect();
+            serde_json::json!({"slot_no": slot.slot_no, "name": slot.label(), "qty": slot.qty, "choices": choices})
+        })
+        .collect();
+    serde_json::Value::Array(slots)
 }
 
 // ------------------------------------------------------------------ GET tables / order
@@ -319,6 +378,9 @@ struct PostOrderLine {
     note: String,
     #[serde(default)]
     modifier_product_ids: Vec<String>,
+    /// Combo dish only, optional: `[{slot_no, product_id}]`. Absent / empty = default components (old phones).
+    #[serde(default)]
+    combo_picks: Vec<ComboSlotPick>,
 }
 
 /// Upper limit of a group as the phone app reads it: `max_select <= 0` = no limit, never above the option count.
@@ -429,12 +491,44 @@ fn expand_lines(db: &Database, lines: &[PostOrderLine]) -> Result<Vec<WaiterLine
         if let Some(msg) = stop_rejection(db, &stops, product_id, &product.name, &l.modifier_product_ids) {
             return Err(validation(msg));
         }
-        out.push(WaiterLineInput { product_id: product_id.to_string(), qty: l.qty, note: l.note.clone() });
+        let combo_picks = waiter_combo_picks(db, &stops, product_id, &product.name, &l.combo_picks).map_err(|m| validation(m))?;
+        out.push(WaiterLineInput { product_id: product_id.to_string(), qty: l.qty, note: l.note.clone(), combo_picks });
         for m in &l.modifier_product_ids {
-            out.push(WaiterLineInput { product_id: m.trim().to_string(), qty: l.qty, note: String::new() });
+            out.push(WaiterLineInput { product_id: m.trim().to_string(), qty: l.qty, note: String::new(), ..Default::default() });
         }
     }
     Ok(out)
+}
+
+/// The phone's optional combo choices of one dish, validated against the live definition
+/// ([`crate::cafe::combos::validate_picks`]) and the stop-list. Returns the full canonical pick (every slot, the
+/// default where nothing was chosen) so the till's table cart keys it exactly like its own picker; empty when nothing
+/// was sent (default components, old phones). Choices for a dish that is no combo (or combos off) are refused.
+fn waiter_combo_picks(
+    db: &Database,
+    stops: &HashMap<String, StopReason>,
+    product_id: &str,
+    dish: &str,
+    picks: &[ComboSlotPick],
+) -> Result<Vec<ComboSlotPick>, String> {
+    if picks.is_empty() {
+        return Ok(Vec::new());
+    }
+    if picks.len() > MAX_COMBO_PICKS_PER_LINE {
+        return Err(format!("\"{dish}\": kombo tanlovlari juda ko'p"));
+    }
+    let def = if db.cafe_combos_active() { db.cafe_combo(product_id).ok().flatten() } else { None };
+    let Some(def) = def.filter(|d| !d.slots.is_empty()) else {
+        return Err(format!("\"{dish}\" kombo emas: tarkib tanlab bo'lmaydi (menyuni yangilang)"));
+    };
+    let valid = crate::cafe::combos::validate_picks(dish, &def, picks, |c| !c.track_stock || c.stock_qty > 0)?;
+    for p in &valid {
+        if let Some(reason) = stops.get(&p.product_id) {
+            let name = db.get_product_by_id(&p.product_id).map(|x| x.name).unwrap_or_else(|_| p.product_id.clone());
+            return Err(format!("{} (\"{dish}\" tarkibi). Boshqasini tanlang (menyuni yangilang)", blocked_message(&name, *reason)));
+        }
+    }
+    Ok(crate::cafe::combos::resolve_pick(&def, &valid).slot_picks())
 }
 
 /// The 422 message when the dish or one of its options is on the stop-list (`None` = all sellable).

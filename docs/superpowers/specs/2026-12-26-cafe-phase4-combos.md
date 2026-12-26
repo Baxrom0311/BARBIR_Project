@@ -27,16 +27,26 @@ mahsulotlar), kombo komponentlari esa narxsiz — fiskal chekda bitta qator bo'l
   tarkib bilan. Savat qatorida `CartLine.combo` (nomi "Kombo 1 (Burger, Fri, Fanta (+3 000))"); kutayotgan chekda
   `HeldLine.combo` (slot tanlovlari). Bir xil tarkib = bitta qator (soni oshadi).
 - Checkout: tanlov `CafeOrderMeta.combos` (`item_index` + slot tanlovlari) orqali keladi; narx va qo'shimcha narx bazadagi
-  ta'rifdan olinadi. Tanlovsiz kombo (skaner, stol savati, ofitsiant telefoni) standart tarkib bilan sotiladi.
+  ta'rifdan olinadi. Tanlovsiz kombo (skaner, eski telefon) standart tarkib bilan sotiladi.
 - `unit_cost` = Σ komponent tannarxi × soni (texnik kartali qoldiqsiz taom — porsiya tannarxi).
 - Qoldiqli komponent oddiy savat qatori kabi tekshiriladi (yetmasa sotuv rad etiladi, egasi PIN bilan ruxsat bersa o'tadi),
   aniq ayiriladi, `cafe_combo_usage` + `stock_adjust` (sabab `kombo`). Texnik kartali qoldiqsiz komponent — retsept yo'li
   (`retsept` hodisalari, `cafe_recipe_usage`). Vozvrat ikkalasini ham aynan qaytaradi.
 
 ## Stollar va telefon
-Stol savati kombo tanlovini saqlamaydi: stolga bog'langan chekda kombo standart tarkib bilan qo'shiladi (toast aytadi).
-Ofitsiant telefoni menyusida kombo oddiy taom (narxi kombo narxi, `combo_items` — standart tarkib nomlari, ma'lumot uchun);
-to'lovda standart tarkib bilan sotiladi, stolning oshxona bosqichida tarkibi chiqadi. Almashtirish faqat kassada.
+Stol savatida ham kassir tanlov oynasini ko'radi (fast-food savatidagi oyna). Tanlov ochiq buyurtma qatoriga yoziladi:
+`cafe_open_order_lines.combo_picks TEXT ''` (JSON `[{slot_no, product_id}]`, `combos::picks_key` — slot bo'yicha tartiblangan,
+har slotda bitta; '' = standart tarkib). Stol savati qayta yuklanganda `CartLine.combo` jonli ta'rifdan tiklanadi
+(`cafe_combo_live_pick`), tanlov stol savatini birlashtirish kalitining bir qismi (boshqa tarkib = boshqa qator), oshxona
+bosqichi tanlangan tarkibni chiqaradi, to'lovda tanlov `CafeOrderMeta.combos` orqali ketadi.
+
+Ofitsiant telefoni: menyuda kombo `combo_items` (standart tarkib nomlari) + almashtiriladigan bo'limi bo'lsa `combo_slots`
+(`[{slot_no, name, qty, choices: [{product_id, name, surcharge, is_default, available}]}]`). `POST /api/v1/cafe/orders`
+qatorida ixtiyoriy `combo_picks: [{slot_no, product_id}]`: server ta'rifga qarshi tekshiradi (slot mavjud, bir marta,
+mahsulot shu slot tanlovi, faol, almashtirish tugamagan, stop-listda emas; kombo bo'lmagan taomga tanlov — 422) va to'liq
+kanonik tanlov (har slot, tanlanmaganida standart) sifatida saqlaydi. Maydon yo'q = standart tarkib: eski telefonlar
+avvalgidek ishlaydi. Buyurtma javobida tanlovli qatorda `combo_items` va `combo_picks`; narx qo'shimcha narx bilan.
+Flutter ilovasida tanlov UI hali yo'q (API tayyor, ilova standart tarkib bilan buyurtma beradi).
 
 ## Sinxronizatsiya
 `cafe_config` kind `combo`, key = kombo mahsulot id, data `{product_id, slots: [{name, qty, default_product_id,

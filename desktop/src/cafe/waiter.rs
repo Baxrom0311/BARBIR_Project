@@ -47,6 +47,8 @@ pub struct WaiterLineInput {
     /// Pieces.
     pub qty: i64,
     pub note: String,
+    /// Combo dish: the validated slot picks (empty = default components; always empty for options / old phones).
+    pub combo_picks: Vec<crate::cafe::combos::ComboSlotPick>,
 }
 
 /// An already validated phone order.
@@ -172,9 +174,17 @@ impl Database {
             for l in req.lines.iter().filter(|l| l.qty > 0 && !l.product_id.trim().is_empty()) {
                 tx.execute(
                     "INSERT INTO cafe_open_order_lines (id, order_id, product_id, sold_as_pack, qty, note,
-                                                        kitchen_sent_qty, added_at)
-                     VALUES (?1, ?2, ?3, 0, ?4, ?5, 0, ?6)",
-                    params![new_id(), order_id, l.product_id.trim(), l.qty, clip(&l.note, MAX_NOTE_CHARS), now],
+                                                        kitchen_sent_qty, added_at, combo_picks)
+                     VALUES (?1, ?2, ?3, 0, ?4, ?5, 0, ?6, ?7)",
+                    params![
+                        new_id(),
+                        order_id,
+                        l.product_id.trim(),
+                        l.qty,
+                        clip(&l.note, MAX_NOTE_CHARS),
+                        now,
+                        crate::cafe::combos::picks_key(&l.combo_picks)
+                    ],
                 )?;
             }
             tx.execute("UPDATE cafe_open_orders SET updated_at = ?1 WHERE id = ?2", params![now, order_id])?;

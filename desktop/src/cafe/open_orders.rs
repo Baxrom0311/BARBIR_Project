@@ -57,6 +57,10 @@ pub struct OpenOrderLine {
     /// ordinary lines and phone lines. Restored on the cart line when the table cart is rebuilt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marking_code: Option<String>,
+    /// Combo line: the component picked per slot (till picker or waiter phone). Empty = not a combo, or the default
+    /// components (old phones, scanned combos). Re-resolved against the live definition when sold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub combo_picks: Vec<super::combos::ComboSlotPick>,
 }
 
 impl OpenOrderLine {
@@ -93,6 +97,8 @@ pub struct OpenOrderLineInput {
     pub note: String,
     /// DataMatrix code of the cart line (`None` = not marked).
     pub marking_code: Option<String>,
+    /// Combo slot picks of the cart line (empty = default components / not a combo).
+    pub combo_picks: Vec<super::combos::ComboSlotPick>,
 }
 
 /// Lines with something the kitchen has not seen yet, with that remainder (same unit as the line).
@@ -181,6 +187,7 @@ pub fn lines_fingerprint(lines: &[OpenOrderLine]) -> u64 {
         l.qty.hash(&mut h);
         l.note.hash(&mut h);
         l.marking_code.hash(&mut h);
+        super::combos::picks_key(&l.combo_picks).hash(&mut h);
     }
     h.finish()
 }
@@ -223,7 +230,7 @@ fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OpenOrder> {
 
 fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<OpenOrderLine>> {
     let mut stmt = conn.prepare(
-        "SELECT id, product_id, sold_as_pack, qty, note, kitchen_sent_qty, added_at, marking_code
+        "SELECT id, product_id, sold_as_pack, qty, note, kitchen_sent_qty, added_at, marking_code, combo_picks
          FROM cafe_open_order_lines WHERE order_id = ?1 ORDER BY rowid",
     )?;
     let rows = stmt
@@ -237,6 +244,7 @@ fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<OpenOrd
                 kitchen_sent_qty: r.get(5)?,
                 added_at: r.get(6)?,
                 marking_code: r.get(7)?,
+                combo_picks: super::combos::picks_from_key(&r.get::<_, String>(8)?),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -345,8 +353,8 @@ fn replace_lines_tx(
         let marking_code = l.marking_code.as_deref().filter(|c| !c.trim().is_empty());
         conn.execute(
             "INSERT INTO cafe_open_order_lines (id, order_id, product_id, sold_as_pack, qty, note,
-                                                kitchen_sent_qty, added_at, marking_code)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                                kitchen_sent_qty, added_at, marking_code, combo_picks)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 new_id(),
                 order_id,
@@ -356,7 +364,8 @@ fn replace_lines_tx(
                 clip(&l.note, MAX_NOTE_CHARS),
                 line_sent,
                 added_at,
-                marking_code
+                marking_code,
+                super::combos::picks_key(&l.combo_picks)
             ],
         )?;
     }
@@ -750,8 +759,8 @@ impl Database {
                     note: l.note.clone(),
                     to_kitchen,
                     kitchen_sent_qty: kitchen_units(l.kitchen_sent_qty.clamp(0, l.qty.max(0)), l.sold_as_pack, pack_qty, weighed),
-                    // Kombo: stol / telefon savatida standart tarkib (modul o'chiq yoki kombo emas -> bo'sh).
-                    components: super::combos::default_components_conn(conn, &l.product_id),
+                    // Kombo: kassir / ofitsiant tanlagan tarkib (tanlovsiz -> standart; modul o'chiq yoki kombo emas -> bo'sh).
+                    components: super::combos::components_for_conn(conn, &l.product_id, &l.combo_picks),
                 });
             }
             Ok(CafeOrderRecord {
@@ -1012,7 +1021,7 @@ mod tests {
         db.cafe_waiter_append(&crate::cafe::waiter::WaiterAppend {
             client_request_id: request.into(),
             table_id: table_id.into(),
-            lines: vec![crate::cafe::waiter::WaiterLineInput { product_id: pid.into(), qty, note: String::new() }],
+            lines: vec![crate::cafe::waiter::WaiterLineInput { product_id: pid.into(), qty, ..Default::default() }],
             ..Default::default()
         })
         .expect("phone order");

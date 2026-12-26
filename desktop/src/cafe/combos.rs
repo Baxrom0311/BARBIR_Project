@@ -332,6 +332,66 @@ pub fn pick_choice(def: &ComboDef, picks: &mut Vec<ComboSlotPick>, slot_idx: usi
     Ok(())
 }
 
+/// Canonical text of slot picks (stored on a table / phone line, `cafe_open_order_lines.combo_picks`, and part of
+/// the table cart merge key): one pick per slot (the first wins), sorted by slot, JSON. No picks = `""`.
+pub fn picks_key(picks: &[ComboSlotPick]) -> String {
+    let mut out: Vec<ComboSlotPick> = Vec::with_capacity(picks.len());
+    for p in picks {
+        let pid = p.product_id.trim();
+        if pid.is_empty() || out.iter().any(|o| o.slot_no == p.slot_no) {
+            continue;
+        }
+        out.push(ComboSlotPick { slot_no: p.slot_no, product_id: pid.to_string() });
+    }
+    if out.is_empty() {
+        return String::new();
+    }
+    out.sort_by_key(|p| p.slot_no);
+    serde_json::to_string(&out).unwrap_or_default()
+}
+
+/// Inverse of [`picks_key`]; `""` or broken text = no picks (default components).
+pub fn picks_from_key(raw: &str) -> Vec<ComboSlotPick> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+/// Waiter phone choices of one combo, checked against the stored definition (the same rules as the till's picker):
+/// every slot known and picked at most once, the product one of that slot's choices, active, and a swap (not the
+/// default) not sold out (`available`). Returns the canonical picks ([`picks_key`] order). Uzbek message on error.
+pub fn validate_picks(
+    dish: &str,
+    def: &ComboDef,
+    picks: &[ComboSlotPick],
+    available: impl Fn(&ComboChoice) -> bool,
+) -> Result<Vec<ComboSlotPick>, String> {
+    let mut out: Vec<ComboSlotPick> = Vec::with_capacity(picks.len());
+    for p in picks {
+        let pid = p.product_id.trim();
+        let Some(slot) = def.slots.iter().find(|s| s.slot_no == p.slot_no) else {
+            return Err(format!("\"{dish}\": kombo bo'limi topilmadi (menyuni yangilang)"));
+        };
+        if out.iter().any(|o| o.slot_no == p.slot_no) {
+            return Err(format!("\"{dish}\": \"{}\" bo'limi ikki marta tanlangan", slot.label()));
+        }
+        let Some((idx, choice)) = slot.choices.iter().enumerate().find(|(_, c)| c.product_id == pid) else {
+            return Err(format!("\"{dish}\": \"{}\" bo'limiga bu taom tegishli emas (menyuni yangilang)", slot.label()));
+        };
+        if !choice.is_active {
+            return Err(format!("\"{dish}\": «{}» sotuvda yo'q (menyuni yangilang)", choice.name));
+        }
+        if idx > 0 && !available(choice) {
+            return Err(format!("\"{dish}\": tugagan: {}. Boshqasini tanlang", choice.name));
+        }
+        out.push(ComboSlotPick { slot_no: p.slot_no, product_id: pid.to_string() });
+    }
+    out.sort_by_key(|p| p.slot_no);
+    Ok(out)
+}
+
 /// Definition rules (Uzbek messages for the editor) that need no database.
 pub fn validate_slots(combo_id: &str, slots: &[ComboSlotInput]) -> Result<(), String> {
     if slots.len() > MAX_SLOTS {
@@ -452,14 +512,19 @@ fn load_defs(conn: &Connection, only: Option<&str>) -> rusqlite::Result<HashMap<
     Ok(defs)
 }
 
-/// Default components of a combo for the kitchen round of a table / the waiter menu. Empty when the module is off
-/// or the product is no combo.
+/// Default components of a combo for the waiter menu. Empty when the module is off or the product is no combo.
 pub(crate) fn default_components_conn(conn: &Connection, product_id: &str) -> Vec<ComboComponentLine> {
+    components_for_conn(conn, product_id, &[])
+}
+
+/// Components of a combo line of a table / phone order with its slot picks (unknown / not allowed picks fall back
+/// to the slot default, [`resolve_pick`]). Empty when the module is off or the product is no combo.
+pub(crate) fn components_for_conn(conn: &Connection, product_id: &str, picks: &[ComboSlotPick]) -> Vec<ComboComponentLine> {
     if !combos_active(conn) {
         return Vec::new();
     }
     match load_defs(conn, Some(product_id)) {
-        Ok(defs) => defs.get(product_id).map(|d| resolve_pick(d, &[]).components()).unwrap_or_default(),
+        Ok(defs) => defs.get(product_id).map(|d| resolve_pick(d, picks).components()).unwrap_or_default(),
         Err(err) => {
             tracing::warn!(error = %err, "kombo tarkibini o'qib bo'lmadi");
             Vec::new()

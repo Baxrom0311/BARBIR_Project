@@ -603,3 +603,35 @@ fn pulled_combo_with_a_weighed_or_nested_component_is_refused_or_deferred() {
     let inactive = data(&fx.fries);
     assert!(db.with_conn(|c| apply_remote_combo(c, &fx.kombo, Some(&inactive))).unwrap());
 }
+
+#[test]
+fn picks_key_is_canonical_and_round_trips() {
+    let p = |slot: i64, id: &str| ComboSlotPick { slot_no: slot, product_id: id.into() };
+    assert_eq!(picks_key(&[]), "");
+    assert_eq!(picks_key(&[p(1, "  ")]), "", "blank picks are no picks");
+    // order-independent, one pick per slot (first wins), trimmed
+    let a = picks_key(&[p(1, "fanta"), p(0, " burger ")]);
+    let b = picks_key(&[p(0, "burger"), p(1, "fanta"), p(1, "cola")]);
+    assert_eq!(a, b);
+    assert_eq!(picks_from_key(&a), vec![p(0, "burger"), p(1, "fanta")]);
+    assert!(picks_from_key("").is_empty());
+    assert!(picks_from_key("{not json").is_empty(), "broken text = default components");
+}
+
+#[test]
+fn waiter_picks_are_checked_against_the_definition() {
+    let d = def();
+    let p = |slot: i64, id: &str| ComboSlotPick { slot_no: slot, product_id: id.into() };
+    assert_eq!(validate_picks("Kombo", &d, &[], |_| true), Ok(vec![]));
+    assert_eq!(validate_picks("Kombo", &d, &[p(1, "fanta")], |_| true), Ok(vec![p(1, "fanta")]));
+    assert_eq!(validate_picks("Kombo", &d, &[p(1, "cola"), p(0, "burger")], |_| false), Ok(vec![p(0, "burger"), p(1, "cola")]), "defaults always");
+    for (bad, why) in [
+        (vec![p(7, "cola")], "unknown slot"),
+        (vec![p(1, "burger")], "product of another slot"),
+        (vec![p(1, "choy")], "inactive swap"),
+        (vec![p(1, "fanta"), p(1, "cola")], "slot twice"),
+    ] {
+        assert!(validate_picks("Kombo", &d, &bad, |_| true).is_err(), "{why}");
+    }
+    assert!(validate_picks("Kombo", &d, &[p(1, "fanta")], |_| false).is_err(), "sold-out swap");
+}

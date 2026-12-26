@@ -150,5 +150,9 @@ pub fn migrate_open_orders(conn: &Connection) -> rusqlite::Result<()> {
     if !has_col("cafe_open_order_lines", "marking_code")? {
         conn.execute("ALTER TABLE cafe_open_order_lines ADD COLUMN marking_code TEXT", [])?;
     }
+    // Combo component choices of a table / phone line (JSON `[{slot_no, product_id}]`, '' = default components).
+    if !has_col("cafe_open_order_lines", "combo_picks")? {
+        conn.execute("ALTER TABLE cafe_open_order_lines ADD COLUMN combo_picks TEXT NOT NULL DEFAULT ''", [])?;
+    }
     Ok(())
 }
