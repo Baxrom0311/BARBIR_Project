@@ -39,7 +39,11 @@ CREATE TABLE IF NOT EXISTS cafe_open_orders (id TEXT PRIMARY KEY, table_id TEXT 
 CREATE TABLE IF NOT EXISTS cafe_open_order_lines (id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES cafe_open_orders(id),
   product_id TEXT NOT NULL, sold_as_pack INTEGER NOT NULL DEFAULT 0, qty INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '',
   kitchen_sent_qty INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL);
+-- keyin qo'shilgan (ALTER, nullable): marking_code TEXT — stolga skanerlangan markirovkali shishaning DataMatrix kodi
 ```
+- Izohlar va DataMatrix kodlari savat QATORIDA (`CartLine.note` / `marking_code`): har qator o'z izohi va kodi bilan
+  ochiq buyurtmaga yoziladi va stol savati qayta qurilganda qatorga qaytadi. Kafe rejimida skaner / oddiy plitka faqat
+  oddiy qatorga (izohsiz, kodsiz, ostida variantlari yo'q) qo'shiladi; do'kon rejimi o'zgarmagan.
 - Oqim: stol tanlash → menyu (savat shu stolga bog'liq) → "Oshxonaga yuborish" (to'lovsiz; faqat `qty - kitchen_sent_qty` qoldig'ini
   oshxona chekiga chiqaradi, so'ng `kitchen_sent_qty = qty`) → keyin qo'shimcha taomlar → yana yuborish → "To'lash" (ochiq buyurtma
   savatga yuklanadi, mavjud checkout; `CafeOrderMeta.table_label` to'ldiriladi; `status = 'paid'`).

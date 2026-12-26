@@ -268,6 +268,19 @@ fn daily_order_number_increments_and_restarts_on_a_new_day() {
 }
 
 #[test]
+fn two_lines_of_one_dish_keep_their_own_notes_on_the_kitchen_order() {
+    let db = Database::open_in_memory().unwrap();
+    let lavash = product(&db, "Lavash", "4780000000529", 28_000, 12_000, 10);
+    // Cart: "Lavash (piyozsiz)", "Lavash" (plain), "Lavash x2 (achchiq)" — one note per cart line.
+    let line = |qty: i64, note: &str| CafeLineMeta { product_id: lavash.clone(), qty, note: note.into(), kitchen_sent_qty: 0 };
+    let m = CafeOrderMeta { lines: vec![line(1, "piyozsiz"), line(1, ""), line(2, "achchiq")], ..meta("takeaway", 0) };
+    let sale = sell(&db, vec![item(&lavash, 1), item(&lavash, 1), item(&lavash, 2)], 0, Some(m)).unwrap();
+    let o = sale.cafe.expect("order");
+    let lines: Vec<(i64, &str)> = o.lines.iter().map(|l| (l.qty, l.note.as_str())).collect();
+    assert_eq!(lines, vec![(1, "piyozsiz"), (1, ""), (2, "achchiq")]);
+}
+
+#[test]
 fn notes_and_kitchen_flags_follow_the_menu() {
     let db = Database::open_in_memory().unwrap();
     enable_stockless(&db);
@@ -793,6 +806,37 @@ fn stock_moved_column_is_back_filled_from_track_stock_once() {
     })
     .unwrap();
     assert_eq!(stock_moved_flags(&db, &sale.id), vec![0, 1]);
+}
+
+#[test]
+fn open_order_marking_code_column_is_added_to_an_old_database() {
+    use super::open_orders::{CafeTableInput, OpenOrderLineInput};
+    let db = Database::open_in_memory().unwrap();
+    let beer = product(&db, "Pivo", "4780000003007", 15_000, 9_000, 5);
+    let table = db.cafe_table_upsert(&CafeTableInput { label: "9".into(), seats: 4, ..Default::default() }).unwrap();
+    let order = db.cafe_open_order_create(&table.id, "Ali").unwrap();
+    let plain = OpenOrderLineInput { product_id: beer.clone(), qty: 2, ..Default::default() };
+    db.cafe_open_order_save_lines(&order.id, &[plain]).unwrap();
+    db.with_conn(|c| {
+        // an old database: open orders stored before the column existed
+        c.execute_batch("ALTER TABLE cafe_open_order_lines DROP COLUMN marking_code")?;
+        super::schema::migrate(c)?;
+        super::schema::migrate(c)?;
+        Ok(())
+    })
+    .unwrap();
+    let stored = db.cafe_open_order(&order.id).unwrap().expect("order");
+    assert_eq!(stored.lines.len(), 1);
+    assert_eq!((stored.lines[0].qty, stored.lines[0].marking_code.as_deref()), (2, None), "old lines read as unmarked");
+
+    // a marked bottle keeps its code exactly as scanned (GS1 separator included); a blank code is "not marked"
+    let code = "0104780000003007215abc\u{1d}93xyz".to_string();
+    let marked = OpenOrderLineInput { product_id: beer.clone(), qty: 1, marking_code: Some(code.clone()), ..Default::default() };
+    let blank = OpenOrderLineInput { product_id: beer, qty: 1, marking_code: Some("  ".into()), ..Default::default() };
+    db.cafe_open_order_save_lines(&order.id, &[marked, blank]).unwrap();
+    let stored = db.cafe_open_order(&order.id).unwrap().expect("order");
+    let codes: Vec<Option<&str>> = stored.lines.iter().map(|l| l.marking_code.as_deref()).collect();
+    assert_eq!(codes, vec![Some(code.as_str()), None]);
 }
 
 #[test]

@@ -19,17 +19,16 @@ const PALETTE: [&str; 8] = ["#F97316", "#10B981", "#3B82F6", "#EF4444", "#A855F7
 #[derive(Default)]
 struct CafeCart {
     /// Chek sloti -> tanlangan buyurtma turi (yo'q = dine_in). Har chekning o'z turi: kutayotgan chekka o'tilganda
-    /// xizmat haqi, chek va oshxona yorlig'i shu chekning turiga qarab. Izohlar bilan bir xil suriladi / o'chadi.
+    /// xizmat haqi, chek va oshxona yorlig'i shu chekning turiga qarab. Chek yopilganda keyingilari suriladi.
     order_types: HashMap<usize, String>,
     /// Oxirgi ma'lum faol slot (`refresh_cart_side` / slot almashganda yangilanadi): slot bermaydigan eski
     /// chaqiruvlar ([`service_charge`], [`set_dine_in`]) uchun.
     active_slot: usize,
-    /// Chek sloti -> mahsulot id -> izoh.
-    notes: HashMap<usize, HashMap<String, String>>,
     /// Tanlangan kategoriya ("" = hammasi).
     category: String,
-    /// Izoh oynasi qaysi mahsulot uchun ochiq.
-    note_product: Option<String>,
+    /// Izoh oynasi qaysi qator uchun ochiq: (chek sloti, qator indeksi, mahsulot id). Izohning o'zi savat qatorida
+    /// (`CartLine::note`) — bir taomning ikki qatori turli izoh oladi.
+    note_line: Option<(usize, usize, String)>,
     /// Oxirgi o'qilgan menyu (kategoriya almashganda bazaga qayta murojaat qilinmaydi).
     tiles: Vec<TileCache>,
 }
@@ -163,14 +162,13 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
         return None;
     }
     let slot = st.active_slot;
-    let notes = CART.with(|c| c.borrow().notes.get(&slot).cloned().unwrap_or_default());
     let lines = st
         .active_cart()
         .iter()
         .map(|l| CafeLineMeta {
             product_id: l.product.id.clone(),
             qty: l.base_qty(),
-            note: if f.item_notes { notes.get(&l.product.id).cloned().unwrap_or_default() } else { String::new() },
+            note: if f.item_notes { l.note.clone() } else { String::new() },
             kitchen_sent_qty: 0,
         })
         .collect();
@@ -187,21 +185,15 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
     Some(meta)
 }
 
-/// Stollar (2-bosqich): chek slotining taom izohlari (mahsulot id -> izoh).
-pub(crate) fn slot_notes(slot: usize) -> HashMap<String, String> {
-    CART.with(|c| c.borrow().notes.get(&slot).cloned().unwrap_or_default())
-}
-
-/// Stollar (2-bosqich): stol buyurtmasi savatga yuklanganda uning izohlari.
-pub(crate) fn set_slot_notes(slot: usize, notes: HashMap<String, String>) {
-    CART.with(|c| {
-        let mut c = c.borrow_mut();
-        if notes.is_empty() {
-            c.notes.remove(&slot);
-        } else {
-            c.notes.insert(slot, notes);
-        }
-    });
+/// `cart_logic::add_matched_product_to_cart` dan: skaner / oddiy plitka qaysi qatorga qo'shilishi qoidasi.
+/// Do'kon -> `None` (avvalgi qoida: shu mahsulotning birinchi qatori). Kafe -> `Some(variant mahsulotlari)`: faqat
+/// izohsiz, ostida variantlari yo'q oddiy qatorga qo'shiladi ([`crate::cart_logic::plain_merge_target`]).
+pub(crate) fn plain_merge_modifiers(db: &Database) -> Option<std::collections::HashSet<String>> {
+    let f = features(db);
+    if !f.is_cafe() {
+        return None;
+    }
+    Some(crate::callbacks::cafe_modifiers::cart_modifier_ids(db, &f))
 }
 
 /// Stollar (2-bosqich): stol buyurtmasi doim "Shu yerda" (xizmat haqi shunga qarab hisoblanadi). Faol chekka
@@ -209,6 +201,22 @@ pub(crate) fn set_slot_notes(slot: usize, notes: HashMap<String, String>) {
 pub(crate) fn set_dine_in(ui: &MainWindow) {
     set_slot_order_type(last_active_slot(), DINE_IN);
     ui.global::<CafeState>().set_order_type(DINE_IN.into());
+}
+
+/// Izoh oynasi "Saqlash": `target` = oyna ochilgandagi (slot, qator, mahsulot). O'sha chek hali faol va qator hali
+/// o'sha mahsulot bo'lsa izoh shu QATORGA yoziladi (bo'sh matn = izoh o'chadi). `false` = qator topilmadi.
+fn set_line_note(carts: &mut [Vec<CartLine>], active_slot: usize, target: &(usize, usize, String), text: String) -> bool {
+    let (slot, idx, pid) = target;
+    if *slot != active_slot {
+        return false;
+    }
+    match carts.get_mut(*slot).and_then(|c| c.get_mut(*idx)) {
+        Some(line) if &line.product.id == pid => {
+            line.note = text;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// `refresh_cart_ui` oxirida: qatorlar izohlari, "Taomlar" / "Xizmat haqi" qatorlari. Do'konda hech narsa qilmaydi.
@@ -223,14 +231,8 @@ pub(crate) fn refresh_cart_side(ui: &MainWindow, st: &AppState, after_discount: 
         return;
     }
     let slot = st.active_slot;
-    let cart = st.active_cart();
-    let notes: Vec<SharedString> = CART.with(|c| {
-        let mut c = c.borrow_mut();
-        let map = c.notes.entry(slot).or_default();
-        // Savatdan chiqib ketgan taomning izohi unutiladi.
-        map.retain(|pid, _| cart.iter().any(|l| &l.product.id == pid));
-        cart.iter().map(|l| map.get(&l.product.id).cloned().unwrap_or_default().into()).collect()
-    });
+    // Izoh qatorning o'zida: o'chirilgan qator izohi o'zi bilan ketadi.
+    let notes: Vec<SharedString> = st.active_cart().iter().map(|l| SharedString::from(l.note.as_str())).collect();
     g.set_line_notes(ModelRc::new(VecModel::from(notes)));
     crate::callbacks::cafe_modifiers::refresh_line_flags(ui, st, &f);
     // Faol chekning o'z buyurtma turi (slot almashgan, chek sotilib keyingisi faol bo'lgan bo'lishi mumkin).
@@ -246,38 +248,37 @@ pub(crate) fn refresh_cart_side(ui: &MainWindow, st: &AppState, after_discount: 
     crate::callbacks::cafe_tables::on_cart_refreshed(ui, st);
 }
 
-/// Chek sloti yopilganda slot bo'yicha xaritani (izohlar, buyurtma turlari) moslaydi: shu slot yozuvi o'chadi.
+/// Chek sloti yopilganda slot bo'yicha xaritani (buyurtma turlari) moslaydi: shu slot yozuvi o'chadi.
 /// `slot_removed` bo'lsa (bir nechta chek bor edi, slot ro'yxatdan olib tashlandi) keyingi slotlar bittaga chapga
 /// suriladi; aks holda yagona chek faqat tozalangan, boshqa slotlar joyida qoladi.
-fn drop_slot_notes<V>(notes: &mut HashMap<usize, V>, slot: usize, slot_removed: bool) {
-    notes.remove(&slot);
+fn drop_slot_entry<V>(map: &mut HashMap<usize, V>, slot: usize, slot_removed: bool) {
+    map.remove(&slot);
     if slot_removed {
-        let shifted: HashMap<usize, V> = notes.drain().map(|(k, v)| (if k > slot { k - 1 } else { k }, v)).collect();
-        *notes = shifted;
+        let shifted: HashMap<usize, V> = map.drain().map(|(k, v)| (if k > slot { k - 1 } else { k }, v)).collect();
+        *map = shifted;
     }
 }
 
 /// Chek sloti yopiladigan HAR yo'lda chaqiriladi (sotuv, "Chekni bekor qilish", savatni tozalash), slot olib
 /// tashlanishidan OLDIN: `carts_before` = o'sha paytdagi cheklar soni (`AppState::finish_active_cart` qoidasi:
-/// > 1 bo'lsa slot o'chiriladi, aks holda tozalanadi). Faqat xotiradagi izohlar — do'konda ular yo'q, inert.
+/// > 1 bo'lsa slot o'chiriladi, aks holda tozalanadi). Faqat xotiradagi buyurtma turlari (taom izohlari savat
+/// qatorida, chek bilan o'zi ketadi) — do'konda ular yo'q, inert.
 pub(crate) fn forget_slot_notes(slot: usize, carts_before: usize) {
     CART.with(|c| {
         let mut c = c.borrow_mut();
-        drop_slot_notes(&mut c.notes, slot, carts_before > 1);
-        drop_slot_notes(&mut c.order_types, slot, carts_before > 1);
-        c.note_product = None;
+        drop_slot_entry(&mut c.order_types, slot, carts_before > 1);
+        c.note_line = None;
     });
     crate::callbacks::cafe_tables::on_slot_closed(slot, carts_before);
 }
 
-/// Hamma cheklar yangidan boshlanganda (`AppState::reset_carts`: kirish / smena): eski izohlar qolmaydi.
+/// Hamma cheklar yangidan boshlanganda (`AppState::reset_carts`: kirish / smena): eski turlar qolmaydi.
 pub(crate) fn forget_all_notes() {
     CART.with(|c| {
         let mut c = c.borrow_mut();
-        c.notes.clear();
         c.order_types.clear();
         c.active_slot = 0;
-        c.note_product = None;
+        c.note_line = None;
     });
     crate::callbacks::cafe_tables::forget_all();
 }
@@ -317,7 +318,8 @@ pub(crate) fn receipt_detail_extras(sale: &SaleRecord) -> (String, String) {
 
 /// Muvaffaqiyatli sotuvdan keyin (`finish_active_cart` dan so'ng): izohlarni tozalaydi, buyurtma raqamini ko'rsatadi
 /// va oshxona chekini fon oqimida chop etadi. Printer xatosi sotuvni bekor qilmaydi — faqat ogohlantirish.
-/// Sotilgan chekning izohlari `finish_active_cart` dan OLDIN [`forget_slot_notes`] bilan olib tashlangan (checkout.rs).
+/// Sotilgan chekning turi `finish_active_cart` dan OLDIN [`forget_slot_notes`] bilan olib tashlangan (checkout.rs);
+/// taom izohlari savat qatorlarida, chek bilan birga ketgan.
 pub(crate) fn after_sale(ui: &MainWindow, st: &AppState, sale: &SaleRecord) {
     let f = features(&st.db);
     if !f.is_cafe() {
@@ -849,16 +851,13 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     });
 
     on!(on_open_note, |ui, st, idx| {
-        let Some(line) = usize::try_from(idx).ok().and_then(|i| st.active_cart().get(i)).cloned() else { return };
+        let Some(i) = usize::try_from(idx).ok() else { return };
+        let Some(line) = st.active_cart().get(i).cloned() else { return };
         let slot = st.active_slot;
-        let note = CART.with(|c| {
-            let mut c = c.borrow_mut();
-            c.note_product = Some(line.product.id.clone());
-            c.notes.get(&slot).and_then(|m| m.get(&line.product.id)).cloned().unwrap_or_default()
-        });
+        CART.with(|c| c.borrow_mut().note_line = Some((slot, i, line.product.id.clone())));
         let g = ui.global::<CafeState>();
         g.set_note_title(line.product.name.into());
-        g.set_note_text(note.into());
+        g.set_note_text(line.note.into());
         g.set_note_open(true);
     });
 
@@ -883,18 +882,14 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     on!(on_save_note, |ui, st| {
         let g = ui.global::<CafeState>();
         let text: String = g.get_note_text().trim().chars().take(NOTE_MAX_CHARS).collect();
-        let slot = st.active_slot;
-        CART.with(|c| {
-            let mut c = c.borrow_mut();
-            if let Some(pid) = c.note_product.take() {
-                let map = c.notes.entry(slot).or_default();
-                if text.is_empty() {
-                    map.remove(&pid);
-                } else {
-                    map.insert(pid, text);
-                }
+        let target = CART.with(|c| c.borrow_mut().note_line.take());
+        if let Some(target) = target {
+            let slot = st.active_slot;
+            if !set_line_note(&mut st.carts, slot, &target, text) {
+                // Oyna ochiq turganda savat o'zgargan (qator o'chirilgan / telefon qo'shgan): izoh boshqa taomga tushmaydi.
+                set_toast(&ui, &mut st, "Savat o'zgardi — izohni qayta yozing", true);
             }
-        });
+        }
         g.set_note_open(false);
         ui.set_keyboard_open(false);
         refresh_cart_ui(&ui, &st);
@@ -902,7 +897,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     on!(on_cancel_note, |ui, st| {
         let _ = &mut st;
-        CART.with(|c| c.borrow_mut().note_product = None);
+        CART.with(|c| c.borrow_mut().note_line = None);
         ui.global::<CafeState>().set_note_open(false);
         ui.set_keyboard_open(false);
     });
@@ -1090,53 +1085,103 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 mod tests {
     use super::*;
 
-    type Notes = HashMap<usize, HashMap<String, String>>;
+    type Slots = HashMap<usize, String>;
 
-    fn notes(slots: &[(usize, &str)]) -> Notes {
-        slots
-            .iter()
-            .map(|(slot, note)| (*slot, HashMap::from([("lavash".to_string(), note.to_string())])))
-            .collect()
+    fn slots(entries: &[(usize, &str)]) -> Slots {
+        entries.iter().map(|(slot, v)| (*slot, v.to_string())).collect()
     }
 
-    fn note_of(n: &Notes, slot: usize) -> Option<&str> {
-        n.get(&slot).and_then(|m| m.get("lavash")).map(String::as_str)
+    fn at(n: &Slots, slot: usize) -> Option<&str> {
+        n.get(&slot).map(String::as_str)
     }
 
     #[test]
-    fn closing_a_held_receipt_shifts_the_notes_of_the_later_ones() {
+    fn closing_a_held_receipt_shifts_the_entries_of_the_later_ones() {
         // Three receipts; the middle one (slot 1) is cancelled / sold -> slot 2 becomes slot 1.
-        let mut n = notes(&[(0, "piyozsiz"), (1, "achchiq"), (2, "sousiz")]);
-        drop_slot_notes(&mut n, 1, true);
-        assert_eq!(note_of(&n, 0), Some("piyozsiz"));
-        assert_eq!(note_of(&n, 1), Some("sousiz"), "the next receipt keeps ITS note, not the cancelled one");
-        assert_eq!(note_of(&n, 2), None);
+        let mut n = slots(&[(0, "takeaway"), (1, "delivery"), (2, "dine_in")]);
+        drop_slot_entry(&mut n, 1, true);
+        assert_eq!(at(&n, 0), Some("takeaway"));
+        assert_eq!(at(&n, 1), Some("dine_in"), "the next receipt keeps ITS entry, not the cancelled one");
+        assert_eq!(at(&n, 2), None);
 
-        // The only receipt is cleared in place: its notes go, nothing shifts.
-        let mut n = notes(&[(0, "piyozsiz")]);
-        drop_slot_notes(&mut n, 0, false);
+        // The only receipt is cleared in place: its entry goes, nothing shifts.
+        let mut n = slots(&[(0, "takeaway")]);
+        drop_slot_entry(&mut n, 0, false);
         assert!(n.is_empty());
 
         // Last slot removed: earlier slots untouched.
-        let mut n = notes(&[(0, "piyozsiz"), (1, "achchiq")]);
-        drop_slot_notes(&mut n, 1, true);
-        assert_eq!((note_of(&n, 0), note_of(&n, 1)), (Some("piyozsiz"), None));
+        let mut n = slots(&[(0, "takeaway"), (1, "delivery")]);
+        drop_slot_entry(&mut n, 1, true);
+        assert_eq!((at(&n, 0), at(&n, 1)), (Some("takeaway"), None));
+    }
+
+    fn dish(id: &str) -> CartLine {
+        CartLine {
+            product: Product {
+                id: id.into(),
+                name: format!("Taom {id}"),
+                barcode: format!("bc-{id}"),
+                pack_barcode: None,
+                category: "Taomlar".into(),
+                pack_qty: 1,
+                stock_qty: 10,
+                min_stock_qty: 0,
+                cost_price: 10_000,
+                sale_price: 20_000,
+                pack_sale_price: None,
+                is_marked: false,
+                is_active: true,
+                created_at: String::new(),
+                updated_at: String::new(),
+                sku: "1".into(),
+                is_weighed: false,
+                unit: "dona".into(),
+            },
+            sold_as_pack: false,
+            qty: 1,
+            marking_code: None,
+            note: String::new(),
+        }
     }
 
     #[test]
-    fn slot_hooks_update_the_ui_thread_note_store() {
-        CART.with(|c| c.borrow_mut().notes = notes(&[(0, "a"), (1, "b"), (2, "c")]));
+    fn a_note_belongs_to_one_cart_line_not_to_the_product() {
+        // Two lines of the same dish: one "piyozsiz", one plain.
+        let mut carts = vec![vec![dish("lavash"), dish("lavash")]];
+        assert!(set_line_note(&mut carts, 0, &(0, 0, "lavash".to_string()), "piyozsiz".into()));
+        let notes: Vec<&str> = carts[0].iter().map(|l| l.note.as_str()).collect();
+        assert_eq!(notes, ["piyozsiz", ""], "the second lavash keeps no note");
+
+        // Removing the first line takes its note with it; the remaining line stays plain.
+        carts[0].remove(0);
+        assert_eq!(carts[0][0].note, "");
+
+        // The line under the dialog changed meanwhile (other product / other receipt / gone): nothing is written.
+        let mut carts = vec![vec![dish("burger")], vec![dish("lavash")]];
+        assert!(!set_line_note(&mut carts, 0, &(0, 0, "lavash".to_string()), "achchiq".into()));
+        assert!(!set_line_note(&mut carts, 0, &(1, 0, "lavash".to_string()), "achchiq".into()), "not the active receipt");
+        assert!(!set_line_note(&mut carts, 0, &(0, 5, "burger".to_string()), "achchiq".into()));
+        assert!(carts.iter().flatten().all(|l| l.note.is_empty()));
+
+        // An empty text clears the note.
+        let mut carts = vec![vec![dish("lavash")]];
+        assert!(set_line_note(&mut carts, 0, &(0, 0, "lavash".to_string()), "sousiz".into()));
+        assert!(set_line_note(&mut carts, 0, &(0, 0, "lavash".to_string()), String::new()));
+        assert!(carts[0][0].is_plain());
+    }
+
+    #[test]
+    fn slot_hooks_forget_the_open_note_dialog_target() {
+        CART.with(|c| c.borrow_mut().note_line = Some((0, 1, "lavash".into())));
         forget_slot_notes(0, 3);
-        CART.with(|c| {
-            let c = c.borrow();
-            assert_eq!((note_of(&c.notes, 0), note_of(&c.notes, 1), note_of(&c.notes, 2)), (Some("b"), Some("c"), None));
-        });
+        CART.with(|c| assert!(c.borrow().note_line.is_none()));
+        CART.with(|c| c.borrow_mut().note_line = Some((0, 1, "lavash".into())));
         forget_all_notes();
-        CART.with(|c| assert!(c.borrow().notes.is_empty()));
+        CART.with(|c| assert!(c.borrow().note_line.is_none()));
     }
 
     #[test]
-    fn order_type_is_per_receipt_slot_and_shifts_like_the_notes() {
+    fn order_type_is_per_receipt_slot_and_shifts_when_a_receipt_closes() {
         let mut f = CafeFeatures::preset("fastfood");
         f.delivery = true;
         forget_all_notes();

@@ -8,9 +8,17 @@ pub(crate) struct CartLine {
     pub(crate) sold_as_pack: bool,
     pub(crate) qty: i64,
     pub(crate) marking_code: Option<String>,
+    /// Kafe: shu QATORning taom izohi ("piyozsiz"). Qator bilan birga yuradi (o'chirilsa / surilsa ham), shuning
+    /// uchun bir taomning ikki qatori turli izoh olishi mumkin. Do'konda doim bo'sh (izoh oynasi faqat kafe UI da).
+    pub(crate) note: String,
 }
 
 impl CartLine {
+    /// Oddiy qator: izohsiz va DataMatrix kodisiz (kafe "oddiy qo'shish" faqat shunday qatorga qo'shiladi).
+    pub(crate) fn is_plain(&self) -> bool {
+        self.marking_code.is_none() && self.note.is_empty()
+    }
+
     /// Weighed line: `qty` is GRAMS and the price is so'm per kg (see `crate::weight`).
     pub(crate) fn is_weighed(&self) -> bool {
         self.product.is_weighed
