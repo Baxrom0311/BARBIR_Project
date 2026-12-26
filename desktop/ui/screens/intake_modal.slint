@@ -2,7 +2,7 @@ import { TaxFields } from "../components/tax_fields.slint";
 import { Theme, ProductTax, ChipPos } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { Th, FieldInput, ChipBtn, BoardBtn, BoardCard } from "../components/ombor_form.slint";
-import { CafeMenuForm, CafeMenuFields, CafeMenuOrderPanel } from "../cafe/cafe_menu_admin.slint";
+import { CafeMenuForm, CafeMenuFields, CafeMenuOrderPanel, CafeMxikPanel } from "../cafe/cafe_menu_admin.slint";
 import { CafeModifierState, CafeModifierAdminPanel } from "../cafe/cafe_modifiers.slint";
 import { CafeRecipe, CafeRecipeEditor } from "../cafe/cafe_recipe_editor.slint";
 
@@ -429,6 +429,13 @@ export component ProductForm inherits Rectangle {
     }
 
     if CafeMenuForm.enabled && CafeMenuForm.order-open: CafeMenuOrderPanel {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+    }
+    // Kafe: "Umumiy ovqatlanish MXIK" yordamchisi
+    if CafeMenuForm.enabled && CafeMenuForm.mxik-open: CafeMxikPanel {
         x: 0px;
         y: 0px;
         width: root.width;

@@ -41,6 +41,8 @@ struct TileCache {
     price: i64,
     tint: slint::Color,
     unavailable: bool,
+    /// Stop-list yorlig'i ("TUGADI" / "xomashyo tugadi"); "" = sotuvda.
+    stop_text: &'static str,
 }
 
 thread_local! {
@@ -485,6 +487,7 @@ fn refresh_menu(ui: &MainWindow, st: &AppState) {
             Vec::new()
         }
     };
+    let stops = crate::callbacks::cafe_stop::stopped_map(&st.db);
     let mut cats: Vec<String> = Vec::new();
     let cache: Vec<TileCache> = tiles
         .into_iter()
@@ -497,9 +500,11 @@ fn refresh_menu(ui: &MainWindow, st: &AppState) {
                 }
             };
             let no_stock_needed = !t.track_stock && f.sell_without_stock;
+            let stop_text = stops.get(&t.product_id).map_or("", |r| r.label());
             TileCache {
                 tint: parse_hex(&t.tile_color).unwrap_or_else(|| palette(ci)),
-                unavailable: !no_stock_needed && t.stock_qty <= 0,
+                unavailable: !stop_text.is_empty() || (!no_stock_needed && t.stock_qty <= 0),
+                stop_text,
                 product_id: t.product_id,
                 name: t.name,
                 category: t.category,
@@ -544,6 +549,7 @@ fn render_menu(ui: &MainWindow, cats: &[String]) {
             price_text: format!("{} so'm", format_uzs(t.price)).into(),
             tint: t.tint,
             unavailable: t.unavailable,
+            stop_text: t.stop_text.into(),
         })
         .collect();
     let g = ui.global::<CafeState>();
@@ -572,6 +578,11 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
     g.set_delivery(cafe && f.order_types && f.delivery);
     g.set_item_notes(cafe && f.item_notes);
     g.set_order_numbers(cafe && f.order_numbers);
+    let stop_on = cafe && f.stop_list;
+    g.set_stop_list_enabled(stop_on);
+    if !stop_on {
+        g.set_stop_mode(false);
+    }
     if !cafe {
         g.set_service_text("".into());
         g.set_line_notes(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
@@ -654,7 +665,7 @@ struct ModuleDef {
     soon: bool,
 }
 
-const MODULES: [ModuleDef; 16] = [
+const MODULES: [ModuleDef; 18] = [
     ModuleDef { key: "menu_grid", title: "Menyu tugmalari", detail: "Kassada taomlar plitka ko'rinishida", soon: false },
     ModuleDef { key: "order_numbers", title: "Buyurtma raqami", detail: "Har kuni 1 dan, chekda katta", soon: false },
     ModuleDef { key: "order_types", title: "Shu yerda / Olib ketish", detail: "Buyurtma turi tanlovi", soon: false },
@@ -667,6 +678,8 @@ const MODULES: [ModuleDef; 16] = [
     ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan (Wi-Fi, stollar bilan)", soon: false },
     ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: false },
     ModuleDef { key: "stop_list", title: "Stop-list", detail: "Tugagan taom sotilmaydi (kassa va telefonda)", soon: false },
+    ModuleDef { key: "stop_auto", title: "Stop-list: avto stop", detail: "Texnik karta xomashyosi tugasa taom o'zi \"xomashyo tugadi\"", soon: false },
+    ModuleDef { key: "stop_daily_reset", title: "Stop-list: har kuni tozalash", detail: "Qo'lda qo'yilgan \"TUGADI\" ertasi kuni o'chadi", soon: false },
     ModuleDef { key: "combos", title: "Kombo to'plamlar", detail: "Burger + kartoshka + ichimlik bitta narxda", soon: false },
     ModuleDef { key: "kitchen_stations", title: "Oshxona bo'limlari", detail: "Har bo'lim o'z printeriga (gril, bar...)", soon: false },
     ModuleDef { key: "kds", title: "Oshxona ekrani", detail: "Planshetda buyurtmalar, oshpaz \"Tayyor\" bosadi", soon: false },
@@ -687,6 +700,8 @@ fn module_on(f: &CafeFeatures, key: &str) -> bool {
         "waiter_app" => f.waiter_app,
         "recipes" => f.recipes,
         "stop_list" => f.stop_list,
+        "stop_auto" => !f.stop_auto_off,
+        "stop_daily_reset" => !f.stop_keep_overnight,
         "combos" => f.combos,
         "kitchen_stations" => f.kitchen_stations,
         "kds" => f.kds,
@@ -854,6 +869,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 return;
             }
         };
+        // Stop-list: "TUGADI" taom qo'shilmaydi (do'kon / modul o'chiq -> None, so'rovsiz).
+        if let Some(msg) = crate::callbacks::cafe_stop::blocked(&st.db, &product.id, &product.name) {
+            set_toast(&ui, &mut st, &msg, true);
+            return;
+        }
         // Modifikatorli taom: avval variant tanlash oynasi (do'kon / modul o'chiq -> false).
         if crate::callbacks::cafe_modifiers::open_popup_if_needed(&ui, &mut st, &product) {
             return;
@@ -1009,6 +1029,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "tables" => f.tables = !f.tables,
             "waiter_app" => f.waiter_app = !f.waiter_app,
             "stop_list" => f.stop_list = !f.stop_list,
+            "stop_auto" => f.stop_auto_off = !f.stop_auto_off,
+            "stop_daily_reset" => f.stop_keep_overnight = !f.stop_keep_overnight,
             "combos" => f.combos = !f.combos,
             "kitchen_stations" => f.kitchen_stations = !f.kitchen_stations,
             "kds" => f.kds = !f.kds,

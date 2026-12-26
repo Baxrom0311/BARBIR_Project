@@ -212,6 +212,27 @@ export component CafeMenuScreen inherits Rectangle {
                         overflow: elide;
                     }
                 }
+                // Stop-list rejimi: plitkaga bosish = "TUGADI" / qaytarish. Yana bosilsa — oddiy sotuv.
+                if CafeState.stop-list-enabled: Rectangle {
+                    width: 92px;
+                    border-radius: 12px;
+                    background: CafeState.stop-mode ? #DC2626 : Theme.k-key-bg;
+                    border-width: 1.5px;
+                    border-color: CafeState.stop-mode ? #DC2626 : Theme.k-border;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.stop-mode = !CafeState.stop-mode; } }
+                    Text {
+                        x: 6px;
+                        width: parent.width - 12px;
+                        height: parent.height;
+                        text: CafeState.stop-mode ? "Tayyor" : "Stop-list";
+                        font-size: 13px;
+                        font-weight: 800;
+                        color: CafeState.stop-mode ? #FFFFFF : Theme.k-text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
                 Rectangle {
                     width: 132px;
                     border-radius: 12px;
@@ -228,6 +249,22 @@ export component CafeMenuScreen inherits Rectangle {
                 }
             }
 
+            if CafeState.stop-mode: Rectangle {
+                height: 36px;
+                border-radius: 10px;
+                background: #DC262622;
+                Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    text: "STOP-LIST: tugagan taomni bosing (TUGADI). Qayta bossangiz — yana sotuvda. Tugatish: «Tayyor»";
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #DC2626;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
             Rectangle {
                 vertical-stretch: 1;
                 if CafeState.tiles.length == 0: Text {
@@ -250,11 +287,21 @@ export component CafeMenuScreen inherits Rectangle {
                         height: 100px;
                         border-radius: 14px;
                         background: tile-ta.pressed ? Theme.k-green-soft : Theme.k-key-bg;
-                        border-width: 1.5px;
-                        border-color: Theme.k-border;
-                        opacity: t.unavailable ? 0.45 : 1.0;
+                        border-width: CafeState.stop-mode && t.stop-text != "" ? 3px : 1.5px;
+                        border-color: CafeState.stop-mode && t.stop-text != "" ? #DC2626 : Theme.k-border;
+                        // Stop-list rejimida to'xtatilgan taom ham aniq ko'rinsin (bosib qaytarish uchun).
+                        opacity: t.unavailable && !CafeState.stop-mode ? 0.45 : (t.unavailable ? 0.75 : 1.0);
                         clip: true;
-                        tile-ta := TouchArea { mouse-cursor: pointer; clicked => { CafeState.tile-clicked(t.product-id); } }
+                        tile-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (CafeState.stop-mode) {
+                                    CafeState.toggle-stop(t.product-id);
+                                } else {
+                                    CafeState.tile-clicked(t.product-id);
+                                }
+                            }
+                        }
                         Rectangle { x: 0px; y: 0px; width: parent.width; height: 6px; background: t.tint; }
                         VerticalLayout {
                             padding-left: 10px;
@@ -272,7 +319,7 @@ export component CafeMenuScreen inherits Rectangle {
                                 overflow: elide;
                             }
                             Text {
-                                text: t.unavailable ? "Tugagan" : t.price-text;
+                                text: t.stop-text != "" ? t.stop-text : (t.unavailable ? "Tugagan" : t.price-text);
                                 font-size: 15px;
                                 font-weight: 800;
                                 color: t.unavailable ? Theme.danger : (Theme.dark-mode ? #34D399 : #047857);

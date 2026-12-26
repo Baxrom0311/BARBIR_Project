@@ -10,11 +10,13 @@ pub mod features;
 pub mod kitchen;
 pub mod menu;
 pub mod modifiers;
+pub mod mxik;
 pub mod open_orders;
 pub mod orders;
 pub mod recipes;
 pub mod schema;
 pub mod stations;
+pub mod stop_list;
 pub mod waiter;
 
 #[allow(unused_imports)]

@@ -9,6 +9,8 @@ Hammasi mavjud lokal auth bilan. JSON snake_case. Pul — butun so'm (i64).
 - `GET /api/v1/cafe/menu` →
   `{"categories":[{"name":"Lavash","items":[{"product_id":"..","name":"Lavash katta","price":32000,"available":true,"modifier_group_ids":["g1"]}]}],
     "modifier_groups":[{"id":"g1","name":"Qo'shimcha","min_select":0,"max_select":3,"options":[{"product_id":"..","name":"Pishloq","price":3000}]}]}`
+  Stop-list (`stop_list` moduli): to'xtatilgan taom / variantda `"available":false,"stop_reason":"manual"|"auto","stop_label":"TUGADI"|"xomashyo tugadi"`
+  qo'shiladi (to'xtatilmagan bo'lsa bu maydonlar yo'q). Bunday taomli `POST` → `422` ("... tugadi (stop-list) ... olib tashlang").
 - `GET /api/v1/cafe/tables` →
   `{"tables":[{"id":"t1","label":"5","zone":"Zal","seats":4,"open_order_id":"o1"|null,"total":96000,"opened_at":"2026-12-26T12:05:00+05:00","waiter":"Ali"}]}`
 - `GET /api/v1/cafe/orders/{id}` →

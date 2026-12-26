@@ -54,7 +54,12 @@ class _WaiterOrderScreenState extends State<WaiterOrderScreen>
 
   Future<void> _onItemTap(CafeMenuItem item, {bool forceSheet = false}) async {
     if (!item.available) {
-      _snack('${item.name} hozir yo\'q', BariBizColors.omborOrange);
+      _snack(
+        item.stopped
+            ? '${item.name}: ${item.stopLabel} (stop-list)'
+            : '${item.name} hozir yo\'q',
+        BariBizColors.omborOrange,
+      );
       return;
     }
     if (_w.draftLocked) {
@@ -707,7 +712,7 @@ class _DishCard extends StatelessWidget {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          item.available ? "${formatUzs(item.price)} so'm" : 'Tugagan',
+                          item.available ? "${formatUzs(item.price)} so'm" : item.unavailableLabel,
                           style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w900,

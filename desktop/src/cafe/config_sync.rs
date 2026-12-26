@@ -3,14 +3,14 @@
 //! gets the same setup through the ordinary pull. Open (unpaid) orders are NOT part of it (they stay per kassa).
 //!
 //! Payload (`docs/SYNC_PROTOCOL.md`, "Cafe configuration"):
-//! `{"kind": "menu_item"|"modifier_group"|"dish_modifiers"|"recipe"|"table", "key": "<id>",
+//! `{"kind": "menu_item"|"modifier_group"|"dish_modifiers"|"recipe"|"table"|"stop", "key": "<id>",
 //!   "data": {...full current state of that entity...} | null, "updated_at": "<rfc3339>"}`
 //! `data = null` means deleted. Last writer wins per `(kind, key)` by `updated_at`: every kassa keeps the newest
 //! timestamp it has stored for an entity in `cafe_config_versions` (local edits AND applied remote events), an older
 //! event changes nothing. A local edit is always stamped later than the version this kassa already holds, so a kassa
 //! whose clock is a bit behind still wins with its own newer edit.
 //!
-//! Keys: `menu_item` / `dish_modifiers` / `recipe` = the dish product id, `modifier_group` = group id, `table` = table
+//! Keys: `menu_item` / `dish_modifiers` / `recipe` / `stop` (stop-list, [`super::stop_list`]) = the dish product id, `modifier_group` = group id, `table` = table
 //! id. Product ids are shared by every kassa of a shop (products sync), so references hold. An event that refers to a
 //! product (or a modifier group) this kassa does not know yet is DEFERRED like a stock event of an unknown product:
 //! nothing is written, it is retried after the next product update and at the start of every pull cycle (dropped with
@@ -28,6 +28,8 @@ pub const KIND_MODIFIER_GROUP: &str = "modifier_group";
 pub const KIND_DISH_MODIFIERS: &str = "dish_modifiers";
 pub const KIND_RECIPE: &str = "recipe";
 pub const KIND_TABLE: &str = "table";
+/// Stop-list entry of a dish ([`super::stop_list`]); `data = null` = not stopped.
+pub const KIND_STOP: &str = "stop";
 /// Same limit as the server.
 pub const MAX_KEY_CHARS: usize = 100;
 
@@ -44,7 +46,7 @@ pub fn migrate_config_sync(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn known_kind(kind: &str) -> bool {
-    matches!(kind, KIND_MENU_ITEM | KIND_MODIFIER_GROUP | KIND_DISH_MODIFIERS | KIND_RECIPE | KIND_TABLE)
+    matches!(kind, KIND_MENU_ITEM | KIND_MODIFIER_GROUP | KIND_DISH_MODIFIERS | KIND_RECIPE | KIND_TABLE | KIND_STOP)
 }
 
 // ------------------------------------------------------------------ versions
@@ -107,6 +109,7 @@ pub(crate) fn enqueue_current_tx(tx: &Connection, kind: &str, key: &str) -> DbRe
         KIND_DISH_MODIFIERS => Some(dish_modifiers_data(tx, key)?),
         KIND_RECIPE => recipe_data(tx, key)?,
         KIND_TABLE => table_data(tx, key)?,
+        KIND_STOP => super::stop_list::stop_data(tx, key)?,
         _ => return Err(DbError::Validation(format!("cafe_config: noma'lum tur {kind}"))),
     };
     enqueue_tx(tx, kind, key, data)
@@ -294,6 +297,7 @@ pub(crate) fn apply_remote(conn: &Connection, payload: &Value, defer: &mut Vec<V
         KIND_DISH_MODIFIERS => apply_dish_modifiers(conn, env.key, env.data)?,
         KIND_RECIPE => apply_recipe(conn, env.key, env.data)?,
         KIND_TABLE => apply_table(conn, env.key, env.data)?,
+        KIND_STOP => super::stop_list::apply_remote_stop(conn, env.key, env.data)?,
         _ => return Err(bad(format!("noma'lum tur {:?}", env.kind))),
     };
     if !applied {
