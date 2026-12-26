@@ -779,4 +779,46 @@ mod tests {
         assert!(k2 != k1 && b2 != b1);
         assert_eq!(db.cafe_screen_keys().unwrap(), (k2, b2));
     }
+
+    #[test]
+    fn a_table_round_goes_to_the_screen_when_there_is_no_kitchen_printer() {
+        use crate::cafe::kitchen::{send_open_order_round, RoundResult};
+        use crate::cafe::open_orders::{unsent_lines, CafeTableInput, OpenOrderLineInput};
+        use crate::db::products::UpsertProductInput;
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, true, false);
+        let t = db.cafe_table_upsert(&CafeTableInput { label: "4".into(), seats: 4, ..Default::default() }).unwrap();
+        let pid = db
+            .upsert_product(UpsertProductInput {
+                id: None,
+                name: "Lag'mon".into(),
+                barcode: "4780000009001".into(),
+                pack_barcode: None,
+                category: "Taomlar".into(),
+                pack_qty: 1,
+                stock_qty: 10,
+                min_stock_qty: 0,
+                cost_price: 10_000,
+                sale_price: 25_000,
+                pack_sale_price: None,
+                is_marked: false,
+            })
+            .unwrap()
+            .id;
+        let o = db.cafe_open_order_create(&t.id, "").unwrap();
+        db.cafe_open_order_save_lines(&o.id, &[OpenOrderLineInput { product_id: pid, qty: 2, ..Default::default() }]).unwrap();
+        let f = CafeFeatures::load(&db);
+        assert_eq!(send_open_order_round(&db, &f, &o.id, "Ali"), RoundResult::ToScreen { record_err: None });
+        assert!(unsent_lines(&db.cafe_open_order(&o.id).unwrap().unwrap()).is_empty(), "recorded as sent");
+        let view = db.cafe_prep_kds(&now_iso()).unwrap();
+        assert_eq!(view.tickets.len(), 1);
+        assert_eq!((view.tickets[0].heading.as_str(), view.tickets[0].lines[0].qty), ("STOL 4", 2));
+        assert_eq!(send_open_order_round(&db, &f, &o.id, "Ali"), RoundResult::Nothing, "never twice");
+
+        // kitchen screen off, board on, no printer: not configured as before
+        let mut f2 = f.clone();
+        f2.kds = false;
+        f2.order_board = true;
+        assert_eq!(send_open_order_round(&db, &f2, &o.id, "Ali"), RoundResult::Nothing);
+    }
 }

@@ -476,7 +476,11 @@ fn send_kitchen_round(db: &Database, order_id: &str, waiter: &str) -> &'static s
     use crate::cafe::kitchen::RoundResult;
     let features = CafeFeatures::load(db);
     match crate::cafe::kitchen::send_open_order_round(db, &features, order_id, waiter) {
-        RoundResult::Printed { .. } => KITCHEN_PRINTED,
+        RoundResult::Printed { .. } | RoundResult::ToScreen { record_err: None } => KITCHEN_PRINTED,
+        RoundResult::ToScreen { record_err: Some(message) } => {
+            warn!(order = %order_id, message = %message, "Ofitsiant buyurtmasi: oshxona ekraniga yozilmadi");
+            KITCHEN_FAILED
+        }
         RoundResult::Failed(message) => {
             warn!(order = %order_id, message = %message, "Ofitsiant buyurtmasi: oshxona cheki chiqmadi");
             KITCHEN_FAILED

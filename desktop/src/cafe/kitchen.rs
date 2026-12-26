@@ -343,6 +343,9 @@ pub enum RoundResult {
     DrinksOnly,
     /// The ticket went out. `record_err` = it printed but could not be recorded as sent.
     Printed { record_err: Option<String> },
+    /// No kitchen printer, but the kitchen screen (KDS) is on: the round went to the screen only.
+    /// `record_err` = it could not be recorded as sent (then nothing was put on the screen either).
+    ToScreen { record_err: Option<String> },
     /// The ticket did not go out (or could not be prepared): nothing recorded, the caller may retry.
     Failed(String),
 }
@@ -366,7 +369,10 @@ pub fn send_open_order_round(db: &Database, features: &CafeFeatures, order_id: &
     if snapshot.is_empty() {
         return RoundResult::Nothing;
     }
-    if !features.kitchen_printer || features.kitchen_printer_name.trim().is_empty() {
+    let printer_ok = features.kitchen_printer && !features.kitchen_printer_name.trim().is_empty();
+    // The kitchen screen alone is enough to send a round (no paper then); with a printer the paper decides.
+    let screen_only = !printer_ok && features.is_cafe() && features.kds;
+    if !printer_ok && !screen_only {
         return RoundResult::NotConfigured;
     }
     let round = match db.cafe_open_order_kitchen_round(&order) {
@@ -382,17 +388,42 @@ pub fn send_open_order_round(db: &Database, features: &CafeFeatures, order_id: &
         }
         return RoundResult::DrinksOnly;
     }
-    let outcome = print_kitchen_round(db, features, &round, super::open_orders::any_sent(&order), cashier);
+    let extra_round = super::open_orders::any_sent(&order);
+    if screen_only {
+        let record_err = match db.cafe_open_order_add_sent(order_id, &snapshot) {
+            Ok(()) => {
+                add_screen_round(db, &round, extra_round);
+                None
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, order = %order_id, "Oshxona ekraniga yuborilgan deb belgilanmadi");
+                Some(err.to_string())
+            }
+        };
+        return RoundResult::ToScreen { record_err };
+    }
+    let outcome = print_kitchen_round(db, features, &round, extra_round, cashier);
     if !outcome.sent_to_hardware {
         tracing::warn!(order = %order_id, message = %outcome.message, "Oshxona cheki chiqmadi");
         return RoundResult::Failed(outcome.message);
     }
     let record_err = match db.cafe_open_order_add_sent(order_id, &snapshot) {
-        Ok(()) => None,
+        Ok(()) => {
+            add_screen_round(db, &round, extra_round);
+            None
+        }
         Err(err) => {
             tracing::warn!(error = %err, order = %order_id, "Oshxona cheki chiqdi, lekin yuborilgan deb belgilanmadi");
             Some(err.to_string())
         }
     };
     RoundResult::Printed { record_err }
+}
+
+/// Puts a recorded table round on the kitchen screen / board (inert while those modules are off). Errors are only
+/// logged: the round is already recorded as sent.
+fn add_screen_round(db: &Database, round: &CafeOrderRecord, extra_round: bool) {
+    if let Err(err) = db.cafe_prep_add_round(round, extra_round) {
+        tracing::warn!(error = %err, order = %round.id, "Stol bosqichini oshxona ekraniga yozib bo'lmadi");
+    }
 }

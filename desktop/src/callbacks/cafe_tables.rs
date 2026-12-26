@@ -1128,7 +1128,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             return;
         };
         let f = crate::callbacks::cafe::features(&st.db);
-        if !f.kitchen_printer || f.kitchen_printer_name.trim().is_empty() {
+        let screen_only = f.is_cafe() && f.kds;
+        if (!f.kitchen_printer || f.kitchen_printer_name.trim().is_empty()) && !screen_only {
             set_toast(&ui, &mut st, "Oshxona printeri sozlanmagan (Ombor > Sozlamalar > Biznes turi)", true);
             return;
         }
@@ -1188,6 +1189,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     RoundResult::Printed { record_err: Some(e) } => {
                         cg.set_kitchen_error("".into());
                         (true, format!("Stol {label}: chek chiqdi, lekin belgilanmadi: {e}"))
+                    }
+                    RoundResult::ToScreen { record_err: None } => (false, format!("Stol {label}: oshxona ekraniga yuborildi")),
+                    RoundResult::ToScreen { record_err: Some(e) } => {
+                        (true, format!("Stol {label}: oshxona ekraniga yuborilmadi: {e}. Qayta yuboring"))
                     }
                     RoundResult::DrinksOnly => (false, "Bu bosqichda oshxonaga taom yo'q (faqat ichimlik)".to_string()),
                     RoundResult::Nothing => (false, format!("Stol {label}: oshxonaga yangi taom yo'q")),
