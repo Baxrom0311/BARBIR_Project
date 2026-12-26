@@ -197,6 +197,7 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
         service_charge_uzs: service_charge_at(&st.db, slot, after_discount),
         lines,
         open_order_id: String::new(),
+        combos: Vec::new(),
     };
     // Stollar (2-bosqich): stol nomi, oshxonaga oldin yuborilgan miqdorlar, ochiq buyurtma id. Modul o'chiq -> o'zgarmaydi.
     crate::callbacks::cafe_tables::fill_checkout_meta(st, &mut meta);
@@ -774,8 +775,8 @@ fn sample_kitchen_order() -> CafeOrderRecord {
         kitchen_status: "pending".into(),
         created_at: now,
         lines: vec![
-            CafeOrderLine { product_id: "test-1".into(), name: "Lavash (test)".into(), qty: 2, note: "piyozsiz".into(), to_kitchen: true, kitchen_sent_qty: 0 },
-            CafeOrderLine { product_id: "test-2".into(), name: "Hot-dog (test)".into(), qty: 1, note: String::new(), to_kitchen: true, kitchen_sent_qty: 0 },
+            CafeOrderLine { product_id: "test-1".into(), name: "Lavash (test)".into(), qty: 2, note: "piyozsiz".into(), to_kitchen: true, kitchen_sent_qty: 0, components: Vec::new() },
+            CafeOrderLine { product_id: "test-2".into(), name: "Hot-dog (test)".into(), qty: 1, note: String::new(), to_kitchen: true, kitchen_sent_qty: 0, components: Vec::new() },
         ],
     }
 }

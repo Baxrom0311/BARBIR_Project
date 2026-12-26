@@ -410,7 +410,7 @@ fn sample_order(lines: Vec<CafeOrderLine>) -> CafeOrderRecord {
 }
 
 fn line(name: &str, qty: i64, note: &str, to_kitchen: bool) -> CafeOrderLine {
-    CafeOrderLine { product_id: format!("p-{name}"), name: name.into(), qty, note: note.into(), to_kitchen, kitchen_sent_qty: 0 }
+    CafeOrderLine { product_id: format!("p-{name}"), name: name.into(), qty, note: note.into(), to_kitchen, kitchen_sent_qty: 0, components: Vec::new() }
 }
 
 #[test]
@@ -548,6 +548,7 @@ fn reprint_prints_the_whole_order_marked_and_never_downgrades_a_printed_status()
         note: String::new(),
         to_kitchen,
         kitchen_sent_qty: sent,
+        components: Vec::new(),
     };
     // A table order whose every dish was already sent in unpaid rounds.
     let order = CafeOrderRecord {

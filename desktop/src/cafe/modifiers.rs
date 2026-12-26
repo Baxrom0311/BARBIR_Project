@@ -733,6 +733,7 @@ mod tests {
             note: String::new(),
             to_kitchen: true,
             kitchen_sent_qty: 0,
+            components: Vec::new(),
         };
         let order = CafeOrderRecord {
             id: "o1".into(),

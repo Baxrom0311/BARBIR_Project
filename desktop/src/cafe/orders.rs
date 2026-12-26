@@ -20,6 +20,10 @@ pub struct CafeOrderMeta {
     /// Empty for fast-food sales.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub open_order_id: String,
+    /// Phase 4 (combos): the cashier's swaps per combo line (index into `CheckoutInput.items`). A combo line without
+    /// an entry is sold with its default components. Empty without combos.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub combos: Vec<super::combos::ComboLineInput>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -59,6 +63,10 @@ pub struct CafeOrderLine {
     /// Omitted from the sync payload when 0, so fast-food payloads are unchanged.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub kitchen_sent_qty: i64,
+    /// Phase 4 (combos): the components of a combo line (printed under it on the receipt and the kitchen ticket,
+    /// unpriced). Omitted when empty, so payloads without combos are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<super::combos::ComboComponentLine>,
 }
 
 fn is_zero(v: &i64) -> bool {
@@ -164,6 +172,18 @@ pub fn insert_order_tx(
     meta: &CafeOrderMeta,
     now: &str,
 ) -> rusqlite::Result<CafeOrderRecord> {
+    insert_order_tx_with_components(tx, sale_id, meta, now, &[])
+}
+
+/// [`insert_order_tx`] where `components[i]` are the combo components of the sale's i-th item (cart order; empty =
+/// not a combo). Stored with the kitchen line (`cafe_order_lines.components`).
+pub(crate) fn insert_order_tx_with_components(
+    tx: &rusqlite::Transaction,
+    sale_id: &str,
+    meta: &CafeOrderMeta,
+    now: &str,
+    components: &[Vec<super::combos::ComboComponentLine>],
+) -> rusqlite::Result<CafeOrderRecord> {
     let open_order_id = meta.open_order_id.trim();
     if !open_order_id.is_empty() {
         if let Some(message) = super::open_orders::uncovered_open_order_tx(tx, sale_id, open_order_id)? {
@@ -205,7 +225,7 @@ pub fn insert_order_tx(
 
     let mut used = vec![false; meta.lines.len()];
     let mut lines: Vec<CafeOrderLine> = Vec::with_capacity(items.len());
-    for (product_id, name, qty, to_kitchen) in items {
+    for (idx, (product_id, name, qty, to_kitchen)) in items.into_iter().enumerate() {
         let pick = (0..meta.lines.len())
             .find(|&i| !used[i] && meta.lines[i].product_id == product_id && meta.lines[i].qty == qty)
             .or_else(|| (0..meta.lines.len()).find(|&i| !used[i] && meta.lines[i].product_id == product_id));
@@ -216,7 +236,8 @@ pub fn insert_order_tx(
             }
             None => (String::new(), 0),
         };
-        lines.push(CafeOrderLine { product_id, name, qty, note: line_note, to_kitchen, kitchen_sent_qty: sent });
+        let comps = components.get(idx).cloned().unwrap_or_default();
+        lines.push(CafeOrderLine { product_id, name, qty, note: line_note, to_kitchen, kitchen_sent_qty: sent, components: comps });
     }
 
     tx.execute(
@@ -228,8 +249,8 @@ pub fn insert_order_tx(
     )?;
     for line in &lines {
         tx.execute(
-            "INSERT INTO cafe_order_lines (id, order_id, product_id, name, qty, note, to_kitchen, kitchen_sent_qty)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO cafe_order_lines (id, order_id, product_id, name, qty, note, to_kitchen, kitchen_sent_qty, components)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 new_id(),
                 id,
@@ -238,7 +259,8 @@ pub fn insert_order_tx(
                 line.qty,
                 line.note,
                 i64::from(line.to_kitchen),
-                line.kitchen_sent_qty
+                line.kitchen_sent_qty,
+                super::combos::components_to_db(&line.components)
             ],
         )?;
     }
@@ -286,7 +308,7 @@ fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CafeOrderRecord> {
 
 fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<CafeOrderLine>> {
     let mut stmt = conn.prepare(
-        "SELECT product_id, name, qty, note, to_kitchen, kitchen_sent_qty FROM cafe_order_lines
+        "SELECT product_id, name, qty, note, to_kitchen, kitchen_sent_qty, components FROM cafe_order_lines
          WHERE order_id = ?1 ORDER BY rowid",
     )?;
     let rows = stmt
@@ -298,6 +320,7 @@ fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<CafeOrd
                 note: r.get(3)?,
                 to_kitchen: r.get::<_, i64>(4)? != 0,
                 kitchen_sent_qty: r.get(5)?,
+                components: super::combos::components_from_db(&r.get::<_, String>(6)?),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
