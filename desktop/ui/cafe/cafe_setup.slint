@@ -5,6 +5,7 @@ import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
 import { CafeStationsState, KitchenStationsModal } from "kitchen_stations.slint";
 import { CafeLoyalty } from "cafe_loyalty.slint";
+import { CafeQrMenu, QrMenuPanel } from "cafe_qr_menu.slint";
 
 component TypeCard inherits Rectangle {
     in property <string> title;
@@ -558,6 +559,8 @@ export component CafeSetup inherits Rectangle {
                             }
                             SmallButton { label: "Yangi kalit"; clicked => { CafeState.regen-screen-keys(); } }
                         }
+                        // QR menyu: mehmon telefonida ochiladigan menyu havolasi, QR va chop etish (modul qoralamada yoqilganda).
+                        if CafeQrMenu.module-on && CafeState.business-type != "shop": QrMenuPanel {}
                         if ReceiptCfg.status != "": Text {
                             text: ReceiptCfg.status;
                             font-size: 11px;

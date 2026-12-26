@@ -222,6 +222,21 @@ mod tests {
     }
 
     #[test]
+    fn feature_flag_is_inert_in_shop_mode_and_absent_from_old_payloads() {
+        use crate::cafe::CafeFeatures;
+        let shop = CafeFeatures::default();
+        let raw = serde_json::to_string(&shop).expect("json");
+        assert!(!raw.contains("qr_menu"), "{raw}");
+        let mut f = CafeFeatures { qr_menu: true, ..CafeFeatures::default() };
+        assert!(!f.qr_menu_on(), "shop + switch = off");
+        f.business_type = "cafe".into();
+        assert!(f.qr_menu_on());
+        assert!(serde_json::to_string(&f).expect("json").contains("\"qr_menu\":true"));
+        let back: CafeFeatures = serde_json::from_str(r#"{"business_type":"fastfood"}"#).expect("parse");
+        assert!(!back.qr_menu);
+    }
+
+    #[test]
     fn full_pull_path_through_config_sync() {
         let db = db();
         let tok = "c".repeat(32);
