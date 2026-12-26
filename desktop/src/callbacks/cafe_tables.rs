@@ -150,6 +150,15 @@ pub(crate) fn open_order_slot() -> Option<usize> {
     bound().filter(|b| b.order_id.is_some()).map(|b| b.slot)
 }
 
+/// Kombo: stolga bog'langan chek sloti (buyurtma hali ochilmagan bo'lsa ham). Stol savati kombo tanlovini saqlamaydi,
+/// shuning uchun u yerda kombo standart tarkib bilan qo'shiladi. Modul o'chiq -> `None`.
+pub(crate) fn bound_slot() -> Option<usize> {
+    if !enabled() {
+        return None;
+    }
+    bound().map(|b| b.slot)
+}
+
 /// `checkout_clicked` dan (to'lovdan OLDIN): stolga bog'langan chekni to'lash mumkinmi. `true` = rad etildi
 /// (sabab toast bilan aytildi). Oshxona bosqichi chop etilayotgan bo'lsa yoki telefon yangi taom qo'shgan bo'lsa
 /// (savat bazadagi holat bilan birlashtiriladi) to'lov qilinmaydi.

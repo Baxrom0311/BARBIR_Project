@@ -6,6 +6,7 @@ import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
 import { CafeOrdersView } from "cafe_orders_view.slint";
 import { CafeModifierState, CafeModifierPopup } from "cafe_modifiers.slint";
+import { CafeCombo, CafeComboPopup } from "cafe_combos.slint";
 import { CafeTablesState, CafeTablesView } from "cafe_tables.slint";
 
 // "Shu yerda | Olib ketish | Yetkazish" segmenti.
@@ -756,6 +757,8 @@ export component CafeMenuScreen inherits Rectangle {
     if CafeState.orders-open: CafeOrdersView { }
     // Modifikatorli taom: variant tanlash oynasi (do'konda hech qachon ochilmaydi).
     if CafeModifierState.popup-open: CafeModifierPopup { }
+    // Kombo: tarkib tanlash oynasi (do'konda hech qachon ochilmaydi).
+    if CafeCombo.popup-open: CafeComboPopup { }
 
     if CafeTablesState.open: CafeTablesView {
         keyboard-open: root.keyboard-open;
