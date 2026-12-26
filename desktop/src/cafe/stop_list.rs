@@ -7,8 +7,8 @@
 //!   (`CafeFeatures::stop_auto_off`).
 //!
 //! Daily reset: a manual stop is "for today" (Tashkent calendar day `stop_day`). Unless the owner keeps stops overnight
-//! (`CafeFeatures::stop_keep_overnight`), a row from an earlier day no longer counts and is purged locally on the next
-//! read (no sync needed: every kassa applies the same day rule).
+//! (`CafeFeatures::stop_keep_overnight`), a row from an earlier day no longer counts and is purged locally on the first
+//! read of a new day (no sync needed: every kassa applies the same day rule).
 //!
 //! Inert for shops and with the module off: nothing is read, [`Database::cafe_stopped`] is empty.
 use super::features::{CafeFeatures, KEY_CAFE_FEATURES};
@@ -145,6 +145,27 @@ pub(crate) fn stopped_tx(conn: &Connection, s: &StopSettings, today: &str) -> Db
     Ok(out)
 }
 
+/// Local settings key: the last day earlier-day stops were purged (never synced).
+pub const KEY_STOP_PURGED_DAY: &str = "cafe_stop_purged_day";
+
+/// Deletes manual stops of earlier days at most ONCE per `today` (the day is remembered in [`KEY_STOP_PURGED_DAY`]):
+/// the stop-list is read on every menu refresh and phone poll, and a DELETE each time took the write lock for
+/// nothing. The day filter of [`stopped_tx`] keeps reads correct in between.
+fn purge_old_days(conn: &Connection, today: &str) -> DbResult<()> {
+    let last: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![KEY_STOP_PURGED_DAY], |r| r.get(0))
+        .optional()?;
+    if last.as_deref() == Some(today) {
+        return Ok(());
+    }
+    conn.execute("DELETE FROM cafe_stop_list WHERE stop_day <> ?1", params![today])?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![KEY_STOP_PURGED_DAY, today],
+    )?;
+    Ok(())
+}
+
 /// `cafe_config` (`stop`) data of a product: its row, `None` = not stopped.
 pub(crate) fn stop_data(conn: &Connection, product_id: &str) -> DbResult<Option<Value>> {
     let row = conn
@@ -213,8 +234,8 @@ pub fn blocked_message(name: &str, reason: StopReason) -> String {
 
 impl Database {
     /// Stopped products right now (Tashkent day), see [`stopped_tx`]. Empty for shops / module off. With the daily
-    /// reset on, rows of earlier days are purged locally first (so switching "keep overnight" on later never brings
-    /// back old stops).
+    /// reset on, rows of earlier days are purged locally once per day (so switching "keep overnight" on later never
+    /// brings back old stops).
     pub fn cafe_stopped(&self) -> DbResult<HashMap<String, StopReason>> {
         self.cafe_stopped_on(&today())
     }
@@ -227,7 +248,7 @@ impl Database {
                 return Ok(HashMap::new());
             }
             if s.daily_reset {
-                conn.execute("DELETE FROM cafe_stop_list WHERE stop_day <> ?1", params![today])?;
+                purge_old_days(conn, today)?;
             }
             stopped_tx(conn, &s, today)
         })
@@ -392,6 +413,27 @@ mod tests {
         db.cafe_stop_set_on(&lavash, true, "", DAY).expect("stop again");
         assert_eq!(db.cafe_stop_toggle_on(&lavash, "", NEXT_DAY).expect("toggle"), StopToggle::Stopped);
         assert_eq!(db.cafe_stopped_on(NEXT_DAY).expect("read").get(&lavash), Some(&StopReason::Manual));
+    }
+
+    #[test]
+    fn earlier_days_are_purged_once_per_day_not_on_every_read() {
+        let db = Database::open_in_memory().expect("db");
+        features(&db, |_| {});
+        let lavash = product(&db, "Lavash", "4780000301013", 0);
+        let rows = |db: &Database| -> i64 {
+            db.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM cafe_stop_list", [], |r| r.get(0))?)).expect("count")
+        };
+        assert!(db.cafe_stopped_on(DAY).expect("first read").is_empty());
+        assert_eq!(db.get_setting(KEY_STOP_PURGED_DAY).expect("setting").as_deref(), Some(DAY));
+        // a stale row arriving later the same day (e.g. pulled from another kassa) is not counted...
+        db.cafe_stop_set_on(&lavash, true, "", "2026-12-25").expect("stale stop");
+        assert!(db.cafe_stopped_on(DAY).expect("read").is_empty(), "the day filter still applies");
+        // ...and not deleted again today: no write on every read
+        assert_eq!(rows(&db), 1);
+        // the first read of the next day purges it
+        assert!(db.cafe_stopped_on(NEXT_DAY).expect("next day").is_empty());
+        assert_eq!(rows(&db), 0);
+        assert_eq!(db.get_setting(KEY_STOP_PURGED_DAY).expect("setting").as_deref(), Some(NEXT_DAY));
     }
 
     #[test]

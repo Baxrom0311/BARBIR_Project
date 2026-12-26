@@ -74,9 +74,10 @@ fn order_action(ui: &MainWindow, st: &mut AppState, sale_id: &str, action: PrepA
         }
         Err(err) => set_toast(ui, st, &format!("Holatni yozib bo'lmadi: {err}"), true),
     }
-    let g = ui.global::<CafeState>();
-    if g.get_orders_open() {
-        g.invoke_open_orders();
+    // Directly, not via `invoke_open_orders()`: that handler would try to borrow the AppState we are holding
+    // mutably here, fail, and leave the list stale.
+    if ui.global::<CafeState>().get_orders_open() {
+        crate::callbacks::cafe::refresh_orders(ui, st);
     }
 }
 

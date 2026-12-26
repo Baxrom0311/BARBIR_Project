@@ -272,6 +272,14 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     );
                     return;
                 }
+                if let Some((pid, name, _, _)) = &check {
+                    // Kafe stop-list: "TUGADI" taomning sonini oshirib bo'lmaydi (qo'shishdagi bilan bir xil xabar).
+                    // Do'konda / modul o'chiq: so'rovsiz None.
+                    if let Some(msg) = crate::callbacks::cafe_stop::blocked(&st.db, pid, name) {
+                        set_toast(&ui, &mut st, &msg, true);
+                        return;
+                    }
+                }
                 if let Some((pid, _, step, _)) = check {
                     // Kafe: qoldiqsiz taom uchun PIN ogohlantirishi yo'q. Do'konda doim false.
                     let stockless = crate::callbacks::cafe::stockless(&st.db, &pid);

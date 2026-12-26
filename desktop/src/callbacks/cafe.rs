@@ -368,7 +368,8 @@ pub(crate) fn after_sale(ui: &MainWindow, st: &AppState, sale: &SaleRecord) {
             .into(),
         );
     }
-    if !f.kitchen_printer {
+    // Oshxona bo'limlari oddiy oshxona printerisiz ham chop etadi.
+    if !f.kitchen_printer && !crate::cafe::kitchen::stations_on(&st.db, &f) {
         return;
     }
     spawn_kitchen_print(ui, st.db.clone(), f, order, st.actor_name(), false);
@@ -452,7 +453,7 @@ fn spawn_kitchen_reprint(ui: &MainWindow, db: Database, f: CafeFeatures, order: 
 
 /// Mijoz cheki chop etilayotganda (`receipt_print_state == 1`) oshxona ogohlantirishini chek holat xabaridan
 /// KEYIN qayta ko'rsatadi (har 400 ms tekshiradi, `tries` marta, ~10 s dan oshmaydi).
-fn reshow_after_receipt_print(ui_weak: slint::Weak<MainWindow>, text: String, tries: u32) {
+pub(crate) fn reshow_after_receipt_print(ui_weak: slint::Weak<MainWindow>, text: String, tries: u32) {
     slint::Timer::single_shot(Duration::from_millis(400), move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         if ui.get_receipt_print_state() == 1 && tries > 0 {
@@ -592,7 +593,7 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
         g.set_service_text("".into());
         g.set_line_notes(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
     }
-    if !cafe || !f.kitchen_printer {
+    if !cafe || (!f.kitchen_printer && !f.kitchen_stations) {
         g.set_kitchen_error("".into());
     }
     crate::callbacks::cafe_tables::apply_features(ui, f);
@@ -629,7 +630,7 @@ fn status_view(status: &str) -> (&'static str, i32) {
     }
 }
 
-fn refresh_orders(ui: &MainWindow, st: &AppState) {
+pub(crate) fn refresh_orders(ui: &MainWindow, st: &AppState) {
     let g = ui.global::<CafeState>();
     match st.db.cafe_orders_today(200) {
         Ok(list) => {
@@ -977,7 +978,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     on!(on_reprint_kitchen, |ui, st, sale_id| {
         let f = features(&st.db);
-        if !f.kitchen_printer || f.kitchen_printer_name.trim().is_empty() {
+        if !crate::cafe::kitchen::printing_configured(&st.db, &f) {
             set_toast(&ui, &mut st, "Oshxona printeri sozlanmagan (Ombor > Sozlamalar > Biznes turi)", true);
             return;
         }

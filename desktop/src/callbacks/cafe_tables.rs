@@ -132,7 +132,9 @@ pub(crate) fn apply_features(ui: &MainWindow, f: &CafeFeatures) {
     });
     let g = ui.global::<CafeTablesState>();
     g.set_enabled(on);
-    g.set_kitchen_enabled(on && f.kitchen_printer && !f.kitchen_printer_name.trim().is_empty());
+    // "Oshxonaga yuborish": oddiy oshxona printeri, oshxona bo'limlari (sozlanmagan bo'lsa bosilganda xabar) yoki
+    // oshxona ekrani bilan.
+    g.set_kitchen_enabled(on && (crate::cafe::kitchen::main_printer_on(f) || f.kitchen_stations || f.kds));
     if !on {
         g.set_open(false);
         g.set_cancel_open(false);
@@ -1143,7 +1145,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         };
         let f = crate::callbacks::cafe::features(&st.db);
         let screen_only = f.is_cafe() && f.kds;
-        if (!f.kitchen_printer || f.kitchen_printer_name.trim().is_empty()) && !screen_only {
+        if !crate::cafe::kitchen::printing_configured(&st.db, &f) && !screen_only {
             set_toast(&ui, &mut st, "Oshxona printeri sozlanmagan (Ombor > Sozlamalar > Biznes turi)", true);
             return;
         }

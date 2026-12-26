@@ -32,6 +32,22 @@ fn local_time(iso: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The ordinary kitchen printer is set: the `kitchen_printer` module on and a Windows printer name.
+pub fn main_printer_on(f: &CafeFeatures) -> bool {
+    f.kitchen_printer && !f.kitchen_printer_name.trim().is_empty()
+}
+
+/// Kitchen stations in use on THIS computer: cafe / fast-food, the `kitchen_stations` module on and at least one
+/// station configured (stations are local settings). They print even without the ordinary kitchen printer.
+pub fn stations_on(db: &Database, f: &CafeFeatures) -> bool {
+    f.is_cafe() && f.kitchen_stations && !super::stations::KitchenStations::load(db).stations.is_empty()
+}
+
+/// Some kitchen paper can come out: the ordinary kitchen printer or kitchen stations.
+pub fn printing_configured(db: &Database, f: &CafeFeatures) -> bool {
+    main_printer_on(f) || stations_on(db, f)
+}
+
 /// True when the ticket has something for the kitchen: a `to_kitchen` line with an unsent remainder
 /// (`qty - kitchen_sent_qty`). Drinks-only orders and fully sent table orders print nothing.
 pub fn has_kitchen_lines(order: &CafeOrderRecord) -> bool {
@@ -245,12 +261,12 @@ pub fn reprint_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Ca
     if !has_reprint_lines(order) {
         return not_sent("Oshxonaga yuboriladigan taom yo'q");
     }
-    let printer = features.kitchen_printer_name.trim();
-    if !features.kitchen_printer || printer.is_empty() {
-        return not_sent("Oshxona printeri sozlanmagan");
-    }
-    if features.kitchen_stations {
+    if stations_on(db, features) {
         return super::stations::reprint(db, features, order, cashier);
+    }
+    let printer = features.kitchen_printer_name.trim();
+    if !main_printer_on(features) {
+        return not_sent("Oshxona printeri sozlanmagan");
     }
     let cfg = ReceiptConfig::load(db);
     let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
@@ -276,12 +292,13 @@ pub fn print_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Cafe
     if !has_kitchen_lines(order) {
         return skipped("Oshxonaga yuboriladigan taom yo'q");
     }
-    let printer = features.kitchen_printer_name.trim();
-    if !features.kitchen_printer || printer.is_empty() {
-        return skipped("Oshxona printeri sozlanmagan");
-    }
-    if features.kitchen_stations {
+    // Stations print their dishes even without the ordinary kitchen printer (then only the unmapped share fails).
+    if stations_on(db, features) {
         return super::stations::print_paid(db, features, order, cashier);
+    }
+    let printer = features.kitchen_printer_name.trim();
+    if !main_printer_on(features) {
+        return skipped("Oshxona printeri sozlanmagan");
     }
 
     let store_name = db.get_setting("store_name").ok().flatten().unwrap_or_default();
@@ -299,6 +316,22 @@ pub fn print_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Cafe
 /// (there is no `cafe_orders` row yet): the caller marks the lines sent only when `sent_to_hardware` is true.
 /// Blocking (spooler I/O): call it from a background thread. Never panics.
 pub fn print_kitchen_round(db: &Database, features: &CafeFeatures, order: &CafeOrderRecord, extra_round: bool, cashier: &str) -> PrintOutcome {
+    print_kitchen_round_with(db, features, order, extra_round, cashier, &mut real_send)
+}
+
+fn real_send(printer: &str, bytes: &[u8]) -> PrintOutcome {
+    crate::hardware::printer::send_raw_to_named_printer(printer, bytes)
+}
+
+/// [`print_kitchen_round`] with the printer sender given (tests pass a fake).
+fn print_kitchen_round_with(
+    db: &Database,
+    features: &CafeFeatures,
+    order: &CafeOrderRecord,
+    extra_round: bool,
+    cashier: &str,
+    send: super::stations::SendFn<'_>,
+) -> PrintOutcome {
     let not_sent = |message: &str| PrintOutcome { sent_to_hardware: false, fallback_used: false, message: message.to_string() };
     if !has_kitchen_lines(order) {
         return not_sent("Oshxonaga yangi taom yo'q");
@@ -311,7 +344,7 @@ pub fn print_kitchen_round(db: &Database, features: &CafeFeatures, order: &CafeO
     let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
     let one = build_kitchen_round_escpos_with_modifiers(order, extra_round, cashier, &cfg, &modifiers);
     let bytes = in_kitchen_language(one, features.kitchen_copies, features.kitchen_tspl());
-    crate::hardware::printer::send_raw_to_named_printer(printer, &bytes)
+    send(printer, &bytes)
 }
 
 // ------------------------------------------------------------------ unpaid table rounds (kassa + waiter phones)
@@ -377,6 +410,18 @@ pub enum RoundResult {
 /// so a concurrent sender (another phone, the kassa) sees it as sent. Blocking (spooler I/O): call it from a
 /// background thread. Never panics.
 pub fn send_open_order_round(db: &Database, features: &CafeFeatures, order_id: &str, cashier: &str) -> RoundResult {
+    send_open_order_round_with(db, features, order_id, cashier, &mut real_send)
+}
+
+/// [`send_open_order_round`] with the printer sender given (tests pass a fake; stations and the ordinary kitchen
+/// printer both use it).
+pub fn send_open_order_round_with(
+    db: &Database,
+    features: &CafeFeatures,
+    order_id: &str,
+    cashier: &str,
+    send: super::stations::SendFn<'_>,
+) -> RoundResult {
     let _flight = RoundInFlight::begin(order_id);
     let _guard = KITCHEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let order = match db.cafe_open_order(order_id) {
@@ -384,15 +429,15 @@ pub fn send_open_order_round(db: &Database, features: &CafeFeatures, order_id: &
         Ok(_) => return RoundResult::Nothing,
         Err(err) => return RoundResult::Failed(err.to_string()),
     };
-    let snapshot: Vec<(String, bool, i64)> = super::open_orders::unsent_lines(&order)
-        .iter()
-        .map(|(l, q)| (l.product_id.clone(), l.sold_as_pack, *q))
-        .collect();
+    // By open line id: two lines of one product (or a "+ Pishloq" under two dishes) are each marked on their own line.
+    let snapshot = super::open_orders::unsent_snapshot(&order);
     if snapshot.is_empty() {
         return RoundResult::Nothing;
     }
-    let printer_ok = features.kitchen_printer && !features.kitchen_printer_name.trim().is_empty();
-    // The kitchen screen alone is enough to send a round (no paper then); with a printer the paper decides.
+    let stations = stations_on(db, features);
+    let printer_ok = main_printer_on(features) || stations;
+    // The kitchen screen alone is enough to send a round (no paper then); with a printer or stations the paper
+    // decides (the screen never swallows station printing).
     let screen_only = !printer_ok && features.is_cafe() && features.kds;
     if !printer_ok && !screen_only {
         return RoundResult::NotConfigured;
@@ -405,14 +450,14 @@ pub fn send_open_order_round(db: &Database, features: &CafeFeatures, order_id: &
         }
     };
     if !has_kitchen_lines(&round) {
-        if let Err(err) = db.cafe_open_order_add_sent(order_id, &snapshot) {
+        if let Err(err) = db.cafe_open_order_add_sent_lines(order_id, &snapshot) {
             tracing::warn!(error = %err, order = %order_id, "Yuborilgan miqdorni yozib bo'lmadi");
         }
         return RoundResult::DrinksOnly;
     }
     let extra_round = super::open_orders::any_sent(&order);
     if screen_only {
-        let record_err = match db.cafe_open_order_add_sent(order_id, &snapshot) {
+        let record_err = match db.cafe_open_order_add_sent_lines(order_id, &snapshot) {
             Ok(()) => {
                 add_screen_round(db, &round, extra_round);
                 None
@@ -424,20 +469,22 @@ pub fn send_open_order_round(db: &Database, features: &CafeFeatures, order_id: &
         };
         return RoundResult::ToScreen { record_err };
     }
-    if features.kitchen_stations {
-        // Each station gets only its new dishes; printed stations are recorded even if another one failed.
-        let result = super::stations::send_round(db, features, &order, &round, cashier);
-        if matches!(result, RoundResult::Printed { record_err: None }) {
-            add_screen_round(db, &round, extra_round);
+    if stations {
+        // Each station gets only its new dishes; printed stations are recorded even if another one failed, and
+        // exactly what printed goes to the kitchen screen (a retry then adds only the rest).
+        let st = super::stations::KitchenStations::load(db);
+        let sr = super::stations::send_round_with(db, features, &st, &order, &round, cashier, send);
+        if let Some(printed) = &sr.printed {
+            add_screen_round(db, printed, super::stations::round_extra(printed));
         }
-        return result;
+        return sr.result;
     }
-    let outcome = print_kitchen_round(db, features, &round, extra_round, cashier);
+    let outcome = print_kitchen_round_with(db, features, &round, extra_round, cashier, send);
     if !outcome.sent_to_hardware {
         tracing::warn!(order = %order_id, message = %outcome.message, "Oshxona cheki chiqmadi");
         return RoundResult::Failed(outcome.message);
     }
-    let record_err = match db.cafe_open_order_add_sent(order_id, &snapshot) {
+    let record_err = match db.cafe_open_order_add_sent_lines(order_id, &snapshot) {
         Ok(()) => {
             add_screen_round(db, &round, extra_round);
             None

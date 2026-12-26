@@ -13,7 +13,7 @@
 //! Never panics: a station whose printer is missing only makes the result `failed`.
 use super::features::CafeFeatures;
 use super::kitchen::{self, RoundResult};
-use super::open_orders::OpenOrder;
+use super::open_orders::{OpenOrder, SentLine};
 use super::orders::CafeOrderRecord;
 use crate::db::Database;
 use crate::hardware::printer::PrintOutcome;
@@ -245,9 +245,10 @@ pub fn aggregate(results: &[(String, PrintOutcome)]) -> PrintOutcome {
 }
 
 /// What an unpaid table round may record as sent when only some stations printed: lines of the stations in `ok`,
-/// plus the lines with nothing to cook (drinks). Same shape as `send_open_order_round`'s snapshot. `round` must be
+/// plus the lines with nothing to cook (drinks), each by its OPEN LINE id (a "+ Pishloq" under a dish of a failed
+/// station must stay unsent even when another "+ Pishloq" printed). `round` must be
 /// `cafe_open_order_kitchen_round(open)` (one line per open line, same order); a mismatching line is not recorded.
-pub fn sent_snapshot(open: &OpenOrder, round: &CafeOrderRecord, targets: &[Option<usize>], ok: &[Option<usize>]) -> Vec<(String, bool, i64)> {
+pub fn sent_snapshot(open: &OpenOrder, round: &CafeOrderRecord, targets: &[Option<usize>], ok: &[Option<usize>]) -> Vec<SentLine> {
     open.lines
         .iter()
         .enumerate()
@@ -258,9 +259,28 @@ pub fn sent_snapshot(open: &OpenOrder, round: &CafeOrderRecord, targets: &[Optio
                 return None;
             }
             let printed = rl.kitchen_qty() == 0 || targets.get(i).is_some_and(|t| ok.contains(t));
-            printed.then(|| (l.product_id.clone(), l.sold_as_pack, q))
+            printed.then(|| SentLine::of(l, q))
         })
         .collect()
+}
+
+/// `round` limited to the lines routed to the stations in `ok` (what actually reached a printer). Same header.
+pub fn printed_part(round: &CafeOrderRecord, targets: &[Option<usize>], ok: &[Option<usize>]) -> CafeOrderRecord {
+    let mut part = round.clone();
+    part.lines = round
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| targets.get(*i).is_some_and(|t| ok.contains(t)))
+        .map(|(_, l)| l.clone())
+        .collect();
+    part
+}
+
+/// "+ QO'SHIMCHA" for a station's share of a table round: only when THIS share already had dishes cooked before
+/// (a station that failed on the first try and is retried gets a first-round ticket, not an extra one).
+pub fn round_extra(part: &CafeOrderRecord) -> bool {
+    part.lines.iter().any(|l| l.to_kitchen && l.kitchen_sent_qty > 0)
 }
 
 /// The first `OSHXONA` title line of a ticket replaced by the station name (upper case), so the cook at the grill
@@ -332,7 +352,13 @@ fn jobs(
             None => Job {
                 target: None,
                 label: DEFAULT_LABEL.to_string(),
-                printer: features.kitchen_printer_name.trim().to_string(),
+                // No ordinary kitchen printer (stations only): this share fails as "printer sozlanmagan", the
+                // stations still print.
+                printer: if kitchen::main_printer_on(features) {
+                    features.kitchen_printer_name.trim().to_string()
+                } else {
+                    String::new()
+                },
                 bytes: kitchen::in_kitchen_language(build(&p.order), features.kitchen_copies, features.kitchen_tspl()),
             },
         })
@@ -440,14 +466,19 @@ pub fn reprint_with(
     outcome
 }
 
+/// Result of [`send_round_with`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationRound {
+    pub result: RoundResult,
+    /// What reached a printer AND was recorded as sent: `round` limited to the stations that printed (it goes to the
+    /// kitchen screen). `None` = nothing printed, or it could not be recorded.
+    pub printed: Option<CafeOrderRecord>,
+}
+
 /// Unpaid table round by station. Called by `kitchen::send_open_order_round` while it holds the kitchen lock, with
 /// the fresh open order and its round (`round` has something for the kitchen). Every station gets only its new
 /// dishes. When SOME stations fail, the printed stations' lines (and drinks) are still recorded as sent, so the
 /// retry prints only what did not come out (a cook never gets the same dish twice); the result is then `Failed`.
-pub fn send_round(db: &Database, features: &CafeFeatures, open: &OpenOrder, round: &CafeOrderRecord, cashier: &str) -> RoundResult {
-    send_round_with(db, features, &KitchenStations::load(db), open, round, cashier, &mut real_send)
-}
-
 pub fn send_round_with(
     db: &Database,
     features: &CafeFeatures,
@@ -456,27 +487,27 @@ pub fn send_round_with(
     round: &CafeOrderRecord,
     cashier: &str,
     send: SendFn<'_>,
-) -> RoundResult {
+) -> StationRound {
     let cfg = ReceiptConfig::load(db);
     let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
-    let extra = super::open_orders::any_sent(open);
     let (targets, parts) = parts_for(db, stations, round, &modifiers);
-    let build = |p: &CafeOrderRecord| kitchen::build_kitchen_round_escpos_with_modifiers(p, extra, cashier, &cfg, &modifiers);
+    let build =
+        |p: &CafeOrderRecord| kitchen::build_kitchen_round_escpos_with_modifiers(p, round_extra(p), cashier, &cfg, &modifiers);
     let results = send_jobs(jobs(features, stations, &parts, &cfg, &build), send);
     let outcome = aggregate(&labelled(&results));
     let ok: Vec<Option<usize>> = results.iter().filter(|(_, _, o)| o.sent_to_hardware).map(|(t, _, _)| *t).collect();
     if ok.is_empty() {
-        return RoundResult::Failed(outcome.message);
+        return StationRound { result: RoundResult::Failed(outcome.message), printed: None };
     }
     let snapshot = sent_snapshot(open, round, &targets, &ok);
-    let record_err = match db.cafe_open_order_add_sent(&open.id, &snapshot) {
-        Ok(()) => None,
+    let (record_err, printed) = match db.cafe_open_order_add_sent_lines(&open.id, &snapshot) {
+        Ok(()) => (None, Some(printed_part(round, &targets, &ok))),
         Err(err) => {
             tracing::warn!(error = %err, order = %open.id, "Oshxona cheki chiqdi, lekin yuborilgan deb belgilanmadi");
-            Some(err.to_string())
+            (Some(err.to_string()), None)
         }
     };
-    if outcome.sent_to_hardware {
+    let result = if outcome.sent_to_hardware {
         RoundResult::Printed { record_err }
     } else {
         let mut msg = format!("{}. Qolgan bo'limlarga chiqdi", outcome.message);
@@ -484,7 +515,8 @@ pub fn send_round_with(
             msg.push_str(&format!(" (belgilanmadi: {e})"));
         }
         RoundResult::Failed(msg)
-    }
+    };
+    StationRound { result, printed }
 }
 
 /// Test ticket of one station ("Test" button): the sample order in that station's language, 1 copy, titled with
@@ -693,19 +725,180 @@ mod tests {
         let open = OpenOrder {
             id: "oo".into(),
             lines: vec![
-                crate::cafe::open_orders::OpenOrderLine { product_id: "kabob".into(), qty: 2, ..Default::default() },
-                crate::cafe::open_orders::OpenOrderLine { product_id: "cola".into(), qty: 1, ..Default::default() },
-                crate::cafe::open_orders::OpenOrderLine { product_id: "lavash".into(), qty: 3, kitchen_sent_qty: 1, ..Default::default() },
-                crate::cafe::open_orders::OpenOrderLine { product_id: "somsa".into(), qty: 1, kitchen_sent_qty: 1, ..Default::default() },
+                crate::cafe::open_orders::OpenOrderLine { id: "l1".into(), product_id: "kabob".into(), qty: 2, ..Default::default() },
+                crate::cafe::open_orders::OpenOrderLine { id: "l2".into(), product_id: "cola".into(), qty: 1, ..Default::default() },
+                crate::cafe::open_orders::OpenOrderLine { id: "l3".into(), product_id: "lavash".into(), qty: 3, kitchen_sent_qty: 1, ..Default::default() },
+                crate::cafe::open_orders::OpenOrderLine { id: "l4".into(), product_id: "somsa".into(), qty: 1, kitchen_sent_qty: 1, ..Default::default() },
             ],
             ..Default::default()
         };
         let round = order(vec![line("kabob", 2, 0, ""), drink("cola", 1), line("lavash", 3, 1, ""), line("somsa", 1, 1, "")]);
         let targets = vec![Some(0), Some(1), None, None];
         // the grill failed, the kitchen printer printed
-        let snap = sent_snapshot(&open, &round, &targets, &[None]);
-        assert_eq!(snap, vec![("cola".to_string(), false, 1), ("lavash".to_string(), false, 2)]);
-        assert!(sent_snapshot(&open, &round, &targets, &[]).iter().all(|(p, _, _)| p == "cola"));
+        let snap: Vec<(String, String, i64)> =
+            sent_snapshot(&open, &round, &targets, &[None]).into_iter().map(|s| (s.line_id, s.product_id, s.qty)).collect();
+        assert_eq!(snap, vec![("l2".to_string(), "cola".to_string(), 1), ("l3".to_string(), "lavash".to_string(), 2)]);
+        assert!(sent_snapshot(&open, &round, &targets, &[]).iter().all(|s| s.product_id == "cola"));
+    }
+
+    fn menu_product(db: &Database, name: &str, barcode: &str, category: &str) -> String {
+        use crate::db::products::UpsertProductInput;
+        db.upsert_product(UpsertProductInput {
+            id: None,
+            name: name.into(),
+            barcode: barcode.into(),
+            pack_barcode: None,
+            category: category.into(),
+            pack_qty: 1,
+            stock_qty: 50,
+            min_stock_qty: 0,
+            cost_price: 5_000,
+            sale_price: 20_000,
+            pack_sale_price: None,
+            is_marked: false,
+        })
+        .expect("product")
+        .id
+    }
+
+    /// Open table order "5" with `lines` (product ids, qty 1 each).
+    fn table_order(db: &Database, lines: &[&str]) -> OpenOrder {
+        use crate::cafe::open_orders::{CafeTableInput, OpenOrderLineInput};
+        let t = db.cafe_table_upsert(&CafeTableInput { label: "5".into(), seats: 4, ..Default::default() }).expect("table");
+        let o = db.cafe_open_order_create(&t.id, "").expect("order");
+        let input: Vec<OpenOrderLineInput> =
+            lines.iter().map(|p| OpenOrderLineInput { product_id: p.to_string(), qty: 1, ..Default::default() }).collect();
+        db.cafe_open_order_save_lines(&o.id, &input).expect("lines");
+        db.cafe_open_order(&o.id).expect("read").expect("open")
+    }
+
+    fn sent_of(db: &Database, id: &str) -> Vec<i64> {
+        db.cafe_open_order(id).expect("read").expect("open").lines.iter().map(|l| l.kitchen_sent_qty).collect()
+    }
+
+    #[test]
+    fn partial_station_round_reaches_the_screen_and_marks_options_on_the_right_dish() {
+        use crate::cafe::kitchen::send_open_order_round_with;
+        use crate::cafe::modifiers::ModifierGroupInput;
+        use crate::cafe::open_orders::OpenOrderLineInput;
+        let db = Database::open_in_memory().unwrap();
+        let mut f = CafeFeatures::preset("cafe");
+        f.kds = true;
+        f.kitchen_stations = true;
+        f.kitchen_printer = true;
+        f.kitchen_printer_name = "XP-Oshxona".into();
+        f.save(&db).unwrap();
+        let kabob = menu_product(&db, "Kabob", "4780000703001", "Shashlik");
+        let lavash = menu_product(&db, "Lavash", "4780000703002", "Taomlar");
+        let cheese = menu_product(&db, "Pishloq", "4780000703003", "Qoshimcha");
+        db.cafe_modifier_group_save(
+            &ModifierGroupInput { id: None, name: "Qo'shimcha".into(), min_select: 0, max_select: 1, sort_order: 0 },
+            &[cheese.clone()],
+        )
+        .unwrap();
+        KitchenStations { stations: vec![station("Gril", "XP-Gril", &["Shashlik"])] }.save(&db).unwrap();
+        // kabob + cheese (grill), lavash + cheese (kitchen printer)
+        let o = table_order(&db, &[&kabob, &cheese, &lavash, &cheese]);
+        let f = CafeFeatures::load(&db);
+
+        // round 1: the grill printer is off, the kitchen printer prints
+        let res = send_open_order_round_with(&db, &f, &o.id, "Ali", &mut |p: &str, _b: &[u8]| {
+            if p == "XP-Gril" { bad("Printer ulanmagan") } else { ok("ok") }
+        });
+        assert!(matches!(res, RoundResult::Failed(ref m) if m.contains("Gril")), "{res:?}");
+        assert_eq!(sent_of(&db, &o.id), vec![0, 0, 1, 1], "the cheese of the LAVASH is sent, the kabob's is not");
+        let view = db.cafe_prep_kds(&crate::db::now_iso()).unwrap();
+        assert_eq!(view.tickets.len(), 1, "what printed is on the kitchen screen");
+        let names: Vec<(&str, bool)> = view.tickets[0].lines.iter().map(|l| (l.name.as_str(), l.modifier)).collect();
+        assert_eq!(names, vec![("Lavash", false), ("Pishloq", true)]);
+        assert!(!view.tickets[0].extra);
+
+        // the kassa re-saves the same cart before retrying: every line keeps its own sent amount
+        let same: Vec<OpenOrderLineInput> = [&kabob, &cheese, &lavash, &cheese]
+            .iter()
+            .map(|p| OpenOrderLineInput { product_id: p.to_string(), qty: 1, ..Default::default() })
+            .collect();
+        db.cafe_open_order_save_lines(&o.id, &same).unwrap();
+        assert_eq!(sent_of(&db, &o.id), vec![0, 0, 1, 1]);
+
+        // retry: only the grill prints, as a FIRST round (no "QO'SHIMCHA"), with the kabob's cheese
+        let mut tickets: Vec<(String, String)> = Vec::new();
+        let res2 = send_open_order_round_with(&db, &f, &o.id, "Ali", &mut |p: &str, b: &[u8]| {
+            tickets.push((p.to_string(), String::from_utf8_lossy(b).to_string()));
+            ok("ok")
+        });
+        assert_eq!(res2, RoundResult::Printed { record_err: None });
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(tickets[0].0, "XP-Gril");
+        assert!(tickets[0].1.contains("Kabob") && tickets[0].1.contains("Pishloq"), "{}", tickets[0].1);
+        assert!(!tickets[0].1.contains("QO'SHIMCHA"), "the retry is not an extra round: {}", tickets[0].1);
+        assert_eq!(sent_of(&db, &o.id), vec![1, 1, 1, 1]);
+        let view = db.cafe_prep_kds(&crate::db::now_iso()).unwrap();
+        assert_eq!(view.tickets.len(), 2);
+        assert_eq!(view.tickets[1].lines[0].name, "Kabob");
+        assert!(!view.tickets[1].extra);
+
+        // a real second round (one more lavash) is an extra round for the kitchen printer
+        let mut more = same.clone();
+        more[2].qty = 2;
+        db.cafe_open_order_save_lines(&o.id, &more).unwrap();
+        let mut tickets3: Vec<(String, String)> = Vec::new();
+        let res3 = send_open_order_round_with(&db, &f, &o.id, "Ali", &mut |p: &str, b: &[u8]| {
+            tickets3.push((p.to_string(), String::from_utf8_lossy(b).to_string()));
+            ok("ok")
+        });
+        assert_eq!(res3, RoundResult::Printed { record_err: None });
+        assert_eq!(tickets3.len(), 1);
+        assert_eq!(tickets3[0].0, "XP-Oshxona");
+        assert!(tickets3[0].1.contains("QO'SHIMCHA") && !tickets3[0].1.contains("Pishloq"), "{}", tickets3[0].1);
+        let view = db.cafe_prep_kds(&crate::db::now_iso()).unwrap();
+        assert_eq!(view.tickets.len(), 3);
+        assert!(view.tickets[2].extra);
+    }
+
+    #[test]
+    fn stations_print_without_the_ordinary_kitchen_printer() {
+        use crate::cafe::kitchen::{main_printer_on, printing_configured, send_open_order_round_with};
+        use crate::cafe::open_orders::OpenOrderLineInput;
+        let db = Database::open_in_memory().unwrap();
+        let mut f = CafeFeatures::preset("cafe");
+        f.kitchen_printer = false;
+        f.kitchen_printer_name = String::new();
+        f.kitchen_stations = true;
+        f.kds = true; // the kitchen screen must not swallow station printing
+        f.save(&db).unwrap();
+        let kabob = menu_product(&db, "Kabob", "4780000704001", "Shashlik");
+        let lavash = menu_product(&db, "Lavash", "4780000704002", "Taomlar");
+        assert!(!printing_configured(&db, &f), "stations on but none configured");
+        KitchenStations { stations: vec![station("Gril", "XP-Gril", &["Shashlik"])] }.save(&db).unwrap();
+        assert!(printing_configured(&db, &f) && !main_printer_on(&f));
+
+        let o = table_order(&db, &[&kabob]);
+        let mut printers: Vec<String> = Vec::new();
+        let res = send_open_order_round_with(&db, &f, &o.id, "Ali", &mut |p: &str, _b: &[u8]| {
+            printers.push(p.to_string());
+            ok("ok")
+        });
+        assert_eq!(res, RoundResult::Printed { record_err: None }, "printed on the station, not just put on the screen");
+        assert_eq!(printers, vec!["XP-Gril"]);
+
+        // an unmapped dish has no printer: only that share fails, nothing is sent to an empty printer name
+        let both = [&kabob, &lavash].iter().map(|p| OpenOrderLineInput { product_id: p.to_string(), qty: 1, ..Default::default() }).collect::<Vec<_>>();
+        db.cafe_open_order_save_lines(&o.id, &both).unwrap();
+        let mut printers2: Vec<String> = Vec::new();
+        let res2 = send_open_order_round_with(&db, &f, &o.id, "Ali", &mut |p: &str, _b: &[u8]| {
+            printers2.push(p.to_string());
+            ok("ok")
+        });
+        assert!(matches!(res2, RoundResult::Failed(ref m) if m.contains(DEFAULT_LABEL)), "{res2:?}");
+        assert!(printers2.is_empty(), "the grill has nothing new; no job for an empty printer name");
+
+        // paid order: the station is tried (status failed / printed), never "skipped"
+        let st = KitchenStations { stations: vec![station("Gril", "XP-Gril", &["Taomlar"])] };
+        st.save(&db).unwrap();
+        let sold = sold_order(&db);
+        let _ = crate::cafe::kitchen::print_kitchen_ticket(&db, &f, &sold, "Ali");
+        assert_ne!(db.cafe_order_by_sale(&sold.sale_id).unwrap().unwrap().kitchen_status, "skipped");
     }
 
     #[test]

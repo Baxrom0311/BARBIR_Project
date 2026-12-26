@@ -100,6 +100,68 @@ pub fn unsent_lines(order: &OpenOrder) -> Vec<(&OpenOrderLine, i64)> {
     order.lines.iter().map(|l| (l, l.unsent_qty())).filter(|(_, q)| *q > 0).collect()
 }
 
+/// One open line of a kitchen round recorded as sent: the stored line's id (so a modifier option or a dish that
+/// appears twice is marked on the RIGHT line), with (product, pack) as the fallback when that line was replaced in
+/// the meantime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentLine {
+    pub line_id: String,
+    pub product_id: String,
+    pub sold_as_pack: bool,
+    pub qty: i64,
+}
+
+impl SentLine {
+    /// The whole unsent remainder of `line`.
+    pub fn of(line: &OpenOrderLine, qty: i64) -> Self {
+        SentLine { line_id: line.id.clone(), product_id: line.product_id.clone(), sold_as_pack: line.sold_as_pack, qty }
+    }
+}
+
+/// Every line with something unsent, as a snapshot to record after the print (see [`SentLine`]).
+pub fn unsent_snapshot(order: &OpenOrder) -> Vec<SentLine> {
+    unsent_lines(order).into_iter().map(|(l, q)| SentLine::of(l, q)).collect()
+}
+
+/// Adds `sent` to the stored `lines` (kept up to date in memory, so two entries of one product never count the
+/// same unsent amount twice). An entry whose line id is still stored goes to that line; otherwise it is spread
+/// over the lines of its (product, pack) in order. Never above a line's quantity.
+fn add_sent_tx(conn: &Connection, lines: &mut [OpenOrderLine], sent: &[SentLine]) -> rusqlite::Result<()> {
+    fn bump(conn: &Connection, l: &mut OpenOrderLine, want: i64) -> rusqlite::Result<i64> {
+        let take = l.unsent_qty().min(want.max(0));
+        if take > 0 {
+            conn.execute(
+                "UPDATE cafe_open_order_lines SET kitchen_sent_qty = MIN(qty, kitchen_sent_qty + ?1) WHERE id = ?2",
+                params![take, l.id],
+            )?;
+            l.kitchen_sent_qty = (l.kitchen_sent_qty.clamp(0, l.qty.max(0)) + take).min(l.qty);
+        }
+        Ok(take.max(0))
+    }
+    let mut fallback: Vec<&SentLine> = Vec::new();
+    for s in sent {
+        let exact = lines.iter_mut().find(|l| {
+            !s.line_id.is_empty() && l.id == s.line_id && l.product_id == s.product_id && l.sold_as_pack == s.sold_as_pack
+        });
+        match exact {
+            Some(l) => {
+                bump(conn, l, s.qty)?;
+            }
+            None => fallback.push(s),
+        }
+    }
+    for s in fallback {
+        let mut left = s.qty.max(0);
+        for l in lines.iter_mut().filter(|l| l.product_id == s.product_id && l.sold_as_pack == s.sold_as_pack) {
+            if left == 0 {
+                break;
+            }
+            left -= bump(conn, l, left)?;
+        }
+    }
+    Ok(())
+}
+
 /// True once any line of the order has been to the kitchen (the next round is a "QO'SHIMCHA").
 pub fn any_sent(order: &OpenOrder) -> bool {
     order.lines.iter().any(|l| l.kitchen_sent_qty > 0)
@@ -253,11 +315,31 @@ fn replace_lines_tx(
         added.entry(key).or_insert_with(|| l.added_at.clone());
     }
     conn.execute("DELETE FROM cafe_open_order_lines WHERE order_id = ?1", params![order_id])?;
-    for l in lines.iter().filter(|l| l.qty > 0 && !l.product_id.trim().is_empty()) {
+    let kept: Vec<&OpenOrderLineInput> = lines.iter().filter(|l| l.qty > 0 && !l.product_id.trim().is_empty()).collect();
+    // A line still at the same position with the same (product, pack) keeps ITS OWN sent amount: a modifier option
+    // ("+ Pishloq") under two dishes, or one dish on two lines, must not swap "sent" between its lines. The rest of
+    // the pool is spread first-lines-first as before. The total per (product, pack) never grows.
+    let mut own: Vec<Option<i64>> = vec![None; kept.len()];
+    for (i, l) in kept.iter().enumerate() {
         let key = (l.product_id.trim().to_string(), l.sold_as_pack);
-        let left = sent.get(&key).copied().unwrap_or(0);
-        let line_sent = left.min(l.qty).max(0);
-        sent.insert(key.clone(), left - line_sent);
+        if let Some(o) = old.get(i).filter(|o| o.product_id == key.0 && o.sold_as_pack == key.1) {
+            let pool = sent.get(&key).copied().unwrap_or(0);
+            let take = o.kitchen_sent_qty.clamp(0, o.qty.max(0)).min(l.qty).min(pool).max(0);
+            sent.insert(key, pool - take);
+            own[i] = Some(take);
+        }
+    }
+    for (i, l) in kept.iter().enumerate() {
+        let key = (l.product_id.trim().to_string(), l.sold_as_pack);
+        let line_sent = match own[i] {
+            Some(take) => take,
+            None => {
+                let left = sent.get(&key).copied().unwrap_or(0);
+                let take = left.min(l.qty).max(0);
+                sent.insert(key.clone(), left - take);
+                take
+            }
+        };
         let added_at = added.get(&key).cloned().unwrap_or_else(|| now.to_string());
         // Stored exactly as scanned (GS1 separators included); a blank code means "not marked".
         let marking_code = l.marking_code.as_deref().filter(|c| !c.trim().is_empty());
@@ -501,8 +583,9 @@ impl Database {
     }
 
     /// Replaces the lines of an open order with the till's cart (lines with `qty <= 0` are skipped). The
-    /// kitchen-sent amount is carried over from the stored lines per (product, pack) — first lines first, never
-    /// more than the new quantity — so editing the cart can never make the kitchen cook a dish twice. `added_at`
+    /// kitchen-sent amount is carried over from the stored lines per (product, pack) — a line at the same position
+    /// keeps its own amount, the rest goes first lines first, never more than the new quantity — so editing the cart
+    /// can never make the kitchen cook a dish twice. `added_at`
     /// of a product already on the order is kept.
     pub fn cafe_open_order_save_lines(&self, order_id: &str, lines: &[OpenOrderLineInput]) -> DbResult<()> {
         let now = now_iso();
@@ -558,27 +641,22 @@ impl Database {
     /// print; the cart may have changed while the printer worked). Added to the lines of that product in order, never
     /// above a line's quantity.
     pub fn cafe_open_order_add_sent(&self, order_id: &str, sent: &[(String, bool, i64)]) -> DbResult<()> {
+        let by_product: Vec<SentLine> = sent
+            .iter()
+            .map(|(p, pack, q)| SentLine { line_id: String::new(), product_id: p.clone(), sold_as_pack: *pack, qty: *q })
+            .collect();
+        self.cafe_open_order_add_sent_lines(order_id, &by_product)
+    }
+
+    /// Records a kitchen round that printed exactly `sent` (a snapshot of open lines taken before the print), each
+    /// entry on its own stored line (see [`SentLine`]).
+    pub fn cafe_open_order_add_sent_lines(&self, order_id: &str, sent: &[SentLine]) -> DbResult<()> {
         let now = now_iso();
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
             require_open(&tx, order_id)?;
-            let lines = load_lines(&tx, order_id)?;
-            for (product_id, as_pack, qty) in sent {
-                let mut left = (*qty).max(0);
-                for l in lines.iter().filter(|l| &l.product_id == product_id && l.sold_as_pack == *as_pack) {
-                    if left == 0 {
-                        break;
-                    }
-                    let take = l.unsent_qty().min(left);
-                    if take > 0 {
-                        tx.execute(
-                            "UPDATE cafe_open_order_lines SET kitchen_sent_qty = MIN(qty, kitchen_sent_qty + ?1) WHERE id = ?2",
-                            params![take, l.id],
-                        )?;
-                        left -= take;
-                    }
-                }
-            }
+            let mut lines = load_lines(&tx, order_id)?;
+            add_sent_tx(&tx, &mut lines, sent)?;
             tx.execute("UPDATE cafe_open_orders SET updated_at = ?1 WHERE id = ?2", params![now, order_id])?;
             tx.commit()?;
             Ok(())
@@ -601,6 +679,8 @@ impl Database {
                 "UPDATE cafe_open_orders SET table_id = ?1, table_label = ?2, updated_at = ?3 WHERE id = ?4",
                 params![table.id, table.label, now, order_id],
             )?;
+            // Kitchen screen cards of earlier rounds show the new table.
+            super::prep::on_open_order_moved_tx(&tx, order_id, &table.label)?;
             let order = order_by_id(&tx, order_id)?.ok_or_else(|| DbError::NotFound("Ochiq buyurtma topilmadi".into()))?;
             tx.commit()?;
             Ok(order)
@@ -613,7 +693,19 @@ impl Database {
         if reason.is_empty() {
             return Err(DbError::Validation("Bekor qilish sababini yozing".into()));
         }
-        self.set_open_order_status(order_id, STATUS_CANCELLED, &reason)
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            require_open(&tx, order_id)?;
+            tx.execute(
+                "UPDATE cafe_open_orders SET status = ?1, cancel_reason = ?2, updated_at = ?3 WHERE id = ?4",
+                params![STATUS_CANCELLED, reason, now, order_id],
+            )?;
+            // Its round cards leave the kitchen screen: nobody cooks a cancelled table.
+            super::prep::on_open_order_cancelled_tx(&tx, order_id, &now)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Paid outside the normal checkout hook (the checkout itself marks it paid in its transaction).
@@ -832,6 +924,35 @@ mod tests {
         db.cafe_open_order_save_lines(&o.id, &[line(&hotdog, 1), line(&lavash, 1)]).unwrap();
         let cur = db.cafe_open_order(&o.id).unwrap().unwrap();
         assert_eq!(unsent_lines(&cur).len(), 1);
+    }
+
+    #[test]
+    fn sent_amounts_land_on_the_right_line() {
+        let db = Database::open_in_memory().unwrap();
+        let t = table(&db, "8");
+        let lavash = product(&db, "Lavash", "4780000001102", 28_000);
+        let cheese = product(&db, "Pishloq", "4780000001103", 3_000);
+        let o = db.cafe_open_order_create(&t.id, "").unwrap();
+        let cart = [line(&lavash, 1), line(&cheese, 1), line(&lavash, 1), line(&cheese, 2)];
+        db.cafe_open_order_save_lines(&o.id, &cart).unwrap();
+        let sent = |db: &Database| -> Vec<i64> {
+            db.cafe_open_order(&o.id).unwrap().unwrap().lines.iter().map(|l| l.kitchen_sent_qty).collect()
+        };
+        let cur = db.cafe_open_order(&o.id).unwrap().unwrap();
+        // by line id: only the SECOND cheese (the one under the second lavash)
+        db.cafe_open_order_add_sent_lines(&o.id, &[SentLine::of(&cur.lines[3], 2)]).unwrap();
+        assert_eq!(sent(&db), vec![0, 0, 0, 2]);
+        // by product: two entries of one product never count the same unsent amount twice
+        db.cafe_open_order_add_sent(&o.id, &[(lavash.clone(), false, 1), (lavash.clone(), false, 1)]).unwrap();
+        assert_eq!(sent(&db), vec![1, 0, 1, 2]);
+        // re-saving the same cart keeps each line's own amount (not first-cheese-first)
+        db.cafe_open_order_save_lines(&o.id, &cart).unwrap();
+        assert_eq!(sent(&db), vec![1, 0, 1, 2]);
+        // a line id that no longer exists falls back to the product
+        let gone = SentLine { line_id: "gone".into(), product_id: cheese.clone(), sold_as_pack: false, qty: 1 };
+        db.cafe_open_order_add_sent_lines(&o.id, &[gone]).unwrap();
+        assert_eq!(sent(&db), vec![1, 1, 1, 2]);
+        assert!(unsent_snapshot(&db.cafe_open_order(&o.id).unwrap().unwrap()).is_empty());
     }
 
     #[test]
