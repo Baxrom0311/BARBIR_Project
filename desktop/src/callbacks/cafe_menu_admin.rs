@@ -13,6 +13,7 @@ pub(crate) fn load_form(ui: &MainWindow, db: &Database, product_id: Option<&str>
     let g = ui.global::<CafeMenuForm>();
     g.set_order_open(false);
     g.set_enabled(f.is_cafe());
+    crate::callbacks::cafe_recipes::load_form(ui, db, product_id);
     if !f.is_cafe() {
         return;
     }

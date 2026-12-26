@@ -100,6 +100,8 @@ impl Database {
             let mut sale_items: Vec<SaleItemRecord> = Vec::with_capacity(input.items.len());
             let mut seen_markings: HashSet<String> = HashSet::new();
             let mut stock_demand: HashMap<String, (String, i64, i64)> = HashMap::new();
+            // Cafe texnik karta (empty unless the `recipes` module is on): portion cost + ingredient deduction.
+            let recipes = crate::cafe::recipes::RecipeBook::load_tx(&tx);
 
             for item in &input.items {
                 if item.input_qty <= 0 {
@@ -195,6 +197,7 @@ impl Database {
                         "Summa 0 so'm bo'lib qoldi: {name} — vazn juda kichik yoki narx noto'g'ri"
                     )));
                 }
+                let cost_price = recipes.unit_cost(&item.product_id, is_weighed).unwrap_or(cost_price);
                 let line_cost = crate::weight::line_amount(is_weighed, cost_price, base_qty)
                     .ok_or_else(|| DbError::Validation(format!("Tannarx juda katta: {name}")))?;
                 let line_profit = line_total - line_cost;
@@ -368,6 +371,8 @@ impl Database {
                     )?;
                 }
             }
+
+            recipes.deduct_tx(&tx, &sale_id, &sale_items, &input.cashier_name, &now);
 
             let (cash_add, card_add, debt_add) = (pay.cash, pay.card, pay.debt);
 

@@ -267,6 +267,8 @@ impl Database {
                 DELETE FROM cafe_order_lines;
                 DELETE FROM cafe_orders;
                 DELETE FROM cafe_menu_items;
+                DELETE FROM cafe_recipes;
+                DELETE FROM cafe_recipe_usage;
                 DELETE FROM sale_items;
                 DELETE FROM sold_markings;
                 DELETE FROM remote_markings;

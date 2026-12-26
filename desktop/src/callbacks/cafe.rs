@@ -506,7 +506,7 @@ const MODULES: [ModuleDef; 11] = [
     ModuleDef { key: "modifiers", title: "Modifikatorlar", detail: "Katta / kichik, qo'shimchalar", soon: true },
     ModuleDef { key: "tables", title: "Stollar va zal", detail: "Stol bo'yicha buyurtma", soon: true },
     ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan", soon: true },
-    ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: true },
+    ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: false },
 ];
 
 fn module_on(f: &CafeFeatures, key: &str) -> bool {
@@ -820,6 +820,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "item_notes" => f.item_notes = !f.item_notes,
             "kitchen_printer" => f.kitchen_printer = !f.kitchen_printer,
             "sell_without_stock" => f.sell_without_stock = !f.sell_without_stock,
+            "recipes" => f.recipes = !f.recipes,
             _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
         }
         render_draft(&ui, &f);
