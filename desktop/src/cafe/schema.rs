@@ -12,6 +12,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // 1 = ordinary goods (stock checked and decremented); 0 = a dish sold without stock.
         conn.execute("ALTER TABLE products ADD COLUMN track_stock INTEGER NOT NULL DEFAULT 1", [])?;
     }
+    migrate_sale_items_stock_moved(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS cafe_menu_items (
             product_id TEXT PRIMARY KEY REFERENCES products(id),
@@ -55,6 +56,36 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     super::waiter::migrate_waiter_requests(conn)?;
     super::config_sync::migrate_config_sync(conn)?;
     Ok(())
+}
+
+/// `sale_items.stock_moved`: 1 = this line changed `products.stock_qty` (checkout decremented it), 0 = a stockless
+/// dish line that moved nothing. A refund gives stock back iff the original line moved it, so sold -5 / refunded +5
+/// always nets to zero even if `track_stock` or the cafe features change in between. Local only (never in a sync
+/// payload); default 1, so shops are unchanged. Existing lines are back-filled with the rule that was in force
+/// before this column (`track_stock` alone): lines of products that are stockless now get 0.
+fn migrate_sale_items_stock_moved(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sale_items') WHERE name = 'stock_moved')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_col {
+        return Ok(());
+    }
+    // One savepoint: the column and its back-fill land together (works inside or outside a transaction).
+    conn.execute_batch("SAVEPOINT stock_moved_mig")?;
+    let res = conn.execute_batch(
+        "ALTER TABLE sale_items ADD COLUMN stock_moved INTEGER NOT NULL DEFAULT 1;
+         UPDATE sale_items SET stock_moved = 0
+          WHERE product_id IN (SELECT id FROM products WHERE track_stock = 0);",
+    );
+    match res {
+        Ok(()) => conn.execute_batch("RELEASE stock_moved_mig"),
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK TO stock_moved_mig; RELEASE stock_moved_mig");
+            Err(err)
+        }
+    }
 }
 
 /// Phase 2 (T): tables and open (unpaid) table orders, local only (not synced). Also

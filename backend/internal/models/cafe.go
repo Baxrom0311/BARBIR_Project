@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Cafe order types.
@@ -80,16 +81,17 @@ func (c *CafeOrder) Normalize(saleID, saleCreatedAt string) error {
 	if c.ServiceChargeUZS < 0 {
 		return fmt.Errorf("cafe service_charge_uzs must be >= 0 (got %d)", c.ServiceChargeUZS)
 	}
-	if len(c.TableLabel) > maxCafeText || len(c.Note) > maxCafeText || len(c.KitchenStatus) > maxCafeText {
-		return errors.New("cafe order text field too long")
-	}
+	// Over-long free text is clipped, never a reason to lose the whole sale (the desktop limits notes by
+	// characters, so a Cyrillic note can be far over 500 bytes).
+	c.TableLabel = clipRunes(c.TableLabel, maxCafeText)
+	c.Note = clipRunes(c.Note, maxCafeText)
+	c.KitchenStatus = clipRunes(c.KitchenStatus, maxCafeText)
 	if len(c.Lines) > maxCafeLines {
 		return fmt.Errorf("cafe order has too many lines (%d)", len(c.Lines))
 	}
-	for i, ln := range c.Lines {
-		if len(ln.Note) > maxCafeText || len(ln.Name) > maxCafeText {
-			return fmt.Errorf("cafe order line %d text too long", i)
-		}
+	for i := range c.Lines {
+		c.Lines[i].Note = clipRunes(c.Lines[i].Note, maxCafeText)
+		c.Lines[i].Name = clipRunes(c.Lines[i].Name, maxCafeText)
 	}
 	if strings.TrimSpace(c.CreatedAt) == "" {
 		c.CreatedAt = saleCreatedAt
@@ -101,6 +103,21 @@ func (c *CafeOrder) Normalize(saleID, saleCreatedAt string) error {
 		return fmt.Errorf("cafe order_day %q is not YYYY-MM-DD", c.OrderDay)
 	}
 	return nil
+}
+
+// clipRunes keeps at most n characters (runes) of s; shorter strings are returned unchanged.
+func clipRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == n {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 var tashkent = time.FixedZone("Asia/Tashkent", 5*60*60)

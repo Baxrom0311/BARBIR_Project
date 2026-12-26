@@ -225,7 +225,7 @@ fn close_popup(ui: &MainWindow) {
     g.set_groups(ModelRc::new(VecModel::from(Vec::<CafeModGroupRow>::new())));
 }
 
-/// "Qo'shish": tanlov tekshiriladi, keyin taom va tanlangan variantlar mavjud savat yo'li bilan qo'shiladi.
+/// "Qo'shish": tanlov tekshiriladi, keyin taom va tanlangan variantlar savatga yangi qatorlar guruhi bo'lib qo'shiladi.
 fn confirm_popup(ui: &MainWindow, st: &mut AppState) {
     let pending = POPUP.with(|p| p.borrow().as_ref().map(|p| (p.product_id.clone(), p.groups.clone(), p.selected.clone())));
     let Some((dish_id, groups, selected)) = pending else {
@@ -264,15 +264,9 @@ fn confirm_popup(ui: &MainWindow, st: &mut AppState) {
         }
     };
     close_popup(ui);
-    let before = cart_base_qty_for_product(st.active_cart(), &dish_id);
-    add_matched_product_to_cart(ui, st, crate::db::products::ScanMatch { product: dish, matched_pack_barcode: false }, None);
-    if cart_base_qty_for_product(st.active_cart(), &dish_id) <= before {
-        // Taom qo'shilmadi (qoldiq tugagan va h.k.) — sabab toast'da; variantlar ham qo'shilmaydi.
-        return;
-    }
-    for product in option_products {
-        add_matched_product_to_cart(ui, st, crate::db::products::ScanMatch { product, matched_pack_barcode: false }, None);
-    }
+    // Taom + variantlar yangi qatorlar sifatida ketma-ket (boshqa taomning variantlariga qo'shilmaydi). Biror narsa
+    // qo'shilmasa (qoldiq tugagan va h.k.) sabab toast'da, hech narsa qo'shilmaydi.
+    crate::cart_logic::add_dish_with_options_to_cart(ui, st, dish, option_products);
 }
 
 // ------------------------------------------------------------------ mahsulot formasi

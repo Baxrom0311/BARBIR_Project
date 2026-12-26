@@ -627,28 +627,79 @@ impl Database {
         phone_event_id: &str,
         track_stock: Option<bool>,
     ) -> DbResult<(usize, Vec<String>)> {
-        let (changed, warnings) = Self::merge_remote_products_tx(tx, std::slice::from_ref(product), false)?;
-        for local_id in &changed {
-            let sql = format!("SELECT {PRODUCT_SELECT_COLS} FROM products WHERE id = ?1");
-            let merged = tx.query_row(&sql, params![local_id], map_product_row)?;
-            match track_stock {
-                None => enqueue_product_upsert(tx, Some(phone_event_id), &merged)?,
-                Some(track) => {
-                    tx.execute(
-                        "UPDATE products SET track_stock = ?1 WHERE id = ?2",
-                        params![i64::from(track), local_id],
-                    )?;
-                    // Same wire shape as enqueue_product_upsert (stock never travels) + `track_stock`.
-                    let mut wire = serde_json::to_value(&merged)?;
-                    if let Some(obj) = wire.as_object_mut() {
-                        obj.insert("stock_qty".into(), serde_json::Value::from(0));
-                        obj.insert("track_stock".into(), serde_json::Value::from(track));
-                    }
-                    crate::db::enqueue_outbox_as(tx, phone_event_id, "product_upsert", &merged.id, &wire)?;
+        let (changed, mut warnings) = Self::merge_remote_products_tx(tx, std::slice::from_ref(product), false)?;
+        let mut count = changed.len();
+        let Some(wanted) = track_stock else {
+            for local_id in &changed {
+                let sql = format!("SELECT {PRODUCT_SELECT_COLS} FROM products WHERE id = ?1");
+                let merged = tx.query_row(&sql, params![local_id], map_product_row)?;
+                enqueue_product_upsert(tx, Some(phone_event_id), &merged)?;
+            }
+            return Ok((count, warnings));
+        };
+        // The phone's `track_stock` is applied whenever it differs from the local value, even when nothing else of
+        // the product changed (the merge then reports no change, e.g. only "Qoldiqsiz taom" was toggled).
+        let mut targets: Vec<(String, bool)> = changed.iter().map(|id| (id.clone(), true)).collect();
+        if targets.is_empty() {
+            let bc = product.barcode.trim();
+            if !bc.is_empty() && !product.name.trim().is_empty() {
+                let local: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM products WHERE id = ?1 OR barcode = ?2 LIMIT 1",
+                        params![product.id, bc],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(id) = local {
+                    targets.push((id, false));
                 }
             }
         }
-        Ok((changed.len(), warnings))
+        for (local_id, merged_changed) in targets {
+            let current = crate::cafe::menu::tracks_stock(tx, &local_id)?;
+            let mut track = wanted;
+            if track && !current {
+                let has_recipe: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM cafe_recipes WHERE product_id = ?1)",
+                    params![local_id],
+                    |r| r.get(0),
+                )?;
+                if has_recipe {
+                    // Same rule as Database::set_track_stock: a recipe dish never tracks its own stock.
+                    warnings.push(format!(
+                        "{}: texnik kartasi bor taom qoldiqli qilinmadi (telefon tahriri)",
+                        product.name.trim()
+                    ));
+                    track = current;
+                }
+            }
+            if !merged_changed && track == current {
+                continue;
+            }
+            if merged_changed {
+                tx.execute(
+                    "UPDATE products SET track_stock = ?1 WHERE id = ?2",
+                    params![i64::from(track), local_id],
+                )?;
+            } else {
+                // Only the flag changed: bump updated_at so the other kassas (newer-wins) take it too.
+                tx.execute(
+                    "UPDATE products SET track_stock = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![i64::from(track), now_iso(), local_id],
+                )?;
+                count += 1;
+            }
+            let sql = format!("SELECT {PRODUCT_SELECT_COLS} FROM products WHERE id = ?1");
+            let merged = tx.query_row(&sql, params![local_id], map_product_row)?;
+            // Same wire shape as enqueue_product_upsert (stock never travels) + `track_stock`.
+            let mut wire = serde_json::to_value(&merged)?;
+            if let Some(obj) = wire.as_object_mut() {
+                obj.insert("stock_qty".into(), serde_json::Value::from(0));
+                obj.insert("track_stock".into(), serde_json::Value::from(track));
+            }
+            crate::db::enqueue_outbox_as(tx, phone_event_id, "product_upsert", &merged.id, &wire)?;
+        }
+        Ok((count, warnings))
     }
 
     /// Merge loop shared by [`Self::merge_remote_products_with`] and [`Self::merge_phone_product_edit`]; returns the

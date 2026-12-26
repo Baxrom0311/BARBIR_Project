@@ -63,18 +63,15 @@ func TestCafeOrderNormalizeValidation(t *testing.T) {
 		return CafeOrder{ID: "o", SaleID: "s", OrderNo: 1, OrderType: OrderDineIn, CreatedAt: "2026-12-26T20:30:00Z"}
 	}
 	bad := map[string]func(c *CafeOrder){
-		"no id":            func(c *CafeOrder) { c.ID = " " },
-		"order_no 0":       func(c *CafeOrder) { c.OrderNo = 0 },
-		"order_no <0":      func(c *CafeOrder) { c.OrderNo = -3 },
-		"unknown type":     func(c *CafeOrder) { c.OrderType = "pickup" },
-		"empty type":       func(c *CafeOrder) { c.OrderType = "" },
-		"negative charge":  func(c *CafeOrder) { c.ServiceChargeUZS = -1 },
-		"other sale":       func(c *CafeOrder) { c.SaleID = "other" },
-		"bad day":          func(c *CafeOrder) { c.OrderDay = "26.12.2026" },
-		"long note":        func(c *CafeOrder) { c.Note = strings.Repeat("x", 501) },
-		"long line note":   func(c *CafeOrder) { c.Lines = []CafeOrderLine{{Note: strings.Repeat("x", 501)}} },
-		"too many lines":   func(c *CafeOrder) { c.Lines = make([]CafeOrderLine, 501) },
-		"long table label": func(c *CafeOrder) { c.TableLabel = strings.Repeat("x", 501) },
+		"no id":           func(c *CafeOrder) { c.ID = " " },
+		"order_no 0":      func(c *CafeOrder) { c.OrderNo = 0 },
+		"order_no <0":     func(c *CafeOrder) { c.OrderNo = -3 },
+		"unknown type":    func(c *CafeOrder) { c.OrderType = "pickup" },
+		"empty type":      func(c *CafeOrder) { c.OrderType = "" },
+		"negative charge": func(c *CafeOrder) { c.ServiceChargeUZS = -1 },
+		"other sale":      func(c *CafeOrder) { c.SaleID = "other" },
+		"bad day":         func(c *CafeOrder) { c.OrderDay = "26.12.2026" },
+		"too many lines":  func(c *CafeOrder) { c.Lines = make([]CafeOrderLine, 501) },
 	}
 	for name, mut := range bad {
 		c := ok()
@@ -91,8 +88,25 @@ func TestCafeOrderNormalizeValidation(t *testing.T) {
 			t.Errorf("%s: %v", typ, err)
 		}
 	}
-	// derived fields: empty sale_id = the sale, empty order_day = created_at in Tashkent (20:30Z = 01:30 next day)
+	// over-long text is clipped to 500 characters (runes), never rejected
 	c := ok()
+	c.Note = strings.Repeat("ш", 600)
+	c.TableLabel = strings.Repeat("x", 501)
+	c.Lines = []CafeOrderLine{{Name: strings.Repeat("я", 700), Note: "piyozsiz " + strings.Repeat("ö", 600)}}
+	if err := c.Normalize("s", ""); err != nil {
+		t.Fatalf("long text rejected: %v", err)
+	}
+	if n := len([]rune(c.Note)); n != 500 || c.Note != strings.Repeat("ш", 500) {
+		t.Fatalf("note clipped to %d runes", n)
+	}
+	if len(c.TableLabel) != 500 || len([]rune(c.Lines[0].Name)) != 500 || len([]rune(c.Lines[0].Note)) != 500 {
+		t.Fatalf("clip: table=%d name=%d note=%d", len(c.TableLabel), len([]rune(c.Lines[0].Name)), len([]rune(c.Lines[0].Note)))
+	}
+	if clipRunes("abc", 5) != "abc" || clipRunes("abcdef", 3) != "abc" || clipRunes("", 0) != "" {
+		t.Fatal("clipRunes basics")
+	}
+	// derived fields: empty sale_id = the sale, empty order_day = created_at in Tashkent (20:30Z = 01:30 next day)
+	c = ok()
 	c.SaleID = ""
 	if err := c.Normalize("s", ""); err != nil {
 		t.Fatal(err)
