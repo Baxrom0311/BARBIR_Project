@@ -137,7 +137,7 @@ replicated to every kassa of the shop, so a dead kassa can be rebuilt and a seco
 table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/src/cafe/config_sync.rs`.
 - One event type `cafe_config`, payload = one entity with its FULL current state:
   ```json
-  {"kind": "menu_item|modifier_group|dish_modifiers|recipe|table", "key": "<id>",
+  {"kind": "menu_item|modifier_group|dish_modifiers|recipe|table|combo", "key": "<id>",
    "data": {...} | null, "updated_at": "2026-12-26T10:00:00.123+00:00"}
   ```
   `data = null` = deleted. Keys and `data` shapes (snake_case, ids are the shared product / group / table ids):
@@ -148,6 +148,7 @@ table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/sr
   | `dish_modifiers` | dish product id | `{product_id, group_ids: [...]}` in popup order (empty = none) |
   | `recipe` | dish product id | `{product_id, lines: [{ingredient_id, qty_base}]}`; null = no recipe |
   | `table` | table id | `{id, label, zone, seats, sort_order, is_active}`; a removed table is sent with `is_active: false` (tables are never hard-deleted; null also just hides it) |
+  | `combo` | combo product id | `{product_id, slots: [{name, qty, default_product_id, swaps: [{product_id, surcharge}]}]}` (slot number = position); null = no longer a combo. Deferred while the combo or a component product is unknown |
   A change that touches several entities queues one event per entity in the same SQLite transaction (saving a modifier group
   also sends `menu_item` for its options, which get hidden from the menu; deleting a group also sends the new `dish_modifiers`
   of every dish that used it; moving a tile sends `menu_item` for every tile of that category).
