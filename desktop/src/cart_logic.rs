@@ -235,13 +235,12 @@ pub(crate) fn add_matched_product_to_cart(
     ui.set_last_scanned_name(scan_match.product.name.clone().into());
     ui.set_last_scanned_price(format!("{} so'm", format_uzs(unit_price)).into());
 
+    // Kafe: faqat oddiy qatorga (izohsiz, ostida variantlari yo'q) qo'shiladi. Do'konda `None` (avvalgi qoida).
+    let cafe_mods = crate::callbacks::cafe::plain_merge_modifiers(&state.db);
     let cart = state.active_cart_mut();
     // If DataMatrix marking code is present, keep as separate line so each serial is tracked
     if marking_code.is_none() {
-        if let Some(pos) = cart
-            .iter()
-            .position(|l| l.product.id == scan_match.product.id && l.sold_as_pack == sold_as_pack && l.marking_code.is_none())
-        {
+        if let Some(pos) = plain_merge_target(cart.as_slice(), &scan_match.product.id, sold_as_pack, cafe_mods.as_ref()) {
             cart[pos].product.stock_qty = live_stock;
             cart[pos].qty += 1;
             state.last_scanned_idx = Some(pos);
@@ -255,9 +254,43 @@ pub(crate) fn add_matched_product_to_cart(
         sold_as_pack,
         qty: 1,
         marking_code,
+        note: String::new(),
     });
     state.last_scanned_idx = Some(cart.len().saturating_sub(1));
     refresh_cart_ui(ui, state);
+}
+
+/// Skaner / oddiy plitka bitta dona qo'shganda qaysi qatorga qo'shiladi (`None` = yangi qator).
+///
+/// Do'kon (`cafe_mods = None`): avvalgidek shu mahsulotning (bir xil blok/dona) DataMatrix kodisiz BIRINCHI qatori.
+/// Kafe (`Some(variant mahsulotlari)`): faqat "oddiy" qator — izohsiz, kodisiz, ostida variant qatorlari yo'q
+/// (taom + `+ Pishloq` guruhiga oddiy taom qo'shilmaydi) va o'zi biror taom guruhidagi variant emas.
+pub(crate) fn plain_merge_target(
+    cart: &[CartLine],
+    product_id: &str,
+    sold_as_pack: bool,
+    cafe_mods: Option<&std::collections::HashSet<String>>,
+) -> Option<usize> {
+    let same = |l: &CartLine| l.product.id == product_id && l.sold_as_pack == sold_as_pack && l.marking_code.is_none();
+    let Some(mods) = cafe_mods else {
+        return cart.iter().position(same);
+    };
+    let is_mod = |i: usize| cart.get(i).is_some_and(|l| mods.contains(&l.product.id));
+    // Variant qatori guruhda: undan oldin (faqat variantlar orqali) taom qatori bor.
+    let in_group = |i: usize| {
+        let mut j = i;
+        while j > 0 {
+            j -= 1;
+            if !is_mod(j) {
+                return true;
+            }
+        }
+        false
+    };
+    (0..cart.len()).find(|&i| {
+        let l = &cart[i];
+        same(l) && l.is_plain() && !is_mod(i + 1) && !(is_mod(i) && in_group(i))
+    })
 }
 
 /// Kafe modifikator oynasi ("Qo'shish"): taom va tanlangan variantlar (`options`, oynadagi tartibda) savat oxiriga
@@ -266,9 +299,7 @@ pub(crate) fn add_matched_product_to_cart(
 /// ostiga tushardi. Faqat savat oxiri aynan shu guruh bo'lsa (o'sha taom + o'sha variantlar, bir xil soni) guruh
 /// soni 1 taga oshiriladi. Qoldiq hammasi uchun birga tekshiriladi (qoldiqsiz taom/variant tekshirilmaydi): biror
 /// narsa yetmasa hech narsa qo'shilmaydi. `true` = qo'shildi.
-///
-/// Cheklov: taom izohlari hali mahsulot bo'yicha saqlanadi (`callbacks::cafe` notes), shuning uchun bir taomning
-/// ikki qatori bitta izohni bo'lishadi; skaner / oddiy plitka shu mahsulotning BIRINCHI qatoriga qo'shadi.
+/// Izoh qatorning o'zida (`CartLine::note`): izohli guruh yangi guruhni yutmaydi.
 pub(crate) fn add_dish_with_options_to_cart(ui: &MainWindow, state: &mut AppState, dish: Product, options: Vec<Product>) -> bool {
     if dish.is_weighed {
         // Tarozidagi taom vazn oynasi orqali qo'shiladi (variantlarsiz, avvalgidek).
@@ -307,7 +338,7 @@ pub(crate) fn add_dish_with_options_to_cart(ui: &MainWindow, state: &mut AppStat
 
 /// Pure part of [`add_dish_with_options_to_cart`] (no stock checks): appends `[dish, options...]` as new one-piece
 /// lines, or increments the group when the cart's LAST lines are exactly that group (same products in the same
-/// order, all with the same piece count, no packs / DataMatrix / weighed lines). Returns the dish line's index.
+/// order, all with the same piece count, no packs / DataMatrix / notes / weighed lines). Returns the dish line's index.
 pub(crate) fn push_dish_group(cart: &mut Vec<CartLine>, dish: Product, options: Vec<Product>) -> usize {
     let n = 1 + options.len();
     if cart.len() >= n {
@@ -318,7 +349,7 @@ pub(crate) fn push_dish_group(cart: &mut Vec<CartLine>, dish: Product, options: 
         let k = tail[0].qty;
         let plain = tail
             .iter()
-            .all(|l| !l.sold_as_pack && l.marking_code.is_none() && !l.product.is_weighed && l.qty == k);
+            .all(|l| !l.sold_as_pack && l.is_plain() && !l.product.is_weighed && l.qty == k);
         if ids_match && plain && k > 0 {
             let group = std::iter::once(dish).chain(options);
             for (line, live) in cart[start..].iter_mut().zip(group) {
@@ -329,9 +360,9 @@ pub(crate) fn push_dish_group(cart: &mut Vec<CartLine>, dish: Product, options: 
         }
     }
     let idx = cart.len();
-    cart.push(CartLine { product: dish, sold_as_pack: false, qty: 1, marking_code: None });
+    cart.push(CartLine { product: dish, sold_as_pack: false, qty: 1, marking_code: None, note: String::new() });
     for product in options {
-        cart.push(CartLine { product, sold_as_pack: false, qty: 1, marking_code: None });
+        cart.push(CartLine { product, sold_as_pack: false, qty: 1, marking_code: None, note: String::new() });
     }
     idx
 }
@@ -401,7 +432,7 @@ pub(crate) fn apply_weight_checked(
             Ok(i)
         }
         None => {
-            cart.push(CartLine { product: live.clone(), sold_as_pack: false, qty: grams, marking_code: None });
+            cart.push(CartLine { product: live.clone(), sold_as_pack: false, qty: grams, marking_code: None, note: String::new() });
             Ok(cart.len() - 1)
         }
     }
@@ -617,6 +648,77 @@ mod tests {
         assert!(cart.iter().all(|l| !l.sold_as_pack && l.marking_code.is_none()));
     }
 
+    fn piece(p: &Product) -> CartLine {
+        CartLine { product: p.clone(), sold_as_pack: false, qty: 1, marking_code: None, note: String::new() }
+    }
+
+    #[test]
+    fn a_plain_add_in_a_cafe_joins_only_a_plain_line() {
+        let lavash = product("lavash", false, 0, 28_000);
+        let cheese = product("pishloq", false, 0, 3_000);
+        let cola = product("cola", false, 10, 8_000);
+        let mods: std::collections::HashSet<String> = ["pishloq".to_string()].into_iter().collect();
+        let cafe = Some(&mods);
+
+        // Lavash + Pishloq (dish with an option under it), then a "piyozsiz" lavash.
+        let mut noted = piece(&lavash);
+        noted.note = "piyozsiz".into();
+        let mut cart = vec![piece(&lavash), piece(&cheese), noted, piece(&cola)];
+        assert_eq!(plain_merge_target(&cart, "lavash", false, cafe), None, "neither the dish group nor the noted line");
+        // A plain lavash line appears: the next plain add joins exactly that one.
+        cart.push(piece(&lavash));
+        assert_eq!(plain_merge_target(&cart, "lavash", false, cafe), Some(4));
+        assert_eq!(plain_merge_target(&cart, "cola", false, cafe), Some(3));
+        // An option line that belongs to a dish is not a plain cheese line; a standalone one at the top is.
+        assert_eq!(plain_merge_target(&cart, "pishloq", false, cafe), None);
+        let top = vec![piece(&cheese), piece(&cola)];
+        assert_eq!(plain_merge_target(&top, "pishloq", false, cafe), Some(0));
+        // Packs and DataMatrix lines never match a piece add.
+        let mut marked = piece(&cola);
+        marked.marking_code = Some("010478".into());
+        let mut pack = piece(&cola);
+        pack.sold_as_pack = true;
+        let cart = vec![marked, pack];
+        assert_eq!(plain_merge_target(&cart, "cola", false, cafe), None);
+        assert_eq!(plain_merge_target(&cart, "cola", true, cafe), Some(1));
+        // Cafe without the modifiers module (no option products known): only notes and codes matter.
+        let none = std::collections::HashSet::new();
+        let cart = vec![piece(&lavash), piece(&cheese)];
+        assert_eq!(plain_merge_target(&cart, "lavash", false, Some(&none)), Some(0));
+    }
+
+    #[test]
+    fn a_shop_keeps_merging_into_the_first_line_of_the_product() {
+        let cola = product("cola", false, 10, 8_000);
+        let cheese = product("pishloq", false, 10, 3_000);
+        let mut marked = piece(&cola);
+        marked.marking_code = Some("010478".into());
+        let mut pack = piece(&cola);
+        pack.sold_as_pack = true;
+        // Shop rule: the first unmarked line of the same product and pack mode, whatever follows it.
+        let cart = vec![marked, pack, piece(&cola), piece(&cheese), piece(&cola)];
+        assert_eq!(plain_merge_target(&cart, "cola", false, None), Some(2));
+        assert_eq!(plain_merge_target(&cart, "cola", true, None), Some(1));
+        assert_eq!(plain_merge_target(&cart, "pishloq", false, None), Some(3));
+        assert_eq!(plain_merge_target(&cart, "suv", false, None), None);
+    }
+
+    #[test]
+    fn a_dish_group_with_a_note_does_not_absorb_the_next_one() {
+        let burger = product("burger", false, 0, 30_000);
+        let cheese = product("pishloq", false, 0, 3_000);
+        let mut cart: Vec<CartLine> = Vec::new();
+        assert_eq!(push_dish_group(&mut cart, burger.clone(), vec![cheese.clone()]), 0);
+        cart[0].note = "achchiq".into();
+        // The same Burger + Pishloq again: a new group, the noted one keeps qty 1.
+        assert_eq!(push_dish_group(&mut cart, burger.clone(), vec![cheese.clone()]), 2);
+        assert_eq!(cart.iter().map(|l| l.qty).collect::<Vec<_>>(), [1, 1, 1, 1]);
+        assert_eq!(cart[2].note, "");
+        // ...and a third identical plain group joins the plain one.
+        assert_eq!(push_dish_group(&mut cart, burger, vec![cheese]), 2);
+        assert_eq!(cart.iter().map(|l| l.qty).collect::<Vec<_>>(), [1, 1, 2, 2]);
+    }
+
     #[test]
     fn a_litre_product_takes_partial_quantities_and_names_its_unit() {
         let mut litre = product("l1", true, 5_000, 8_000);
@@ -635,7 +737,7 @@ mod tests {
         apply_weight(&mut cart, &new_line("a"), &apple, 1_250).expect("add");
         assert_eq!((cart[0].qty, cart[0].base_qty(), cart[0].unit_price(), cart[0].line_total()), (1_250, 1_250, 12_000, 15_000));
         let water = product("w", false, 10, 3_000);
-        cart.push(CartLine { product: water, sold_as_pack: false, qty: 3, marking_code: None });
+        cart.push(CartLine { product: water, sold_as_pack: false, qty: 3, marking_code: None, note: String::new() });
         assert_eq!(cart[1].line_total(), 9_000);
         let subtotal: i64 = cart.iter().map(CartLine::line_total).sum();
         assert_eq!(subtotal, 24_000);
@@ -724,7 +826,7 @@ mod drift_tests {
     }
 
     fn line(p: &Product, qty: i64) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None }
+        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new() }
     }
 
     fn set(db: &Database, sql: &str, id: &str, v: i64) {

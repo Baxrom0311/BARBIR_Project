@@ -90,7 +90,8 @@ fn migrate_sale_items_stock_moved(conn: &Connection) -> rusqlite::Result<()> {
 
 /// Phase 2 (T): tables and open (unpaid) table orders, local only (not synced). Also
 /// `cafe_order_lines.kitchen_sent_qty`: how much of a paid line had already gone to the kitchen before payment
-/// (0 for fast-food, so a reprint prints everything as before).
+/// (0 for fast-food, so a reprint prints everything as before), and `cafe_open_order_lines.marking_code`: the
+/// DataMatrix code of a marked bottle put on a table (nullable; NULL for existing / phone lines).
 pub fn migrate_open_orders(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS cafe_tables (
@@ -141,6 +142,9 @@ pub fn migrate_open_orders(conn: &Connection) -> rusqlite::Result<()> {
     }
     if !has_col("cafe_order_lines", "kitchen_sent_qty")? {
         conn.execute("ALTER TABLE cafe_order_lines ADD COLUMN kitchen_sent_qty INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !has_col("cafe_open_order_lines", "marking_code")? {
+        conn.execute("ALTER TABLE cafe_open_order_lines ADD COLUMN marking_code TEXT", [])?;
     }
     Ok(())
 }

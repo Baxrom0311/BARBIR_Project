@@ -377,7 +377,7 @@ fn k11_z_close_needs_a_count_a_reason_for_the_difference_and_no_waiting_receipts
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None });
+        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None, note: String::new() });
         crate::view::persist_carts(&st);
     }
     // ---- Z screen with a receipt still waiting

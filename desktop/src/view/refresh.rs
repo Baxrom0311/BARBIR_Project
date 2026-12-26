@@ -119,7 +119,7 @@ pub(crate) fn restore_carts(state: &mut AppState) {
             .into_iter()
             .filter_map(|l| {
                 let product = state.db.get_product_by_id(&l.product_id).ok().filter(|p| p.is_active)?;
-                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code })
+                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code, note: String::new() })
             })
             .collect();
         if !restored.is_empty() {

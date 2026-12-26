@@ -118,6 +118,16 @@ pub(crate) fn open_popup_if_needed(ui: &MainWindow, st: &mut AppState, product: 
     true
 }
 
+/// `callbacks/cafe.rs::plain_merge_modifiers` dan: savatda variant (`+ `) qatori deb ko'riladigan mahsulotlar
+/// (modul o'chiq bo'lsa bo'sh — savat belgilari bilan bir xil qoida).
+pub(crate) fn cart_modifier_ids(db: &Database, f: &CafeFeatures) -> HashSet<String> {
+    if module_on(f) {
+        modifier_ids(db)
+    } else {
+        HashSet::new()
+    }
+}
+
 /// `callbacks/cafe.rs::refresh_cart_side` dan (kafe rejimida): savat qatorlariga parallel "modifikator" belgilari.
 pub(crate) fn refresh_line_flags(ui: &MainWindow, st: &AppState, f: &CafeFeatures) {
     let g = ui.global::<CafeModifierState>();

@@ -88,7 +88,7 @@ fn priced_line(db: &Database, product_id: &str, sold_as_pack: bool, qty: i64) ->
         Ok(p) => {
             let as_pack = sold_as_pack && !p.is_weighed && p.pack_qty > 1;
             let name = p.name.clone();
-            let line = crate::app_state::CartLine { product: p, sold_as_pack: as_pack, qty, marking_code: None };
+            let line = crate::app_state::CartLine { product: p, sold_as_pack: as_pack, qty, marking_code: None, note: String::new() };
             (name, line.unit_price(), line.line_total())
         }
         Err(_) => (product_id.to_string(), 0, 0),

@@ -53,6 +53,10 @@ pub struct OpenOrderLine {
     /// How much of `qty` already went to the kitchen (same unit), 0..=qty.
     pub kitchen_sent_qty: i64,
     pub added_at: String,
+    /// DataMatrix ("Asl belgisi") code of a marked bottle scanned onto the table (`qty` is then 1). `None` for
+    /// ordinary lines and phone lines. Restored on the cart line when the table cart is rebuilt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marking_code: Option<String>,
 }
 
 impl OpenOrderLine {
@@ -87,6 +91,8 @@ pub struct OpenOrderLineInput {
     pub sold_as_pack: bool,
     pub qty: i64,
     pub note: String,
+    /// DataMatrix code of the cart line (`None` = not marked).
+    pub marking_code: Option<String>,
 }
 
 /// Lines with something the kitchen has not seen yet, with that remainder (same unit as the line).
@@ -99,9 +105,9 @@ pub fn any_sent(order: &OpenOrder) -> bool {
     order.lines.iter().any(|l| l.kitchen_sent_qty > 0)
 }
 
-/// Fingerprint of an order's line set (product, pack, qty, note — in stored order). The till remembers it when it
-/// loads / saves a table, and compares before overwriting: a different value means a waiter phone added dishes in
-/// between. The kitchen-sent amounts are left out on purpose (a kitchen round does not change what is billed).
+/// Fingerprint of an order's line set (product, pack, qty, note, DataMatrix code — in stored order). The till
+/// remembers it when it loads / saves a table, and compares before overwriting: a different value means a waiter
+/// phone added dishes in between. The kitchen-sent amounts are left out on purpose (a kitchen round does not change what is billed).
 /// Only compared within one running process.
 pub fn lines_fingerprint(lines: &[OpenOrderLine]) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -112,6 +118,7 @@ pub fn lines_fingerprint(lines: &[OpenOrderLine]) -> u64 {
         l.sold_as_pack.hash(&mut h);
         l.qty.hash(&mut h);
         l.note.hash(&mut h);
+        l.marking_code.hash(&mut h);
     }
     h.finish()
 }
@@ -154,7 +161,7 @@ fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OpenOrder> {
 
 fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<OpenOrderLine>> {
     let mut stmt = conn.prepare(
-        "SELECT id, product_id, sold_as_pack, qty, note, kitchen_sent_qty, added_at
+        "SELECT id, product_id, sold_as_pack, qty, note, kitchen_sent_qty, added_at, marking_code
          FROM cafe_open_order_lines WHERE order_id = ?1 ORDER BY rowid",
     )?;
     let rows = stmt
@@ -167,6 +174,7 @@ fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<OpenOrd
                 note: r.get(4)?,
                 kitchen_sent_qty: r.get(5)?,
                 added_at: r.get(6)?,
+                marking_code: r.get(7)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -251,10 +259,12 @@ fn replace_lines_tx(
         let line_sent = left.min(l.qty).max(0);
         sent.insert(key.clone(), left - line_sent);
         let added_at = added.get(&key).cloned().unwrap_or_else(|| now.to_string());
+        // Stored exactly as scanned (GS1 separators included); a blank code means "not marked".
+        let marking_code = l.marking_code.as_deref().filter(|c| !c.trim().is_empty());
         conn.execute(
             "INSERT INTO cafe_open_order_lines (id, order_id, product_id, sold_as_pack, qty, note,
-                                                kitchen_sent_qty, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                                kitchen_sent_qty, added_at, marking_code)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 new_id(),
                 order_id,
@@ -263,7 +273,8 @@ fn replace_lines_tx(
                 l.qty,
                 clip(&l.note, MAX_NOTE_CHARS),
                 line_sent,
-                added_at
+                added_at,
+                marking_code
             ],
         )?;
     }

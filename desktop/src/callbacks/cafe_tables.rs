@@ -11,10 +11,10 @@
 //! taomlar savatga birlashtiriladi (kassaning saqlanmagan o'zgarishi ham saqlanadi) va saqlash / to'lov rad etiladi.
 //! Oxirgi to'siq: `insert_order_tx` chekda yo'q taomli ochiq buyurtmani `paid` qilmaydi (sotuv bekor bo'ladi).
 //!
-//! Izohlar cheklovi: savat izohlari MAHSULOT bo'yicha (bir mahsulotga bitta izoh). Bir mahsulotning telefondan kelgan
-//! turli izohli qatorlari savatda alohida qator bo'lib qoladi, izoh esa ularning turli izohlari "; " bilan
-//! birlashtirilgan holda ko'rinadi. Kassir izohni o'zgartirmasa, saqlash va to'lovda har qatorning o'z izohi
-//! saqlanadi; o'zgartirsa, yangi izoh shu mahsulotning hamma qatorlariga yoziladi.
+//! Izohlar va DataMatrix: har savat qatorining o'z izohi (`CartLine::note`) va markirovka kodi bor; ular ochiq
+//! buyurtma qatorida saqlanadi (`note`, `marking_code`) va savat qayta qurilganda qatorga qaytadi. Bir taomning
+//! telefondan kelgan turli izohli qatorlari savatda ham, oshxona chekida ham alohida qator bo'lib qoladi.
+//! Birlashtirishda qator kaliti = (mahsulot, blok, izoh, kod): izohli / kodli qatorga boshqa qator qo'shilmaydi.
 //!
 //! Inert: `tables` moduli o'chiq (do'kon, oddiy fast-food) bo'lsa hech qanday stol bog'lanmaydi, hamma ilgaklar
 //! darhol qaytadi va bazaga murojaat qilinmaydi.
@@ -33,10 +33,23 @@ const MODE_SETTINGS: i32 = 2;
 /// Saqlash / to'lov telefon qo'shgan taom sababli rad etilganda.
 pub(crate) const PHONE_ADDED_MSG: &str = "Stolga telefondan yangi taom qo'shildi — tekshirib qayta bosing";
 
-/// (mahsulot, blok) — savat qatori kaliti.
-type Key = (String, bool);
-/// (mahsulot, blok, miqdor) — savat birligida.
-type LineT = (String, bool, i64);
+/// (mahsulot, blok, izoh, DataMatrix kodi) — savat qatori kaliti. Izohi yoki kodi boshqa qator boshqa kalit.
+type Key = (String, bool, String, Option<String>);
+/// (mahsulot, blok, miqdor, izoh, DataMatrix kodi) — miqdor savat birligida.
+type LineT = (String, bool, i64, String, Option<String>);
+
+fn key_of(l: &LineT) -> Key {
+    (l.0.clone(), l.1, l.3.clone(), l.4.clone())
+}
+
+fn is_key(l: &LineT, k: &Key) -> bool {
+    l.0 == k.0 && l.1 == k.1 && l.3 == k.2 && l.4 == k.3
+}
+
+/// `l` qatorining nusxasi boshqa miqdor bilan.
+fn with_qty(l: &LineT, qty: i64) -> LineT {
+    (l.0.clone(), l.1, qty, l.3.clone(), l.4.clone())
+}
 
 /// Faol chek sloti qaysi stolga bog'langan.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,10 +65,6 @@ struct Binding {
     db_fp: Option<u64>,
     /// O'sha holatdagi miqdorlar (telefon qo'shganini kassaning saqlanmagan o'zgarishi bilan birlashtirish asosi).
     base: HashMap<Key, i64>,
-    /// O'sha holatdagi izohlar: mahsulot -> savatda ko'rinadigan birlashtirilgan izoh.
-    base_notes: HashMap<String, String>,
-    /// O'sha holatdagi izohlar: mahsulot -> har qatorning o'z izohi (tartib bilan).
-    line_notes: HashMap<String, Vec<String>>,
 }
 
 impl Binding {
@@ -68,17 +77,12 @@ impl Binding {
         self.order_id = Some(order.id.clone());
         self.db_fp = Some(lines_fingerprint(&order.lines));
         self.base = qty_map(&order_tuples(order));
-        let (joined, per_line) = order_notes(order);
-        self.base_notes = joined;
-        self.line_notes = per_line;
     }
 
     fn forget_order(&mut self) {
         self.order_id = None;
         self.db_fp = None;
         self.base.clear();
-        self.base_notes.clear();
-        self.line_notes.clear();
     }
 }
 
@@ -206,8 +210,7 @@ pub(crate) fn fill_checkout_meta(st: &AppState, meta: &mut CafeOrderMeta) {
     for l in &order.lines {
         *sent.entry((l.product_id.clone(), l.sold_as_pack)).or_insert(0) += l.kitchen_sent_qty.clamp(0, l.qty.max(0));
     }
-    let notes = crate::callbacks::cafe::slot_notes(b.slot);
-    let mut nth: HashMap<String, usize> = HashMap::new();
+    // Izohlar `checkout_meta` da qatorning o'zidan olingan (`CartLine::note`); bu yerda faqat yuborilgan miqdor.
     for (line, m) in st.active_cart().iter().zip(meta.lines.iter_mut()) {
         let key = (line.product.id.clone(), line.sold_as_pack);
         let left = sent.get(&key).copied().unwrap_or(0);
@@ -216,12 +219,6 @@ pub(crate) fn fill_checkout_meta(st: &AppState, meta: &mut CafeOrderMeta) {
         let mut part = line.clone();
         part.qty = take;
         m.kitchen_sent_qty = part.base_qty().clamp(0, m.qty.max(0));
-        // Telefon qatorlarining o'z izohlari (kassir izohni o'zgartirmagan bo'lsa). Bo'sh = izohlar o'chiq / yo'q.
-        let k = nth.entry(line.product.id.clone()).or_insert(0);
-        if !m.note.is_empty() {
-            m.note = line_note(&b, &notes, &line.product.id, *k);
-        }
-        *k += 1;
     }
 }
 
@@ -335,8 +332,7 @@ pub(crate) fn on_timer_tick(ui: &MainWindow, st: &mut AppState) {
 fn reconcile_bound(st: &mut AppState) -> Result<Option<String>, String> {
     let Some(b) = bound() else { return Ok(None) };
     let Some(cart) = st.carts.get(b.slot) else { return Ok(None) };
-    let notes = crate::callbacks::cafe::slot_notes(b.slot);
-    let Some(r) = reconcile_cart(&st.db, &b, cart, &notes)? else { return Ok(None) };
+    let Some(r) = reconcile_cart(&st.db, &b, cart)? else { return Ok(None) };
     let slot = b.slot;
     let label = r.binding.table_label.clone();
     if let Some(c) = st.carts.get_mut(slot) {
@@ -345,7 +341,6 @@ fn reconcile_bound(st: &mut AppState) -> Result<Option<String>, String> {
     if slot == st.active_slot {
         st.last_scanned_idx = None;
     }
-    crate::callbacks::cafe::set_slot_notes(slot, r.notes);
     set_bound(Some(r.binding));
     Ok(r.changed.then_some(label))
 }
@@ -354,20 +349,14 @@ fn reconcile_bound(st: &mut AppState) -> Result<Option<String>, String> {
 struct Reconciled {
     binding: Binding,
     cart: Vec<CartLine>,
-    notes: HashMap<String, String>,
-    /// Savat yoki izohlar haqiqatan o'zgardimi.
+    /// Savat (qatorlar, miqdorlar, izohlar) haqiqatan o'zgardimi.
     changed: bool,
 }
 
 /// Bazadagi buyurtma shu savat oxirgi ko'rgan holatdan farq qilsa (iz boshqa, yoki stolda telefon ochgan buyurtma
 /// paydo bo'lgan): yangi savat = bazadagi qatorlar + kassaning saqlanmagan o'zgarishi (savat − asos). `None` =
 /// hech narsa o'zgarmagan (yoki buyurtma yopilgan — keyingi saqlash yangisini ochadi).
-fn reconcile_cart(
-    db: &Database,
-    b: &Binding,
-    cart: &[CartLine],
-    cur_notes: &HashMap<String, String>,
-) -> Result<Option<Reconciled>, String> {
+fn reconcile_cart(db: &Database, b: &Binding, cart: &[CartLine]) -> Result<Option<Reconciled>, String> {
     let order = match b.order_id.as_deref() {
         Some(id) => db.cafe_open_order(id).map_err(|e| e.to_string())?.filter(|o| o.status == STATUS_OPEN),
         None => db.cafe_open_order_for_table(&b.table_id).map_err(|e| e.to_string())?,
@@ -385,91 +374,60 @@ fn reconcile_cart(
     let local_changed = qty_map(&local) != binding.base;
     // Variant (`+ `) qatorlari o'z taomidan keyin qolsin.
     let mods = db.cafe_modifier_product_ids().unwrap_or_default();
+    // Kassir shu orada yozgan izoh ham kalitning bir qismi: eski izohli qator kamayadi, yangisi qo'shiladi.
     let merged = merge_lines(&order_tuples(&order), &binding.base, &local, &mods);
-    let (db_notes, _) = order_notes(&order);
-    let mut notes: HashMap<String, String> = db_notes.into_iter().filter(|(_, n)| !n.is_empty()).collect();
-    let mut notes_changed = false;
-    for (pid, n) in cur_notes {
-        let base_note = binding.base_notes.get(pid).map(String::as_str).unwrap_or("");
-        if n.as_str() != base_note {
-            // Kassir shu orada yozgan izoh saqlanadi.
-            notes.insert(pid.clone(), n.clone());
-            notes_changed = true;
-        }
-    }
     let (new_cart, _skipped) = cart_from_tuples(db, &merged);
-    let changed = cart_tuples(&new_cart) != local || notes != *cur_notes;
-    let sig = cart_sig(&new_cart, &notes);
+    let changed = cart_tuples(&new_cart) != local;
+    let sig = cart_sig(&new_cart);
     binding.adopt(&order);
     // Kassaning o'zgarishi hali bazada yo'q: keyingi `save_now` uni yozadi.
-    binding.last_sig = if local_changed || notes_changed { None } else { Some(sig) };
-    Ok(Some(Reconciled { binding, cart: new_cart, notes, changed }))
+    binding.last_sig = if local_changed { None } else { Some(sig) };
+    Ok(Some(Reconciled { binding, cart: new_cart, changed }))
 }
 
 // ------------------------------------------------------------------ savat <-> buyurtma
 
+/// Bo'sh kod = kod yo'q (eski / telefon qatorlari). Kodning o'zi o'zgartirilmaydi (GS1 belgilari bilan aynan).
+fn marking_of(code: &Option<String>) -> Option<String> {
+    code.as_ref().filter(|c| !c.trim().is_empty()).cloned()
+}
+
 fn order_tuples(order: &OpenOrder) -> Vec<LineT> {
-    order.lines.iter().map(|l| (l.product_id.clone(), l.sold_as_pack, l.qty)).collect()
+    order
+        .lines
+        .iter()
+        .map(|l| (l.product_id.clone(), l.sold_as_pack, l.qty, l.note.trim().to_string(), marking_of(&l.marking_code)))
+        .collect()
 }
 
 fn cart_tuples(cart: &[CartLine]) -> Vec<LineT> {
-    cart.iter().map(|l| (l.product.id.clone(), l.sold_as_pack, l.qty)).collect()
+    cart.iter()
+        .map(|l| (l.product.id.clone(), l.sold_as_pack, l.qty, l.note.trim().to_string(), marking_of(&l.marking_code)))
+        .collect()
 }
 
 fn qty_map(lines: &[LineT]) -> HashMap<Key, i64> {
     let mut m: HashMap<Key, i64> = HashMap::new();
-    for (pid, as_pack, qty) in lines {
-        if *qty > 0 {
-            let e = m.entry((pid.clone(), *as_pack)).or_insert(0);
-            *e = e.saturating_add(*qty);
+    for l in lines {
+        if l.2 > 0 {
+            let e = m.entry(key_of(l)).or_insert(0);
+            *e = e.saturating_add(l.2);
         }
     }
     m
 }
 
-/// Turli bo'sh bo'lmagan izohlar (birinchi uchragan tartibda) "; " bilan.
-fn join_notes(notes: &[String]) -> String {
-    let mut distinct: Vec<&str> = Vec::new();
-    for n in notes {
-        let n = n.trim();
-        if !n.is_empty() && !distinct.contains(&n) {
-            distinct.push(n);
-        }
-    }
-    distinct.join("; ")
-}
-
-/// Buyurtma izohlari: (mahsulot -> savatda ko'rinadigan birlashtirilgan izoh, mahsulot -> har qator izohi).
-fn order_notes(order: &OpenOrder) -> (HashMap<String, String>, HashMap<String, Vec<String>>) {
-    let mut per_line: HashMap<String, Vec<String>> = HashMap::new();
-    for l in &order.lines {
-        per_line.entry(l.product_id.clone()).or_default().push(l.note.trim().to_string());
-    }
-    let joined: HashMap<String, String> = per_line.iter().map(|(pid, notes)| (pid.clone(), join_notes(notes))).collect();
-    (joined, per_line)
-}
-
-/// Mahsulotning `k`-qatori uchun saqlanadigan izoh: kassir izohni o'zgartirmagan bo'lsa (savatdagi izoh = yuklangan
-/// birlashtirilgan izoh) qatorning o'z (telefon) izohi, aks holda savatdagi izoh.
-fn line_note(b: &Binding, notes: &HashMap<String, String>, product_id: &str, k: usize) -> String {
-    let cart_note = notes.get(product_id).cloned().unwrap_or_default();
-    let base_note = b.base_notes.get(product_id).map(String::as_str).unwrap_or("");
-    match b.line_notes.get(product_id) {
-        Some(per_line) if base_note == cart_note => per_line.get(k).cloned().unwrap_or(cart_note),
-        _ => cart_note,
-    }
-}
-
-fn cart_inputs(b: &Binding, cart: &[CartLine], notes: &HashMap<String, String>) -> Vec<OpenOrderLineInput> {
-    let mut nth: HashMap<&str, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(cart.len());
-    for l in cart {
-        let k = nth.entry(l.product.id.as_str()).or_insert(0);
-        let note = line_note(b, notes, &l.product.id, *k);
-        *k += 1;
-        out.push(OpenOrderLineInput { product_id: l.product.id.clone(), sold_as_pack: l.sold_as_pack, qty: l.qty, note });
-    }
-    out
+/// Savat qatorlari -> ochiq buyurtma qatorlari: har qatorning o'z izohi va DataMatrix kodi bilan.
+fn cart_inputs(cart: &[CartLine]) -> Vec<OpenOrderLineInput> {
+    cart.iter()
+        .map(|l| OpenOrderLineInput {
+            product_id: l.product.id.clone(),
+            sold_as_pack: l.sold_as_pack,
+            qty: l.qty,
+            note: l.note.clone(),
+            marking_code: marking_of(&l.marking_code),
+        })
+        .collect()
 }
 
 /// Indeks: `start` dan boshlangan guruhning ("taom + uning `+ ` variant qatorlari") oxirgi qatoridan keyingisi.
@@ -487,7 +445,7 @@ fn find_dish(lines: &[LineT], key: &Key, nth: usize, mods: &HashSet<String>) -> 
     let hits: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter(|(_, l)| !mods.contains(&l.0) && l.0 == key.0 && l.1 == key.1)
+        .filter(|(_, l)| !mods.contains(&l.0) && is_key(l, key))
         .map(|(i, _)| i)
         .collect();
     hits.get(nth).or(hits.first()).copied()
@@ -495,9 +453,9 @@ fn find_dish(lines: &[LineT], key: &Key, nth: usize, mods: &HashSet<String>) -> 
 
 /// `qty` ni `key` ning birinchi qatoriga qo'shadi, yo'q bo'lsa oxiriga yangi qator.
 fn add_to_first(out: &mut Vec<LineT>, key: &Key, qty: i64) {
-    match out.iter().position(|l| l.0 == key.0 && l.1 == key.1) {
+    match out.iter().position(|l| is_key(l, key)) {
         Some(i) => out[i].2 = out[i].2.saturating_add(qty),
-        None => out.push((key.0.clone(), key.1, qty)),
+        None => out.push((key.0.clone(), key.1, qty, key.2.clone(), key.3.clone())),
     }
 }
 
@@ -507,11 +465,13 @@ fn add_to_first(out: &mut Vec<LineT>, key: &Key, qty: i64) {
 /// qatorlari. Butunlay yangi taom variantlari bilan bitta blok bo'lib oxiriga qo'shiladi; variantsiz yangi taom
 /// shu taomning variantsiz qatoriga (yo'q bo'lsa oxiriga); mavjud taomga qo'shilgan variant shu taom guruhining
 /// oxiriga (taom topilmasa oxiriga). Telefon qo'shgan qatorlar (o'z izohi bilan) shu bilan saqlanib qoladi.
+/// Kalit izoh va DataMatrix kodini ham o'z ichiga oladi: izohli qatorga oddiy qator qo'shilmaydi, kodli qator hech
+/// qachon boshqasiga qo'shilmaydi (bitta kod = bitta dona).
 fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mods: &HashSet<String>) -> Vec<LineT> {
     let local_map = qty_map(local);
     let mut keys: Vec<Key> = Vec::new();
-    for (pid, as_pack, _) in local {
-        let k = (pid.clone(), *as_pack);
+    for l in local {
+        let k = key_of(l);
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -528,7 +488,7 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
         } else if delta < 0 {
             let mut left = -delta;
             while left > 0 {
-                let Some(i) = out.iter().position(|l| l.0 == k.0 && l.1 == k.1) else { break };
+                let Some(i) = out.iter().position(|l| is_key(l, &k)) else { break };
                 let take = out[i].2.min(left);
                 out[i].2 -= take;
                 left -= take;
@@ -543,9 +503,9 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
     }
     // Har savat qatorining yangi (bazada yo'q) qismi: kalitning oxirgi qatorlaridan boshlab.
     let mut fresh = vec![0i64; local.len()];
-    for (i, (pid, as_pack, qty)) in local.iter().enumerate().rev() {
-        if let Some(left) = surplus.get_mut(&(pid.clone(), *as_pack)) {
-            let take = (*qty).max(0).min(*left);
+    for (i, l) in local.iter().enumerate().rev() {
+        if let Some(left) = surplus.get_mut(&key_of(l)) {
+            let take = l.2.max(0).min(*left);
             fresh[i] = take;
             *left -= take;
         }
@@ -554,7 +514,7 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
     let mut i = 0usize;
     while i < local.len() {
         let end = group_end(local, i, mods);
-        let head: Key = (local[i].0.clone(), local[i].1);
+        let head: Key = key_of(&local[i]);
         if mods.contains(&head.0) {
             // Savat boshidagi taomsiz variantlar: bazadagi boshlang'ich taomsiz qatorlarga, aks holda oxiriga.
             for j in i..end {
@@ -562,9 +522,10 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
                     continue;
                 }
                 let lead = out.iter().position(|l| !mods.contains(&l.0)).unwrap_or(out.len());
-                match (0..lead).find(|&y| out[y].0 == local[j].0 && out[y].1 == local[j].1) {
+                let kj = key_of(&local[j]);
+                match (0..lead).find(|&y| kj.3.is_none() && is_key(&out[y], &kj)) {
                     Some(y) => out[y].2 = out[y].2.saturating_add(fresh[j]),
-                    None => out.push((local[j].0.clone(), local[j].1, fresh[j])),
+                    None => out.push(with_qty(&local[j], fresh[j])),
                 }
             }
             i = end;
@@ -580,22 +541,24 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
         let new_opts: Vec<usize> = (i + 1..end).filter(|&j| fresh[j] > 0).collect();
         if whole_new && !new_opts.is_empty() {
             // Yangi taom + variantlari — bitta blok.
-            out.push((head.0.clone(), head.1, fresh[i]));
+            out.push(with_qty(&local[i], fresh[i]));
             for j in new_opts {
-                out.push((local[j].0.clone(), local[j].1, fresh[j]));
+                out.push(with_qty(&local[j], fresh[j]));
             }
         } else if whole_new {
+            // Kodli (DataMatrix) qator hech qachon qo'shilmaydi: bitta kod = bitta dona.
             let plain = (0..out.len()).find(|&x| {
-                !mods.contains(&out[x].0) && out[x].0 == head.0 && out[x].1 == head.1 && group_end(&out, x, mods) == x + 1
+                head.3.is_none() && !mods.contains(&out[x].0) && is_key(&out[x], &head) && group_end(&out, x, mods) == x + 1
             });
             match plain {
                 Some(x) => out[x].2 = out[x].2.saturating_add(fresh[i]),
-                None => out.push((head.0.clone(), head.1, fresh[i])),
+                None => out.push(with_qty(&local[i], fresh[i])),
             }
         } else {
             let dish = find_dish(&out, &head, nth, mods);
             if fresh[i] > 0 {
                 match dish {
+                    _ if head.3.is_some() => out.push(with_qty(&local[i], fresh[i])),
                     Some(x) => out[x].2 = out[x].2.saturating_add(fresh[i]),
                     None => add_to_first(&mut out, &head, fresh[i]),
                 }
@@ -606,12 +569,13 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
                     Some(x) => {
                         // Variant shu taomdan keyin qo'yiladi: taom indeksi o'zgarmaydi.
                         let g_end = group_end(&out, x, mods);
-                        match (x + 1..g_end).find(|&y| out[y].0 == local[j].0 && out[y].1 == local[j].1) {
+                        let kj = key_of(&local[j]);
+                        match (x + 1..g_end).find(|&y| kj.3.is_none() && is_key(&out[y], &kj)) {
                             Some(y) => out[y].2 = out[y].2.saturating_add(qty),
-                            None => out.insert(g_end, (local[j].0.clone(), local[j].1, qty)),
+                            None => out.insert(g_end, with_qty(&local[j], qty)),
                         }
                     }
-                    None => out.push((local[j].0.clone(), local[j].1, qty)),
+                    None => out.push(with_qty(&local[j], qty)),
                 }
             }
         }
@@ -620,15 +584,22 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
     out
 }
 
-/// Qatorlardan savat (o'chirilgan / topilmagan mahsulotlar o'tkazib yuboriladi — ularning soni qaytariladi).
+/// Qatorlardan savat (o'chirilgan / topilmagan mahsulotlar o'tkazib yuboriladi — ularning soni qaytariladi). Har
+/// qatorning izohi va DataMatrix kodi qatorga qaytadi.
 fn cart_from_tuples(db: &Database, lines: &[LineT]) -> (Vec<CartLine>, usize) {
     let mut skipped = 0usize;
     let mut cart: Vec<CartLine> = Vec::with_capacity(lines.len());
-    for (pid, as_pack, qty) in lines {
+    for (pid, as_pack, qty, note, marking) in lines {
         match db.get_product_by_id(pid) {
             Ok(p) if p.is_active => {
                 let as_pack = *as_pack && !p.is_weighed && p.pack_qty > 1;
-                cart.push(CartLine { product: p, sold_as_pack: as_pack, qty: (*qty).max(1), marking_code: None });
+                cart.push(CartLine {
+                    product: p,
+                    sold_as_pack: as_pack,
+                    qty: (*qty).max(1),
+                    marking_code: marking.clone(),
+                    note: note.clone(),
+                });
             }
             _ => skipped += 1,
         }
@@ -638,15 +609,16 @@ fn cart_from_tuples(db: &Database, lines: &[LineT]) -> (Vec<CartLine>, usize) {
 
 // ------------------------------------------------------------------ saqlash va yuklash
 
-/// Savat + izohlar izi (izoh o'zgarsa ham saqlanadi).
-fn cart_sig(cart: &[CartLine], notes: &HashMap<String, String>) -> u64 {
+/// Savat izi: qatorlar, miqdorlar, izohlar va DataMatrix kodlari (izoh o'zgarsa ham saqlanadi).
+fn cart_sig(cart: &[CartLine]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for l in cart {
         l.product.id.hash(&mut h);
         l.sold_as_pack.hash(&mut h);
         l.qty.hash(&mut h);
-        notes.get(&l.product.id).hash(&mut h);
+        l.note.hash(&mut h);
+        l.marking_code.hash(&mut h);
     }
     h.finish()
 }
@@ -658,12 +630,11 @@ fn cart_sig(cart: &[CartLine], notes: &HashMap<String, String>) -> u64 {
 fn save_now(st: &AppState) -> Result<Option<String>, String> {
     let Some(b) = bound() else { return Ok(None) };
     let Some(cart) = st.carts.get(b.slot) else { return Ok(b.order_id) };
-    let notes = crate::callbacks::cafe::slot_notes(b.slot);
-    let sig = cart_sig(cart, &notes);
+    let sig = cart_sig(cart);
     if b.last_sig == Some(sig) {
         return Ok(b.order_id);
     }
-    let (mut b, conflict) = save_cart(&st.db, &st.actor_name(), b, cart, &notes)?;
+    let (mut b, conflict) = save_cart(&st.db, &st.actor_name(), b, cart)?;
     if conflict {
         // `last_sig` eskicha qoladi: birlashtirilgandan keyin yana saqlanadi.
         set_bound(Some(b));
@@ -678,14 +649,8 @@ fn save_now(st: &AppState) -> Result<Option<String>, String> {
 
 /// [`save_now`] ning bazaga yozish qismi. Qaytaradi: yangilangan bog'lanish va `true` = bazadagi qatorlar o'zgargan
 /// (hech narsa yozilmadi). Xato bo'lsa bog'lanish o'zgarmaydi.
-fn save_cart(
-    db: &Database,
-    actor: &str,
-    mut b: Binding,
-    cart: &[CartLine],
-    notes: &HashMap<String, String>,
-) -> Result<(Binding, bool), String> {
-    let lines = cart_inputs(&b, cart, notes);
+fn save_cart(db: &Database, actor: &str, mut b: Binding, cart: &[CartLine]) -> Result<(Binding, bool), String> {
+    let lines = cart_inputs(cart);
     let mut conflict = false;
     match b.order_id.clone() {
         None if lines.is_empty() => {}
@@ -731,20 +696,17 @@ fn open_new(db: &Database, actor: &str, b: &mut Binding, lines: &[OpenOrderLineI
     }
 }
 
-/// Ochiq buyurtma qatorlarini `slot` savatiga yuklaydi (avvalgi savat almashtiriladi). Bir mahsulotning turli
-/// izohli qatorlari alohida qator bo'lib qoladi, izohi "; " bilan birlashtiriladi (modul hujjatidagi cheklov).
-/// O'chirilgan mahsulotlar o'tkazib yuboriladi — ularning soni qaytariladi.
+/// Ochiq buyurtma qatorlarini `slot` savatiga yuklaydi (avvalgi savat almashtiriladi). Har qator o'z izohi va
+/// DataMatrix kodi bilan alohida qator bo'lib qoladi. O'chirilgan mahsulotlar o'tkazib yuboriladi — ularning soni
+/// qaytariladi.
 fn load_order_into_slot(st: &mut AppState, slot: usize, order: &OpenOrder) -> usize {
     let (cart, skipped) = cart_from_tuples(&st.db, &order_tuples(order));
-    let (joined, _) = order_notes(order);
-    let notes: HashMap<String, String> = joined.into_iter().filter(|(_, n)| !n.is_empty()).collect();
     if let Some(c) = st.carts.get_mut(slot) {
         *c = cart;
     }
     if slot == st.active_slot {
         st.last_scanned_idx = None;
     }
-    crate::callbacks::cafe::set_slot_notes(slot, notes);
     skipped
 }
 
@@ -756,7 +718,6 @@ fn detach_and_clear(st: &mut AppState) -> Result<(), String> {
         if let Some(cart) = st.carts.get_mut(b.slot) {
             cart.clear();
         }
-        crate::callbacks::cafe::set_slot_notes(b.slot, HashMap::new());
         st.last_scanned_idx = None;
     }
     set_bound(None);
@@ -805,7 +766,7 @@ fn order_total(db: &Database, order: &OpenOrder) -> (i64, i64) {
         if let Ok(p) = db.get_product_by_id(&l.product_id) {
             let as_pack = l.sold_as_pack && !p.is_weighed && p.pack_qty > 1;
             let weighed = p.is_weighed;
-            let line = CartLine { product: p, sold_as_pack: as_pack, qty: l.qty, marking_code: None };
+            let line = CartLine { product: p, sold_as_pack: as_pack, qty: l.qty, marking_code: None, note: String::new() };
             total = total.saturating_add(line.line_total());
             count += if weighed { 1 } else { l.qty.max(0) };
         }
@@ -944,11 +905,10 @@ fn choose_table(ui: &MainWindow, st: &mut AppState, table_id: &str) {
     match st.db.cafe_open_order_for_table(&table.id) {
         Ok(Some(order)) => {
             let skipped = load_order_into_slot(st, slot, &order);
-            let notes = crate::callbacks::cafe::slot_notes(slot);
             let mut b = Binding::new(slot, &table.id, &table.label);
             b.adopt(&order);
             // O'chirilgan mahsulot bo'lsa keyingi o'zgarishda bazadan ham tushadi.
-            b.last_sig = st.carts.get(slot).map(|c| cart_sig(c, &notes));
+            b.last_sig = st.carts.get(slot).map(|c| cart_sig(c.as_slice()));
             set_bound(Some(b));
             if skipped > 0 {
                 set_toast(ui, st, &format!("Stol {}: {skipped} ta taom menyudan o'chirilgan, savatga qo'shilmadi", table.label), true);
@@ -1264,7 +1224,6 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 // Bekor qilingan buyurtma qayta saqlanmasin: avval ajratamiz, keyin savatni tozalaymiz.
                 set_bound(None);
                 st.active_cart_mut().clear();
-                crate::callbacks::cafe::set_slot_notes(st.active_slot, HashMap::new());
                 st.last_scanned_idx = None;
                 g.set_cancel_open(false);
                 ui.set_keyboard_open(false);
@@ -1361,7 +1320,7 @@ mod tests {
     }
 
     fn cl(p: &crate::db::products::Product, qty: i64) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None }
+        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new() }
     }
 
     fn table(db: &Database, label: &str) -> crate::cafe::open_orders::CafeTable {
@@ -1383,7 +1342,17 @@ mod tests {
     }
 
     fn t(pid: &str, qty: i64) -> LineT {
-        (pid.to_string(), false, qty)
+        (pid.to_string(), false, qty, String::new(), None)
+    }
+
+    /// A line with a dish note.
+    fn tn(pid: &str, qty: i64, note: &str) -> LineT {
+        (pid.to_string(), false, qty, note.to_string(), None)
+    }
+
+    /// A DataMatrix-marked line.
+    fn tm(pid: &str, code: &str) -> LineT {
+        (pid.to_string(), false, 1, String::new(), Some(code.to_string()))
     }
 
     #[test]
@@ -1419,17 +1388,17 @@ mod tests {
     #[test]
     fn merge_keeps_phone_lines_and_the_cashiers_unsaved_change() {
         // phone added a cola; the cashier (unsaved) went from 2 to 3 lavash
-        let base: HashMap<Key, i64> = [(("L".to_string(), false), 2)].into_iter().collect();
+        let base = qty_map(&[t("L", 2)]);
         let merged = merge_lines(&[t("L", 2), t("C", 1)], &base, &[t("L", 3)], &HashSet::new());
         assert_eq!(merged, vec![t("L", 3), t("C", 1)]);
         // the cashier removed the hot-dog; the phone's cola stays
-        let base: HashMap<Key, i64> = [(("L".to_string(), false), 2), (("H".to_string(), false), 1)].into_iter().collect();
+        let base = qty_map(&[t("L", 2), t("H", 1)]);
         let merged = merge_lines(&[t("L", 2), t("H", 1), t("C", 1)], &base, &[t("L", 2)], &HashSet::new());
         assert_eq!(merged, vec![t("L", 2), t("C", 1)]);
         // a reduction comes off the first (the till's) line, the phone's own line (with its note) stays
-        let base: HashMap<Key, i64> = [(("L".to_string(), false), 2)].into_iter().collect();
-        let merged = merge_lines(&[t("L", 2), t("L", 1)], &base, &[t("L", 1)], &HashSet::new());
-        assert_eq!(merged, vec![t("L", 1), t("L", 1)]);
+        let base = qty_map(&[t("L", 2)]);
+        let merged = merge_lines(&[t("L", 2), tn("L", 1, "piyozsiz")], &base, &[t("L", 1)], &HashSet::new());
+        assert_eq!(merged, vec![t("L", 1), tn("L", 1, "piyozsiz")]);
         // nothing local: exactly the stored lines
         let merged = merge_lines(&[t("L", 2), t("C", 1)], &HashMap::new(), &[], &HashSet::new());
         assert_eq!(merged, vec![t("L", 2), t("C", 1)]);
@@ -1489,10 +1458,8 @@ mod tests {
         let tb = table(&db, "5");
         let lavash = product(&db, "Lavash", "4780000002001");
         let cola = product(&db, "Cola", "4780000002002");
-        let none: HashMap<String, String> = HashMap::new();
-
         // the kassa opens the table with 2 lavash
-        let (b, conflict) = save_cart(&db, "Ali", Binding::new(0, &tb.id, &tb.label), &[cl(&lavash, 2)], &none).expect("save");
+        let (b, conflict) = save_cart(&db, "Ali", Binding::new(0, &tb.id, &tb.label), &[cl(&lavash, 2)]).expect("save");
         assert!(!conflict);
         let order_id = b.order_id.clone().expect("order opened");
         // a waiter phone adds a cola
@@ -1500,26 +1467,26 @@ mod tests {
 
         // the cashier adds a lavash on the stale cart: refused, the cola stays in the database
         let cart = vec![cl(&lavash, 3)];
-        let (b2, conflict) = save_cart(&db, "Ali", b.clone(), &cart, &none).expect("save");
+        let (b2, conflict) = save_cart(&db, "Ali", b.clone(), &cart).expect("save");
         assert!(conflict);
         let stored = db.cafe_open_order(&order_id).expect("read").expect("order");
         assert_eq!(order_tuples(&stored), vec![t(&lavash.id, 2), t(&cola.id, 1)]);
 
         // merged: the stored lines + the cashier's unsaved +1 lavash
-        let r = reconcile_cart(&db, &b2, &cart, &none).expect("reconcile").expect("changed");
+        let r = reconcile_cart(&db, &b2, &cart).expect("reconcile").expect("changed");
         assert!(r.changed);
         assert_eq!(cart_tuples(&r.cart), vec![t(&lavash.id, 3), t(&cola.id, 1)]);
         assert_eq!(r.binding.last_sig, None, "the cashier's +1 still has to be written");
-        let (b3, conflict) = save_cart(&db, "Ali", r.binding, &r.cart, &r.notes).expect("save");
+        let (b3, conflict) = save_cart(&db, "Ali", r.binding, &r.cart).expect("save");
         assert!(!conflict);
         let stored = db.cafe_open_order(&order_id).expect("read").expect("order");
         assert_eq!(order_tuples(&stored), vec![t(&lavash.id, 3), t(&cola.id, 1)]);
         // nothing changed since: no reload
-        assert!(reconcile_cart(&db, &b3, &r.cart, &r.notes).expect("reconcile").is_none());
+        assert!(reconcile_cart(&db, &b3, &r.cart).expect("reconcile").is_none());
 
         // the kitchen marking a round sent does not count as a change
         db.cafe_open_order_add_sent(&order_id, &[(lavash.id.clone(), false, 3)]).expect("sent");
-        assert!(reconcile_cart(&db, &b3, &r.cart, &r.notes).expect("reconcile").is_none());
+        assert!(reconcile_cart(&db, &b3, &r.cart).expect("reconcile").is_none());
     }
 
     #[test]
@@ -1528,48 +1495,113 @@ mod tests {
         let tb = table(&db, "6");
         let lavash = product(&db, "Lavash", "4780000002011");
         let cola = product(&db, "Cola", "4780000002012");
-        let none: HashMap<String, String> = HashMap::new();
         // the table was chosen for a walk-in cart (no order yet), then a phone opened the order on it
         let b = Binding::new(0, &tb.id, &tb.label);
         phone(&db, &tb.id, "r2", &[(cola.id.as_str(), 2, "")]);
-        let r = reconcile_cart(&db, &b, &[cl(&lavash, 1)], &none).expect("reconcile").expect("changed");
+        let r = reconcile_cart(&db, &b, &[cl(&lavash, 1)]).expect("reconcile").expect("changed");
         assert_eq!(cart_tuples(&r.cart), vec![t(&cola.id, 2), t(&lavash.id, 1)]);
         assert!(r.binding.order_id.is_some() && r.binding.last_sig.is_none());
-        let (_, conflict) = save_cart(&db, "Ali", r.binding, &r.cart, &r.notes).expect("save");
+        let (_, conflict) = save_cart(&db, "Ali", r.binding, &r.cart).expect("save");
         assert!(!conflict);
         let stored = db.cafe_open_order_for_table(&tb.id).expect("read").expect("order");
         assert_eq!(order_tuples(&stored), vec![t(&cola.id, 2), t(&lavash.id, 1)]);
     }
 
     #[test]
-    fn per_line_phone_notes_survive_a_save_until_the_cashier_edits_the_note() {
+    fn every_line_keeps_its_own_note_through_load_save_and_rebuild() {
         let db = Database::open_in_memory().expect("db");
         let tb = table(&db, "7");
         let lavash = product(&db, "Lavash", "4780000002021");
         let cola = product(&db, "Cola", "4780000002022");
         phone(&db, &tb.id, "r3", &[(lavash.id.as_str(), 1, "piyozsiz"), (lavash.id.as_str(), 1, "achchiq"), (lavash.id.as_str(), 1, "")]);
-        let r = reconcile_cart(&db, &Binding::new(0, &tb.id, &tb.label), &[], &HashMap::new())
-            .expect("reconcile")
-            .expect("loaded");
-        assert_eq!(r.cart.len(), 3, "separate lines stay separate in the cart");
-        assert_eq!(r.notes.get(&lavash.id).map(String::as_str), Some("piyozsiz; achchiq"), "one note per product: joined");
+        let r = reconcile_cart(&db, &Binding::new(0, &tb.id, &tb.label), &[]).expect("reconcile").expect("loaded");
+        let cart_notes = |cart: &[CartLine]| cart.iter().map(|l| l.note.clone()).collect::<Vec<_>>();
+        assert_eq!(cart_notes(r.cart.as_slice()), ["piyozsiz", "achchiq", ""], "each cart line carries its own note");
 
-        // the cashier adds a cola without touching the note: every lavash line keeps its own note
+        // the cashier adds a cola: every lavash line keeps its own note
         let mut cart = r.cart.clone();
         cart.push(cl(&cola, 1));
-        let (b, conflict) = save_cart(&db, "Ali", r.binding, &cart, &r.notes).expect("save");
+        let (b, conflict) = save_cart(&db, "Ali", r.binding, &cart).expect("save");
         assert!(!conflict);
         let stored = db.cafe_open_order_for_table(&tb.id).expect("read").expect("order");
         let notes: Vec<&str> = stored.lines.iter().map(|l| l.note.as_str()).collect();
         assert_eq!(notes, vec!["piyozsiz", "achchiq", "", ""]);
 
-        // the cashier rewrites the note: it goes to every lavash line
-        let mut edited = r.notes.clone();
-        edited.insert(lavash.id.clone(), "hammasi achchiq".into());
-        let (_, conflict) = save_cart(&db, "Ali", b, &cart, &edited).expect("save");
+        // the cashier rewrites the note of the SECOND lavash only: the other lines are untouched
+        cart[1].note = "achchiq emas".into();
+        let (b, conflict) = save_cart(&db, "Ali", b, &cart).expect("save");
         assert!(!conflict);
         let stored = db.cafe_open_order_for_table(&tb.id).expect("read").expect("order");
         let notes: Vec<&str> = stored.lines.iter().map(|l| l.note.as_str()).collect();
-        assert_eq!(notes, vec!["hammasi achchiq", "hammasi achchiq", "hammasi achchiq", ""]);
+        assert_eq!(notes, vec!["piyozsiz", "achchiq emas", "", ""]);
+
+        // the table is re-opened (cart rebuilt from the open order): the notes come back per line
+        let (rebuilt, skipped) = cart_from_tuples(&db, &order_tuples(&stored));
+        assert_eq!(skipped, 0);
+        assert_eq!(cart_notes(rebuilt.as_slice()), ["piyozsiz", "achchiq emas", "", ""]);
+        assert_eq!(cart_sig(&rebuilt), cart_sig(&cart), "rebuilt cart = saved cart: no needless re-save");
+
+        // the kitchen round and the paid ticket see one line per note
+        let round = db.cafe_open_order_kitchen_round(&stored).expect("round");
+        let ticket: Vec<(&str, i64, &str)> = round.lines.iter().map(|l| (l.name.as_str(), l.qty, l.note.as_str())).collect();
+        assert_eq!(ticket, vec![("Lavash", 1, "piyozsiz"), ("Lavash", 1, "achchiq emas"), ("Lavash", 1, ""), ("Cola", 1, "")]);
+
+        // a phone adds a plain lavash while the cashier (unsaved) noted the third one: both survive, separately
+        phone(&db, &tb.id, "r4", &[(lavash.id.as_str(), 1, "")]);
+        let mut local = cart.clone();
+        local[2].note = "sousiz".into();
+        let r = reconcile_cart(&db, &b, &local).expect("reconcile").expect("merged");
+        let got: Vec<(String, String)> = r.cart.iter().map(|l| (l.product.name.clone(), l.note.clone())).collect();
+        let want: Vec<(String, String)> = [("Lavash", "piyozsiz"), ("Lavash", "achchiq emas"), ("Cola", ""), ("Lavash", ""), ("Lavash", "sousiz")]
+            .iter()
+            .map(|(n, note)| (n.to_string(), note.to_string()))
+            .collect();
+        assert_eq!(got, want);
+        assert_eq!(r.binding.last_sig, None, "the cashier's note still has to be written");
+    }
+
+    #[test]
+    fn a_plain_addition_never_joins_a_line_with_a_note() {
+        // stored: a "piyozsiz" lavash (phone) and a cola; the cashier (unsaved) added a plain lavash
+        let merged = merge_lines(&[tn("L", 1, "piyozsiz"), t("C", 1)], &qty_map(&[t("C", 1)]), &[t("C", 1), t("L", 1)], &HashSet::new());
+        assert_eq!(merged, vec![tn("L", 1, "piyozsiz"), t("C", 1), t("L", 1)]);
+        // ...but one more "piyozsiz" joins the "piyozsiz" line
+        let stored = [tn("L", 1, "piyozsiz"), t("C", 1)];
+        let merged = merge_lines(&stored, &qty_map(&stored[..1]), &[tn("L", 2, "piyozsiz")], &HashSet::new());
+        assert_eq!(merged, vec![tn("L", 2, "piyozsiz"), t("C", 1)]);
+    }
+
+    #[test]
+    fn marked_lines_keep_their_code_and_are_never_merged() {
+        // stored: a marked beer (code A) and a phone cola; the cashier (unsaved) scanned a second beer (code B)
+        let stored = [tm("B", "A1"), t("C", 1)];
+        let merged = merge_lines(&stored, &qty_map(&stored[..1]), &[tm("B", "A1"), tm("B", "B2")], &HashSet::new());
+        assert_eq!(merged, vec![tm("B", "A1"), t("C", 1), tm("B", "B2")]);
+        // removing code A takes exactly that line away
+        let merged = merge_lines(&stored, &qty_map(&stored[..1]), &[], &HashSet::new());
+        assert_eq!(merged, vec![t("C", 1)]);
+    }
+
+    #[test]
+    fn a_marking_code_survives_saving_and_rebuilding_the_table_cart() {
+        let db = Database::open_in_memory().expect("db");
+        let tb = table(&db, "8");
+        let beer = product(&db, "Pivo", "4780000002031");
+        let mut a = cl(&beer, 1);
+        a.marking_code = Some("0104780000002031215abc".into());
+        let mut b2 = cl(&beer, 1);
+        b2.marking_code = Some("0104780000002031215xyz".into());
+        let cart = vec![a, b2, cl(&beer, 2)];
+        let (b, conflict) = save_cart(&db, "Ali", Binding::new(0, &tb.id, &tb.label), &cart).expect("save");
+        assert!(!conflict);
+        let stored = db.cafe_open_order(&b.order_id.clone().expect("order")).expect("read").expect("order");
+        let codes: Vec<Option<&str>> = stored.lines.iter().map(|l| l.marking_code.as_deref()).collect();
+        assert_eq!(codes, vec![Some("0104780000002031215abc"), Some("0104780000002031215xyz"), None]);
+
+        // rebuilt from the open order: the codes come back on their own one-piece lines
+        let (rebuilt, _) = cart_from_tuples(&db, &order_tuples(&stored));
+        let got: Vec<(i64, Option<&str>)> = rebuilt.iter().map(|l| (l.qty, l.marking_code.as_deref())).collect();
+        assert_eq!(got, vec![(1, Some("0104780000002031215abc")), (1, Some("0104780000002031215xyz")), (2, None)]);
+        assert!(reconcile_cart(&db, &b, &rebuilt).expect("reconcile").is_none(), "nothing changed in the database");
     }
 }
