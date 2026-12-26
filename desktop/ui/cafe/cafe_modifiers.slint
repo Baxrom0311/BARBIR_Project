@@ -1,0 +1,498 @@
+// Kafe modifikatorlari (2-bosqich, "M"): kassadagi tanlov oynasi, savat qatorlari belgisi ("+ Pishloq"),
+// mahsulot formasidagi guruh biriktirish va "Modifikator guruhlari" boshqaruv paneli.
+// Rust: `callbacks/cafe_modifiers.rs`. Do'kon rejimida hech narsa ko'rinmaydi (popup ochilmaydi, module-on = false).
+import { Theme } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { Th, FieldInput, ChipBtn, BoardBtn } from "../components/ombor_form.slint";
+
+// Tanlov oynasidagi variant (mahsulot). price-text = "+3 000".
+export struct CafeModOptionRow {
+    product-id: string,
+    name: string,
+    price-text: string,
+    selected: bool,
+    available: bool,
+}
+
+// Tanlov oynasidagi guruh. rows = variantlar qatorlari soni (3 tadan).
+export struct CafeModGroupRow {
+    id: string,
+    name: string,
+    hint: string,
+    rows: int,
+    options: [CafeModOptionRow],
+}
+
+// Mahsulot formasida: taomga biriktiriladigan guruh.
+export struct CafeModAssignRow {
+    id: string,
+    name: string,
+    detail: string,
+    on: bool,
+}
+
+// Boshqaruv panelidagi guruhlar ro'yxati qatori.
+export struct CafeModAdminGroupRow {
+    id: string,
+    name: string,
+    detail: string,
+    selected: bool,
+}
+
+// Variant yoki qidiruv natijasi (mahsulot).
+export struct CafeModItemRow {
+    product-id: string,
+    name: string,
+    price-text: string,
+}
+
+export global CafeModifierState {
+    // Kassa: tanlov oynasi
+    in-out property <bool> popup-open: false;
+    in-out property <string> popup-title: "";
+    in-out property <string> popup-total: "";
+    in-out property <string> popup-error: "";
+    in-out property <[CafeModGroupRow]> groups: [];
+    in-out property <int> popup-body-px: 0;
+    callback toggle-option(int, int); // guruh indeksi, variant indeksi
+    callback confirm();
+    callback cancel();
+
+    // Savat qatorlariga parallel: true = modifikator qatori ("+ " bilan ko'rsatiladi)
+    in-out property <[bool]> line-flags: [];
+
+    // Mahsulot formasi (kafe rejimi + "Modifikatorlar" moduli yoqilgan)
+    in-out property <bool> module-on: false;
+    in-out property <[CafeModAssignRow]> dish-groups: [];
+    callback toggle-dish-group(int);
+
+    // "Modifikator guruhlari" paneli
+    in-out property <bool> admin-open: false;
+    in-out property <[CafeModAdminGroupRow]> admin-groups: [];
+    in-out property <bool> edit-visible: false;
+    in-out property <bool> edit-is-new: true;
+    in-out property <string> edit-name: "";
+    in-out property <int> edit-min: 0;
+    in-out property <int> edit-max: 1;
+    in-out property <[CafeModItemRow]> edit-options: [];
+    in-out property <string> search-text: "";
+    in-out property <[CafeModItemRow]> search-results: [];
+    in-out property <string> admin-status: "";
+    in-out property <bool> admin-status-error: false;
+    callback open-admin();
+    callback close-admin();
+    callback select-group(string);
+    callback new-group();
+    callback save-group();
+    callback delete-group();
+    callback search(string);
+    callback add-option(string);
+    callback remove-option(string);
+}
+
+// Kassa: modifikatorli taom plitkasi bosilganda. Narxlar "+3 000", majburiy guruhlar tekshiriladi (Rust).
+export component CafeModifierPopup inherits Rectangle {
+    background: #131B268C;
+    TouchArea { clicked => { CafeModifierState.cancel(); } }
+
+    Rectangle {
+        width: Math.min(660px, parent.width - 32px);
+        height: Math.min(620px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #131B2659;
+        clip: true;
+        // oyna ichidagi bosishlar orqadagi "yopish" maydoniga o'tmasin
+        TouchArea { }
+
+        VerticalLayout {
+            HorizontalLayout {
+                height: 68px;
+                padding-left: 20px;
+                padding-right: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: CafeModifierState.popup-title; font-size: 18px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                    Text { text: "Variantlarni tanlang"; font-size: 12px; color: Theme.k-muted; }
+                }
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 24px;
+                    background: Theme.k-field-bg;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeModifierState.cancel(); } }
+                    Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.k-border-soft; }
+
+            Flickable {
+                vertical-stretch: 1;
+                viewport-height: CafeModifierState.popup-body-px * 1px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 14px;
+                    alignment: start;
+                    for g[gi] in CafeModifierState.groups: VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            height: 24px;
+                            spacing: 10px;
+                            Text { text: g.name; font-size: 15px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                            Text { horizontal-stretch: 1; text: g.hint; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; }
+                        }
+                        Rectangle {
+                            height: g.rows * 64px;
+                            for o[oi] in g.options: Rectangle {
+                                x: mod(oi, 3) * ((parent.width - 16px) / 3 + 8px);
+                                y: floor(oi / 3) * 64px;
+                                width: (parent.width - 16px) / 3;
+                                height: 56px;
+                                border-radius: 12px;
+                                background: o.selected ? Theme.k-green : (opt-ta.pressed ? Theme.k-green-soft : Theme.k-key-bg);
+                                border-width: 1.5px;
+                                border-color: o.selected ? Theme.k-green : Theme.k-border;
+                                opacity: o.available || o.selected ? 1.0 : 0.45;
+                                opt-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    enabled: o.available || o.selected;
+                                    clicked => { CafeModifierState.toggle-option(gi, oi); }
+                                }
+                                VerticalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 8px;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: o.name; font-size: 14px; font-weight: 700; color: o.selected ? #FFFFFF : Theme.k-text; overflow: elide; }
+                                    Text {
+                                        text: o.available || o.selected ? o.price-text : "Tugagan";
+                                        font-size: 13px;
+                                        font-weight: 800;
+                                        color: o.selected ? #FFFFFF : (o.available ? (Theme.dark-mode ? #34D399 : #047857) : Theme.danger);
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.k-border-soft; }
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                if CafeModifierState.popup-error != "": Text {
+                    text: CafeModifierState.popup-error;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    height: 56px;
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 14px;
+                        background: Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeModifierState.cancel(); } }
+                        Text { text: "Bekor"; font-size: 16px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 2;
+                        border-radius: 14px;
+                        background: add-ta.pressed ? #065F46 : Theme.k-green;
+                        add-ta := TouchArea { mouse-cursor: pointer; clicked => { CafeModifierState.confirm(); } }
+                        Text {
+                            width: parent.width - 16px;
+                            x: 8px;
+                            height: parent.height;
+                            text: CafeModifierState.popup-total;
+                            font-size: 16px;
+                            font-weight: 800;
+                            color: #FFFFFF;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component MiniStepper inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> value;
+    callback dec();
+    callback inc();
+    spacing: 6px;
+    Text { width: 64px; text: root.label; font-size: 13px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+    Rectangle {
+        width: 44px;
+        border-radius: 10px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        TouchArea { mouse-cursor: pointer; clicked => { root.dec(); } }
+        Rectangle { width: 12px; height: 2.5px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; border-radius: 1px; background: Theme.k-text; }
+    }
+    Text { width: 36px; text: root.value; font-size: 17px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+    Rectangle {
+        width: 44px;
+        border-radius: 10px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        TouchArea { mouse-cursor: pointer; clicked => { root.inc(); } }
+        Text { text: "+"; font-size: 20px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+// Mahsulot qatori (variant yoki qidiruv natijasi) + o'ngda tugma (x yoki +).
+component ItemLine inherits Rectangle {
+    in property <string> name;
+    in property <string> price-text;
+    in property <bool> removable: false;
+    callback clicked();
+    height: 46px;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 8px;
+        Text { horizontal-stretch: 1; text: root.name; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+        Text { text: root.price-text; font-size: 13px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 20px;
+            background: root.removable ? Theme.k-key-bg : Theme.ombor-accent;
+            border-width: root.removable ? 1.5px : 0px;
+            border-color: Theme.k-border;
+            TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+            if root.removable: Icon { name: "close"; size: 18px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+            if !root.removable: Text { text: "+"; font-size: 20px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+}
+
+// "Modifikator guruhlari": chapda guruhlar, o'ngda tanlangan guruh (nom, kamida/ko'pi bilan, variantlar).
+// ProductForm ustida ochiladi (mahsulot formasidagi "Guruhlar" tugmasi).
+export component CafeModifierAdminPanel inherits Rectangle {
+    background: #00000080;
+    TouchArea { clicked => { CafeModifierState.close-admin(); } }
+
+    Rectangle {
+        width: Math.min(940px, parent.width - 32px);
+        height: parent.height - 32px;
+        x: (parent.width - self.width) / 2;
+        y: 16px;
+        border-radius: 16px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        clip: true;
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                height: 44px;
+                spacing: 10px;
+                Text { horizontal-stretch: 1; text: "Modifikator guruhlari"; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                ChipBtn { y: 2px; label: "+ Yangi guruh"; clicked => { CafeModifierState.new-group(); } }
+                Rectangle {
+                    width: 112px;
+                    height: 44px;
+                    border-radius: 22px;
+                    background: Theme.ombor-accent;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeModifierState.close-admin(); } }
+                    Text { text: "Yopish"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+            Text {
+                text: CafeModifierState.admin-status != "" ? CafeModifierState.admin-status
+                    : "Variant = oddiy mahsulot (narx, qoldiq). Variantlar menyuda ko'rinmaydi: taom bosilganda kassada oynada chiqadi.";
+                font-size: 12px;
+                font-weight: CafeModifierState.admin-status != "" ? 700 : 400;
+                color: CafeModifierState.admin-status-error ? Theme.danger : Theme.k-muted;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+
+                // chap: guruhlar
+                Rectangle {
+                    width: 280px;
+                    border-radius: 12px;
+                    background: Theme.k-field-bg;
+                    clip: true;
+                    if CafeModifierState.admin-groups.length == 0: Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        text: "Hali guruh yo'q. «+ Yangi guruh» ni bosing (masalan: Hajmi, Qo'shimchalar).";
+                        font-size: 13px;
+                        color: Theme.k-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if CafeModifierState.admin-groups.length > 0: Flickable {
+                        viewport-height: CafeModifierState.admin-groups.length * 64px + 8px;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 6px;
+                            alignment: start;
+                            for g in CafeModifierState.admin-groups: Rectangle {
+                                height: 58px;
+                                border-radius: 10px;
+                                background: g.selected ? Theme.ombor-accent-soft : Theme.k-key-bg;
+                                border-width: 1.5px;
+                                border-color: g.selected ? Theme.ombor-accent : Theme.k-border-soft;
+                                TouchArea { mouse-cursor: pointer; clicked => { CafeModifierState.select-group(g.id); } }
+                                VerticalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 8px;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: g.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                    Text { text: g.detail; font-size: 11px; color: Theme.k-muted; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // o'ng: tahrirlash
+                if !CafeModifierState.edit-visible: Rectangle {
+                    horizontal-stretch: 1;
+                    Text {
+                        text: "Chapdan guruhni tanlang yoki «+ Yangi guruh» ni bosing";
+                        font-size: 14px;
+                        color: Theme.k-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                if CafeModifierState.edit-visible: VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    FieldInput {
+                        text <=> CafeModifierState.edit-name;
+                        placeholder: "Guruh nomi (masalan: Hajmi)";
+                    }
+                    MiniStepper {
+                        height: 44px;
+                        label: "Kamida";
+                        value: CafeModifierState.edit-min;
+                        dec => { CafeModifierState.edit-min = Math.max(0, CafeModifierState.edit-min - 1); }
+                        inc => { CafeModifierState.edit-min = Math.min(20, CafeModifierState.edit-min + 1); }
+                    }
+                    MiniStepper {
+                        height: 44px;
+                        label: "Ko'pi bilan";
+                        value: CafeModifierState.edit-max;
+                        dec => { CafeModifierState.edit-max = Math.max(1, CafeModifierState.edit-max - 1); }
+                        inc => { CafeModifierState.edit-max = Math.min(20, CafeModifierState.edit-max + 1); }
+                    }
+                    Th { text: "VARIANTLAR (" + CafeModifierState.edit-options.length + ")"; }
+                    Rectangle {
+                        height: 138px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        clip: true;
+                        if CafeModifierState.edit-options.length == 0: Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "Pastdagi qidiruvdan mahsulot qo'shing";
+                            font-size: 13px;
+                            color: Theme.k-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        if CafeModifierState.edit-options.length > 0: Flickable {
+                            viewport-height: CafeModifierState.edit-options.length * 46px;
+                            VerticalLayout {
+                                alignment: start;
+                                for o in CafeModifierState.edit-options: ItemLine {
+                                    name: o.name;
+                                    price-text: o.price-text;
+                                    removable: true;
+                                    clicked => { CafeModifierState.remove-option(o.product-id); }
+                                }
+                            }
+                        }
+                    }
+                    FieldInput {
+                        text <=> CafeModifierState.search-text;
+                        placeholder: "Mahsulot qidirish (nomi)...";
+                        edited(t) => { CafeModifierState.search(t); }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 92px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        clip: true;
+                        if CafeModifierState.search-results.length == 0: Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "Mahsulot topilmadi";
+                            font-size: 13px;
+                            color: Theme.k-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        if CafeModifierState.search-results.length > 0: Flickable {
+                            viewport-height: CafeModifierState.search-results.length * 46px;
+                            VerticalLayout {
+                                alignment: start;
+                                for r in CafeModifierState.search-results: ItemLine {
+                                    name: r.name;
+                                    price-text: r.price-text;
+                                    clicked => { CafeModifierState.add-option(r.product-id); }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 52px;
+                        spacing: 8px;
+                        if !CafeModifierState.edit-is-new: BoardBtn {
+                            horizontal-stretch: 1;
+                            label: "O'chirish";
+                            outline: true;
+                            clicked => { CafeModifierState.delete-group(); }
+                        }
+                        BoardBtn {
+                            horizontal-stretch: 2;
+                            label: "SAQLASH";
+                            clicked => { CafeModifierState.save-group(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

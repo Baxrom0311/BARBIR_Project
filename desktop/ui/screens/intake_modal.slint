@@ -3,6 +3,7 @@ import { Theme, ProductTax, ChipPos } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { Th, FieldInput, ChipBtn, BoardBtn, BoardCard } from "../components/ombor_form.slint";
 import { CafeMenuForm, CafeMenuFields, CafeMenuOrderPanel } from "../cafe/cafe_menu_admin.slint";
+import { CafeModifierState, CafeModifierAdminPanel } from "../cafe/cafe_modifiers.slint";
 
 // O3: Yangi mahsulot / Mahsulotni tahrirlash. A full page (the sidebar stays on "Tovarlar"): 1 Asosiy, 2 Birlik va
 // qadoq, 3 Narx on the left; the computed result, a number keypad and the save buttons on the right.
@@ -427,6 +428,13 @@ export component ProductForm inherits Rectangle {
     }
 
     if CafeMenuForm.enabled && CafeMenuForm.order-open: CafeMenuOrderPanel {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+    }
+    // Kafe: "Modifikator guruhlari" paneli (mahsulot formasidagi "Guruhlar" tugmasi)
+    if CafeMenuForm.enabled && CafeModifierState.admin-open: CafeModifierAdminPanel {
         x: 0px;
         y: 0px;
         width: root.width;

@@ -155,6 +155,7 @@ pub(crate) fn refresh_cart_side(ui: &MainWindow, st: &AppState, after_discount: 
         cart.iter().map(|l| map.get(&l.product.id).cloned().unwrap_or_default().into()).collect()
     });
     g.set_line_notes(ModelRc::new(VecModel::from(notes)));
+    crate::callbacks::cafe_modifiers::refresh_line_flags(ui, st, &f);
     let service = service_charge(&st.db, after_discount);
     g.set_subtotal_text(format!("{} so'm", format_uzs(after_discount)).into());
     g.set_service_label(format!("Xizmat haqi {}%", f.service_charge_pct).into());
@@ -503,7 +504,7 @@ const MODULES: [ModuleDef; 11] = [
     ModuleDef { key: "item_notes", title: "Taomga izoh", detail: "piyozsiz, achchiq, sousiz...", soon: false },
     ModuleDef { key: "kitchen_printer", title: "Oshxona printeri", detail: "Oshpazga narxsiz chek", soon: false },
     ModuleDef { key: "sell_without_stock", title: "Qoldiqsiz taomlar", detail: "Taomlar ombor qoldig'isiz sotiladi", soon: false },
-    ModuleDef { key: "modifiers", title: "Modifikatorlar", detail: "Katta / kichik, qo'shimchalar", soon: true },
+    ModuleDef { key: "modifiers", title: "Modifikatorlar", detail: "Katta / kichik, qo'shimchalar", soon: false },
     ModuleDef { key: "tables", title: "Stollar va zal", detail: "Stol bo'yicha buyurtma", soon: true },
     ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan", soon: true },
     ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: true },
@@ -669,6 +670,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 return;
             }
         };
+        // Modifikatorli taom: avval variant tanlash oynasi (do'kon / modul o'chiq -> false).
+        if crate::callbacks::cafe_modifiers::open_popup_if_needed(&ui, &mut st, &product) {
+            return;
+        }
         add_matched_product_to_cart(
             &ui,
             &mut st,
@@ -820,6 +825,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "item_notes" => f.item_notes = !f.item_notes,
             "kitchen_printer" => f.kitchen_printer = !f.kitchen_printer,
             "sell_without_stock" => f.sell_without_stock = !f.sell_without_stock,
+            "modifiers" => f.modifiers = !f.modifiers,
             _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
         }
         render_draft(&ui, &f);
