@@ -743,10 +743,11 @@ mod tests {
     fn stations_are_stored_locally_and_never_queued_for_sync() {
         let db = Database::open_in_memory().unwrap();
         assert_eq!(KitchenStations::load(&db), KitchenStations::default());
+        let before = db.fetch_pending_outbox(500).unwrap().len();
         let st = two_stations();
         st.save(&db).unwrap();
         assert_eq!(KitchenStations::load(&db), st);
-        assert!(db.fetch_pending_outbox(100).unwrap().is_empty(), "printer names are per computer");
+        assert_eq!(db.fetch_pending_outbox(500).unwrap().len(), before, "printer names are per computer: nothing queued");
         db.set_setting(KEY_KITCHEN_STATIONS, "{broken").unwrap();
         assert_eq!(KitchenStations::load(&db), KitchenStations::default(), "a broken document never stops printing");
     }
