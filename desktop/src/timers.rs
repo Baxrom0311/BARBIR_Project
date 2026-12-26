@@ -167,6 +167,8 @@ pub(crate) fn start(ui: &MainWindow, state: &Rc<RefCell<AppState>>) -> UiTimers 
                     refresh_products_and_kpis(&ui, &st, &q);
                     refresh_analytics_and_suppliers(&ui, &st);
                     refresh_recent_intakes(&ui, &st);
+                    // Kafe: boshqa kassaning stop-listi / menyusi / xomashyo qoldig'i (do'konda refresh_menu inert).
+                    ui.global::<CafeState>().invoke_reload_menu();
                     let drift = cart_drift(&st.db, st.active_cart());
                     if drift > 0 && drift != drift_rc.get() {
                         let msg = format!(

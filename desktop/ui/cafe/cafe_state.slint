@@ -16,6 +16,8 @@ export struct CafeTileRow {
     price-text: string,
     tint: color,
     unavailable: bool,
+    // Stop-list: "TUGADI" (qo'lda) yoki "xomashyo tugadi" (texnik karta, avtomatik); "" = sotuvda.
+    stop-text: string,
 }
 
 // Bugungi buyurtma qatori. status-variant: 0 yashil, 1 sariq, 2 qizil, 3 ko'k (StatusBadge).
@@ -68,6 +70,11 @@ export global CafeState {
     callback select-category(string);
     callback tile-clicked(string);
     callback set-order-type(string);
+
+    // Stop-list (modul `stop_list`): rejim yoqilganda plitkaga bosish taomni "TUGADI" qiladi / qaytaradi.
+    in-out property <bool> stop-list-enabled: false;
+    in-out property <bool> stop-mode: false;
+    callback toggle-stop(string);
 
     // Taomga izoh oynasi
     in-out property <bool> note-open: false;

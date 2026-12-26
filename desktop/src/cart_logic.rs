@@ -212,6 +212,11 @@ pub(crate) fn add_matched_product_to_cart(
     scan_match: crate::db::products::ScanMatch,
     marking_code: Option<String>,
 ) {
+    // Kafe stop-list: "TUGADI" taom skaner / katalogdan ham qo'shilmaydi. Do'konda / modul o'chiq: so'rovsiz None.
+    if let Some(msg) = crate::callbacks::cafe_stop::blocked(&state.db, &scan_match.product.id, &scan_match.product.name) {
+        set_toast(ui, state, &msg, true);
+        return;
+    }
     // Kafe: qoldiqsiz taom (track_stock = 0) qoldiq tekshiruvisiz qo'shiladi. Do'konda doim false.
     let stockless = crate::callbacks::cafe::stockless(&state.db, &scan_match.product.id);
 
