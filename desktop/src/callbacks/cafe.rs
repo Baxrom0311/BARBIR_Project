@@ -453,7 +453,7 @@ fn spawn_kitchen_reprint(ui: &MainWindow, db: Database, f: CafeFeatures, order: 
 
 /// Mijoz cheki chop etilayotganda (`receipt_print_state == 1`) oshxona ogohlantirishini chek holat xabaridan
 /// KEYIN qayta ko'rsatadi (har 400 ms tekshiradi, `tries` marta, ~10 s dan oshmaydi).
-fn reshow_after_receipt_print(ui_weak: slint::Weak<MainWindow>, text: String, tries: u32) {
+pub(crate) fn reshow_after_receipt_print(ui_weak: slint::Weak<MainWindow>, text: String, tries: u32) {
     slint::Timer::single_shot(Duration::from_millis(400), move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         if ui.get_receipt_print_state() == 1 && tries > 0 {

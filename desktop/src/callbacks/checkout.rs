@@ -34,6 +34,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 if crate::callbacks::cafe_tables::checkout_blocked(&ui, &mut st) {
                     return;
                 }
+                // Kafe stop-list: savatga oldin qo'shilgan, keyin "TUGADI" bo'lgan taom to'lovni to'xtatmaydi (balki
+                // tayyor), faqat sotuvdan keyin ogohlantiriladi. Do'konda / modul o'chiq: None, so'rovsiz.
+                let stop_warning = crate::callbacks::cafe_stop::checkout_warning(&st.db, st.active_cart());
 
                 // Another kassa or the phone changed stock / prices while this receipt was open: never sell blind and
                 // never rewrite the receipt silently. Bring the lines up to date, say so, and let the cashier confirm.
@@ -250,6 +253,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                                 "Kutayotgan chekdagi tovar qoldig'i yoki narxi o'zgargan: tekshiring",
                                 true,
                             );
+                        }
+                        if let Some(text) = stop_warning {
+                            crate::callbacks::cafe_stop::show_checkout_warning(&ui, &mut st, text);
                         }
                     }
                     Err(err) => {
