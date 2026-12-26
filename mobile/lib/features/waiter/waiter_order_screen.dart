@@ -70,17 +70,20 @@ class _WaiterOrderScreenState extends State<WaiterOrderScreen>
       return;
     }
     final groups = _w.menu.groupsFor(item);
-    if (groups.isEmpty && !forceSheet) {
+    // A combo with swappable parts always opens the sheet (default parts preselected); a plain combo adds directly.
+    final slots = item.swappableSlots;
+    if (groups.isEmpty && slots.isEmpty && !forceSheet) {
       if (_w.addToDraft(item, tableId: widget.tableId)) {
         _snack("+1 ${item.name}", BariBizColors.kassaEmerald);
       }
       return;
     }
-    final choice = await showDishSheet(context, item: item, groups: groups);
+    final choice = await showDishSheet(context, item: item, groups: groups, comboSlots: slots);
     if (choice == null || !mounted) return;
     if (_w.addToDraft(
       item,
       modifiers: choice.modifiers,
+      comboPicks: choice.comboPicks,
       note: choice.note,
       qty: choice.qty,
       tableId: widget.tableId,
@@ -323,7 +326,7 @@ class _WaiterOrderScreenState extends State<WaiterOrderScreen>
                   : 0;
               return _DishCard(
                 item: item,
-                hasModifiers: w.menu.groupsFor(item).isNotEmpty,
+                hasModifiers: w.menu.groupsFor(item).isNotEmpty || item.hasComboChoices,
                 inCart: inCart,
                 onTap: () => _onItemTap(item),
                 onLongPress: () => _onItemTap(item, forceSheet: true),
@@ -416,6 +419,11 @@ class _WaiterOrderScreenState extends State<WaiterOrderScreen>
                         l.name,
                         style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
                       ),
+                      if (l.comboPicks.isNotEmpty)
+                        Text(
+                          comboPicksLabel(l.comboPicks),
+                          style: TextStyle(fontSize: 12.5, color: muted),
+                        ),
                       if (l.modifiers.isNotEmpty)
                         Text(
                           '+ ${l.modifiers.map((m) => m.name).join(', ')}',
@@ -598,6 +606,12 @@ class _WaiterOrderScreenState extends State<WaiterOrderScreen>
                             fontWeight: l.isModifier ? FontWeight.w600 : FontWeight.w800,
                           ),
                         ),
+                        // Combo parts chosen by the waiter, as the kassa stored them.
+                        for (final part in l.comboItems)
+                          Text(
+                            '– $part',
+                            style: TextStyle(fontSize: 12.5, color: muted),
+                          ),
                         if (l.note.isNotEmpty)
                           Text(
                             l.note,

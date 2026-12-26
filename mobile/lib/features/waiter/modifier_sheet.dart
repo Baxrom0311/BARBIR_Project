@@ -10,12 +10,21 @@ class DishChoice {
     required this.modifiers,
     required this.note,
     required this.qty,
+    this.comboPicks = const [],
   });
 
   final List<ModifierOption> modifiers;
   final String note;
   final int qty;
+
+  /// Combo swaps chosen in the sheet (empty for a plain dish).
+  final List<ComboPick> comboPicks;
 }
+
+/// "Burger, Fanta (+3 000)" — the chosen combo parts under a cart line.
+String comboPicksLabel(List<ComboPick> picks) => picks
+    .map((p) => p.surcharge > 0 ? "${p.name} (+${formatUzs(p.surcharge)})" : p.name)
+    .join(', ');
 
 /// Builds the line note from the quick chips and the free text ("piyozsiz, achchiq, kam tuz").
 String composeDishNote(Set<String> chips, String free) {
@@ -27,34 +36,63 @@ String composeDishNote(Set<String> chips, String free) {
   return parts.join(', ');
 }
 
-/// Bottom sheet for one dish: modifier groups (min/max enforced), note chips, free note and quantity.
-/// Returns null when dismissed.
+/// Bottom sheet for one dish: combo slots (one choice each, default preselected), modifier groups (min/max
+/// enforced), note chips, free note and quantity. Returns null when dismissed.
 Future<DishChoice?> showDishSheet(
   BuildContext context, {
   required CafeMenuItem item,
   required List<ModifierGroup> groups,
+  List<ComboSlot> comboSlots = const [],
 }) {
   return showModalBottomSheet<DishChoice>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (_) => _DishSheet(item: item, groups: groups),
+    builder: (_) => DishSheet(item: item, groups: groups, comboSlots: comboSlots),
   );
 }
 
-class _DishSheet extends StatefulWidget {
-  const _DishSheet({required this.item, required this.groups});
+/// The sheet body (public for widget tests).
+class DishSheet extends StatefulWidget {
+  const DishSheet({
+    super.key,
+    required this.item,
+    required this.groups,
+    this.comboSlots = const [],
+  });
 
   final CafeMenuItem item;
   final List<ModifierGroup> groups;
 
+  /// Only the swappable ones are shown.
+  final List<ComboSlot> comboSlots;
+
   @override
-  State<_DishSheet> createState() => _DishSheetState();
+  State<DishSheet> createState() => _DishSheetState();
 }
 
-class _DishSheetState extends State<_DishSheet> {
+class _DishSheetState extends State<DishSheet> {
   final Map<String, Set<String>> _selected = {};
+
+  /// Combo: slot_no -> chosen product id (preselected with each slot's initial choice).
+  final Map<int, String> _comboSel = {};
+
+  late final List<ComboSlot> _slots = [
+    for (final s in widget.comboSlots)
+      if (s.swappable) s,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    for (final s in _slots) {
+      final c = s.initialChoice;
+      if (c != null) _comboSel[s.slotNo] = c.productId;
+    }
+  }
+
+  List<ComboPick> get _picks => comboPicksFor(_slots, _comboSel);
   final Set<String> _chips = {};
   final TextEditingController _noteCtrl = TextEditingController();
   int _qty = 1;
@@ -89,7 +127,10 @@ class _DishSheetState extends State<_DishSheet> {
         if (_selected[g.id]?.contains(o.productId) ?? false) o,
   ];
 
-  int get _unitPrice => widget.item.price + _chosen.fold<int>(0, (s, o) => s + o.price);
+  int get _unitPrice =>
+      widget.item.price +
+      _chosen.fold<int>(0, (s, o) => s + o.price) +
+      _picks.fold<int>(0, (s, p) => s + p.surcharge);
 
   void _submit() {
     final err = validateModifierSelection(widget.groups, _selected);
@@ -102,6 +143,7 @@ class _DishSheetState extends State<_DishSheet> {
         modifiers: _chosen,
         note: composeDishNote(_chips, _noteCtrl.text),
         qty: _qty,
+        comboPicks: _picks,
       ),
     );
   }
@@ -151,6 +193,17 @@ class _DishSheetState extends State<_DishSheet> {
                 shrinkWrap: true,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 children: [
+                  for (final slot in _slots) ...[
+                    _ComboSlotHeader(slot: slot),
+                    for (final c in slot.choices)
+                      _ComboChoiceTile(
+                        key: Key('combo-${slot.slotNo}-${c.productId}'),
+                        choice: c,
+                        selected: _comboSel[slot.slotNo] == c.productId,
+                        onTap: () => setState(() => _comboSel[slot.slotNo] = c.productId),
+                      ),
+                    const SizedBox(height: 10),
+                  ],
                   for (final g in widget.groups) ...[
                     _GroupHeader(
                       group: g,
@@ -270,6 +323,101 @@ class _DishSheetState extends State<_DishSheet> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ComboSlotHeader extends StatelessWidget {
+  const _ComboSlotHeader({required this.slot});
+
+  final ComboSlot slot;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = slot.name.isEmpty ? "Kombo bo'limi" : slot.name;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              slot.qty > 1 ? '$name × ${slot.qty}' : name,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+            ),
+          ),
+          const Text(
+            'Bittasini tanlang',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: BariBizColors.omborOrange,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One combo choice: radio, name, "+3 000 so'm" (or "standart"); a sold-out / stopped swap is greyed out.
+class _ComboChoiceTile extends StatelessWidget {
+  const _ComboChoiceTile({
+    super.key,
+    required this.choice,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final ComboChoice choice;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final enabled = choice.available || selected;
+    final String trailing;
+    if (!choice.available) {
+      trailing = choice.stopLabel.isNotEmpty ? choice.stopLabel : 'Tugagan';
+    } else if (choice.surcharge > 0) {
+      trailing = "+${formatUzs(choice.surcharge)} so'm";
+    } else {
+      trailing = choice.isDefault ? 'standart' : '';
+    }
+    return Opacity(
+      opacity: enabled ? 1 : 0.45,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: choice.available ? onTap : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 52),
+          child: Row(
+            children: [
+              Icon(
+                selected ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                color: selected ? BariBizColors.omborOrange : muted,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  choice.name,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (trailing.isNotEmpty)
+                Text(
+                  trailing,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: choice.available ? muted : BariBizColors.danger,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
