@@ -392,3 +392,119 @@ fn receipt_shows_bonus_discount_earned_and_balance_and_shop_receipt_is_unchanged
     assert!(!shop.contains("Bonus"), "{shop}");
     assert!(shop.contains("-4 500 so'm"), "without loyalty info the whole discount is one line: {shop}");
 }
+
+// ---- restore snapshot ----
+
+#[test]
+fn restore_snapshot_brings_balances_back_idempotently_and_is_never_queued() {
+    let db = Database::open_in_memory().unwrap();
+    let items = vec![
+        serde_json::json!({"id": "l1", "phone": "+998 90 123 45 67", "delta": 5_000, "sale_id": "sA", "kind": "earn",
+            "created_at": "2026-12-26T10:00:00Z"}),
+        serde_json::json!({"id": "l2", "phone": PHONE, "delta": -4_000, "sale_id": "sB", "kind": "spend",
+            "created_at": "2026-12-26T11:00:00Z"}),
+        serde_json::json!({"id": "l3", "phone": PHONE, "delta": 200, "sale_id": "sB", "kind": "earn",
+            "created_at": "2026-12-26T11:00:00Z"}),
+        // malformed: kind/sign mismatch and a bad phone are skipped, the rest still lands
+        serde_json::json!({"id": "l4", "phone": PHONE, "delta": 9, "sale_id": "sC", "kind": "spend", "created_at": ""}),
+        serde_json::json!({"id": "l5", "phone": "123", "delta": 9, "sale_id": "sD", "kind": "earn", "created_at": ""}),
+    ];
+    let first = db.import_loyalty_snapshot(&items).unwrap();
+    assert_eq!(first, SnapshotImport { inserted: 3, known: 0, skipped: 2 });
+    assert_eq!(db.loyalty_balance(PHONE).unwrap(), 1_200);
+    // Second import (retry / second recovery) changes nothing.
+    let again = db.import_loyalty_snapshot(&items).unwrap();
+    assert_eq!(again, SnapshotImport { inserted: 0, known: 3, skipped: 2 });
+    assert_eq!(db.loyalty_balance(PHONE).unwrap(), 1_200);
+    // The same line pulled later as an event (other id spelling impossible: same sale/kind/phone) is not doubled.
+    db.apply_remote_event(
+        &remote("ev-late", serde_json::json!({"id": "l1-relay", "phone": PHONE, "delta": 5_000, "sale_id": "sA",
+            "kind": "earn", "created_at": "2026-12-26T10:00:00Z"})),
+        "kassa-a",
+    )
+    .unwrap();
+    assert_eq!(db.loyalty_balance(PHONE).unwrap(), 1_200);
+    assert!(loyalty_events(&db).is_empty(), "imported lines are never pushed back");
+    // Empty section (loyalty never used): inert.
+    assert_eq!(db.import_loyalty_snapshot(&[]).unwrap(), SnapshotImport::default());
+}
+
+// ---- plain kassa screen (menu tiles off) ----
+
+#[test]
+fn loyalty_works_the_same_on_the_plain_kassa_screen() {
+    // The "Bonus" button is shown on both kassa screens (menu tiles and the plain barcode screen) whenever the
+    // module is on in a cafe / fast-food; the rules never look at `menu_grid`.
+    let mut f = CafeFeatures::preset("fastfood");
+    f.loyalty = true;
+    f.menu_grid = false;
+    assert!(f.loyalty_on() && LoyaltySettings::from_features(&f).is_some());
+    let mut shop = CafeFeatures::preset("shop");
+    shop.loyalty = true;
+    assert!(!shop.loyalty_on(), "never in shop mode");
+
+    let db = Database::open_in_memory().unwrap();
+    f.save(&db).expect("features");
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
+    let sale = sell(&db, &osh, 1, 0, use_(PHONE, 5_000)).unwrap();
+    assert_eq!((sale.discount_uzs, sale.total_uzs), (5_000, 45_000));
+}
+
+// ---- offline double-spend guard ----
+
+#[test]
+fn offline_spendable_excludes_unconfirmed_credits_only() {
+    assert_eq!(offline_spendable(10_000, 0), 10_000);
+    assert_eq!(offline_spendable(10_000, 4_000), 6_000);
+    assert_eq!(offline_spendable(3_000, 4_000), 0, "never negative");
+    assert_eq!(offline_spendable(-500, 0), 0);
+    assert_eq!(offline_spendable(10_000, -1), 10_000, "a bad pending sum never raises the balance");
+}
+
+#[test]
+fn on_a_multi_kassa_shop_bonus_earned_offline_waits_for_the_cloud() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, 10, 0, 100);
+    db.set_setting(crate::db::remote::SETTING_SHOP_TOKEN, "shop-token").unwrap();
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    // earn 10 000 here; the outbox row is still pending (offline)
+    sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 0));
+    let refused = sell(&db, &osh, 1, 0, use_(PHONE, 1_000));
+    assert!(matches!(refused, Err(DbError::Validation(_))), "{refused:?}");
+
+    // a line pulled from another kassa is confirmed by definition: spendable at once
+    db.apply_remote_event(
+        &remote("ev-b", serde_json::json!({"id": "remote-1", "phone": PHONE, "delta": 3_000, "sale_id": "sale-b",
+            "kind": "earn", "created_at": "2026-12-26T10:00:00Z"})),
+        "kassa-a",
+    )
+    .unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (13_000, 3_000));
+
+    // back online: the push marks the rows synced, the whole balance is spendable; an unsynced spend still counts
+    let ids: Vec<String> = db
+        .fetch_pending_outbox(1_000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type == EVENT_TYPE)
+        .map(|e| e.id)
+        .collect();
+    db.mark_outbox_synced(&ids).unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (13_000, 13_000));
+    let sale = sell(&db, &osh, 1, 0, use_(PHONE, 13_000)).unwrap();
+    assert_eq!(sale.discount_uzs, 13_000);
+    // the new earn of that sale (10% of 37 000) is pending again; the pending spend is already in the balance
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (3_700, 0));
+}
+
+#[test]
+fn a_single_kassa_spends_what_it_earned_even_without_the_cloud() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, 10, 0, 100);
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 10_000), "no shop token: plain balance");
+    assert_eq!(sell(&db, &osh, 1, 0, use_(PHONE, 10_000)).unwrap().discount_uzs, 10_000);
+}

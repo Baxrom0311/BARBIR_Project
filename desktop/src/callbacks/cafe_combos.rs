@@ -64,7 +64,7 @@ pub(crate) fn checkout_combos(st: &AppState, f: &CafeFeatures) -> Vec<ComboLineI
 }
 
 /// `callbacks/cafe.rs::on_tile_clicked` dan: kombo plitkasi. Almashtiriladigan bo'limi bo'lsa tanlov oynasi
-/// ochiladi, aks holda (yoki stol savatida) standart tarkib bilan qo'shiladi. `false` = kombo emas / modul o'chiq.
+/// ochiladi (stol savatida ham), aks holda standart tarkib bilan qo'shiladi. `false` = kombo emas / modul o'chiq.
 pub(crate) fn on_tile(ui: &MainWindow, st: &mut AppState, product: &Product) -> bool {
     let f = features(&st.db);
     if !module_on(&f) || product.is_weighed {
@@ -78,12 +78,9 @@ pub(crate) fn on_tile(ui: &MainWindow, st: &mut AppState, product: &Product) -> 
             return false;
         }
     };
-    let table_slot = crate::callbacks::cafe_tables::bound_slot() == Some(st.active_slot);
-    if !def.has_swaps() || table_slot {
+    // Stol savatida ham tanlov oynasi ochiladi: tanlov ochiq buyurtma qatoriga (`combo_picks`) yoziladi.
+    if !def.has_swaps() {
         let pick = combos::resolve_pick(&def, &[]);
-        if table_slot && def.has_swaps() {
-            set_toast(ui, st, "Stol buyurtmasida kombo standart tarkib bilan qo'shiladi", false);
-        }
         add_combo_to_cart(ui, st, product.clone(), pick);
         return true;
     }

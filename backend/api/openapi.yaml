@@ -314,7 +314,7 @@ paths:
         - name: section
           in: query
           required: true
-          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops, cafe_config]}
+          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops, cafe_config, loyalty]}
         - name: kassa_no
           in: query
           description: Required for `sales`, `shifts` and `cash_ops` (0..999).
@@ -2688,6 +2688,8 @@ components:
             cash_ops: `cash_op` payload (CashOp) of the shifts of the kassa.
             cafe_config: `cafe_config` payloads {kind, key, data|null, updated_at} (current state per entity, deletions included),
             ordered tables, menu tiles, modifier groups, dish links, recipes.
+            loyalty: `loyalty_entry` payloads {id, phone, delta, sale_id, kind, created_at} of every kassa of the shop (ordered by id;
+            empty when loyalty was never used). Apply with INSERT OR IGNORE; the balance of a phone is SUM(delta).
             customers / suppliers: objects with `record` = `customer` {id, full_name, phone, debt_uzs, notes, created_at, updated_at}
             | `customer_debt_tx` {id, customer_id, customer_name, customer_phone, sale_id|null, receipt_number|null, tx_type,
             payment_method, amount_uzs, delta_uzs, balance_after_uzs, note, created_by, created_at, kassa_no}

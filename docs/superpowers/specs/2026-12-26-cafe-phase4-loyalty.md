@@ -59,20 +59,39 @@ Yangi hodisa `loyalty_entry` (payload = ledger qatori). Backend: migratsiya `022
 PK `(shop_id,id)`, unique `(shop_id,sale_id,kind,phone)`), JSON store `loyalty` map; `ON CONFLICT DO NOTHING`, takrorlar
 relay qilinmaydi. Boshqa kassalar pull'da `INSERT OR IGNORE` qiladi (o'z switchidan qat'i nazar). `docs/SYNC_PROTOCOL.md`
 "Cafe loyalty". Tenant backup'ga kiritildi.
+Tiklash: `GET /api/v1/restore/snapshot?section=loyalty` (butun do'kon ledger'i, `loyalty_entry` shaklida). Kassa o'z
+hodisalarini tiklash (own-event recovery) tugaganda shu bo'limni bir marta `INSERT OR IGNORE` bilan oladi
+(`Database::import_loyalty_snapshot`); eski server 400 qaytaradi — o'tkazib yuboriladi.
 
 API: `GET /api/v1/loyalty/{phone}` → `{phone, balance, entries}` (20 ta oxirgisi). Telegram: `/bonus 90 123 45 67`.
 
 ## Egasi uchun yo'l
 Ombor > Sozlamalar > Kassa va printer > "Biznes turi va modullar": Fast-food yoki Kafe → "Bonus (keshbek)" ni yoqing →
 o'ng ustunda "BONUS (KESHBEK)": keshbek %, "Bonus bilan to'lov" ulushi, "Bonus uchun eng kam xarid" → Saqlash.
-Kassada (menyu tugmalari ekrani) jami ustida "+ Bonus (mijoz telefoni)".
+Kassada (menyu tugmalari ekrani) jami ustida "+ Bonus (mijoz telefoni)"; oddiy kassa ekranida to'lov panelidagi "+ Bonus".
 
 ## Cheklovlar / xavflar
 - Oflayn ikki kassa bir vaqtda bir xil balansni sarflasa (sync kelmasdan), balans manfiy bo'lishi mumkin; keyingi
   xaridlarda manfiy balansdan sarflab bo'lmaydi, yig'ilgan bonus uni qoplaydi. Shuningdek, bonus sarflangan sotuvdan oldingi
   sotuv qaytarilsa ham manfiy bo'lishi mumkin.
-- Tugma faqat menyu plitkalari ekranida (`menu_grid`). Oddiy kassa ekranidagi kafe rejimida tugma yo'q.
+- Tugma ikkala kassa ekranida: menyu plitkalari ekranida jami ustida, oddiy (shtrix-kod) kassa ekranida "Ro'yxat ·
+  Chek kerak emas · + Bonus" qatorida (joy tor: u yerda faqat holat "Bonus ✓", summa jamining ichida).
 - Ekrandagi chek ko'rinishi (preview) bonusni alohida qator qilib ko'rsatmaydi (chegirma ichida); bosma chek ko'rsatadi.
 - "Tovarlar ro'yxati" (pre-chek) bonusni "Chegirma" ichida ko'rsatadi.
 - Telefon raqami = shaxsiy ma'lumot: faqat ledger'da, chekda faqat bonus summalari.
 - Telefon orqali SMS tasdiq yo'q: kassir istalgan raqamni kiritib bonus sarflay oladi (egasining ulush chegarasi bilan).
+
+## Oflayn ikki marta sarflashga qarshi oddiy himoya (SMS'siz)
+1. **Bir chekda eng ko'pi** — egasi sozlaydigan `loyalty_max_share_pct` (standart 50%, 0..100): chekning (qo'lda
+   chegirmadan keyin) shu foizidan ko'pi bonus bilan to'lanmaydi. Bitta noto'g'ri / ikki marta sarflangan bonusdan
+   zarar shu bilan cheklanadi.
+2. **Tasdiqlanmagan bonus sarflanmaydi** (faqat bir nechta kassali do'kon, ya'ni `shop_sync_token` bo'lsa):
+   sarflash mumkin = balans − shu kassada yozilgan, hali serverga yetmagan musbat yozuvlar (`earn` / musbat
+   `refund_reversal`, outbox qatori `pending|failed`). Boshqacha aytganda: oxirgi server tasdiqlagan balans − hali
+   yuborilmagan sarflar. Kod: `loyalty::offline_spendable`, `spendable_conn`; UI (`bonus_for`, telefon oynasi) va
+   tranzaksiya (`plan_tx`) bir xil sonni ishlatadi. Onlayn outbox 10 soniyada bo'shaydi — farq sezilmaydi; oflayn
+   oynada "X so'm bonus internet tiklangach ishlatiladi" deb yoziladi. Boshqa kassadan pull bilan kelgan va restore
+   snapshot'dan olingan yozuvlar tasdiqlangan hisoblanadi. Bitta kassa (shop token yo'q, outbox hech qachon sync
+   bo'lmasligi mumkin) oddiy balansni ishlatadi — mijoz yig'ganini doim sarflay oladi.
+3. Qolgan xavf: ikki kassa bir vaqtda oflayn bo'lib, bir xil TASDIQLANGAN balansni sarflasa — buni mahalliy ma'lumot
+   bilan to'xtatib bo'lmaydi; 1-band zararni cheklaydi, balans manfiy bo'lib keyingi xaridlarda qoplanadi.

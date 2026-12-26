@@ -91,6 +91,14 @@ pub fn spend_cap(balance: i64, base: i64, max_share_pct: u32) -> i64 {
     balance.min(share).max(0)
 }
 
+/// Offline double-spend guard: what a phone may spend at this kassa = its ledger balance minus the bonus this kassa
+/// itself credited that the cloud has not confirmed yet (`pending_earn`, earn / positive reversal entries whose
+/// `loyalty_entry` outbox row is not synced). Equivalently: the last cloud-confirmed balance minus the spends still
+/// waiting to sync. Never negative.
+pub fn offline_spendable(balance: i64, pending_earn: i64) -> i64 {
+    balance.saturating_sub(pending_earn.max(0)).max(0)
+}
+
 /// The ledger key: `+998 90 123 45 67`. Empty / invalid numbers are an error (Uzbek message).
 pub fn normalize_phone(raw: &str) -> DbResult<String> {
     crate::validation::validate_uz_phone(raw, true)
@@ -130,6 +138,44 @@ pub(crate) fn balance_conn(conn: &Connection, phone: &str) -> rusqlite::Result<i
     )
 }
 
+/// Positive entries of `phone` written by THIS kassa that are not synced yet (outbox `pending` / `failed`). Uses the
+/// outbox status index (only unsynced rows are read) and the ledger primary key.
+pub(crate) fn pending_earn_conn(conn: &Connection, phone: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(e.delta), 0)
+         FROM sync_outbox o JOIN cafe_loyalty_entries e ON e.id = o.entity_id
+         WHERE o.status IN ('pending', 'failed') AND o.event_type = ?1 AND e.phone = ?2 AND e.delta > 0",
+        params![EVENT_TYPE, phone],
+        |r| r.get(0),
+    )
+}
+
+/// The kassa is one of several of a shop (a shop sync token: other kassas' ledger lines arrive by pull). Only then
+/// can a balance be spent twice while offline; a single kassa (or one without the cloud, whose outbox never syncs)
+/// keeps the plain balance so its customers can always spend what they earned.
+fn multi_kassa_conn(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        params![crate::db::remote::SETTING_SHOP_TOKEN],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some_and(|t| !t.trim().is_empty())
+}
+
+/// Balance a phone may spend now (the UI and [`plan_tx`] use the same number): the ledger balance, on a multi-kassa
+/// shop minus this kassa's unsynced credits ([`offline_spendable`]). Online the outbox drains every 10 s, so this is
+/// the plain balance; offline, bonus earned here only becomes spendable once the cloud has it.
+pub(crate) fn spendable_conn(conn: &Connection, phone: &str) -> rusqlite::Result<i64> {
+    let balance = balance_conn(conn, phone)?;
+    if !multi_kassa_conn(conn) {
+        return Ok(balance.max(0));
+    }
+    Ok(offline_spendable(balance, pending_earn_conn(conn, phone)?))
+}
+
 /// Checked loyalty part of one checkout (see [`plan_tx`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SalePlan {
@@ -157,7 +203,8 @@ pub(crate) fn plan_tx(conn: &Connection, wanted: Option<&LoyaltyUse>, base: i64)
     };
     let phone = normalize_phone(&u.phone)?;
     if u.spend_uzs > 0 {
-        let cap = spend_cap(balance_conn(conn, &phone)?, base, settings.max_share_pct);
+        // Spendable, not the raw balance: on a multi-kassa shop this kassa's unsynced credits wait for the cloud.
+        let cap = spend_cap(spendable_conn(conn, &phone)?, base, settings.max_share_pct);
         if u.spend_uzs > cap {
             return Err(DbError::Validation(format!(
                 "Bonus yetarli emas: bu chekda eng ko'pi {} so'm bonus bilan to'lash mumkin",
@@ -244,6 +291,12 @@ pub(crate) fn refund_tx(conn: &Connection, sale_id: &str, now: &str) -> DbResult
 /// Pulled `loyalty_entry` (another kassa of the shop): stored once (`INSERT OR IGNORE` on the id and on
 /// (sale_id, kind, phone)), never queued again. Stored whatever the local switch says, so balances converge.
 pub(crate) fn apply_remote(conn: &Connection, payload: &serde_json::Value) -> DbResult<RemoteOutcome> {
+    insert_remote(conn, payload)?;
+    Ok(RemoteOutcome::Applied { catalog_changed: false, warnings: Vec::new() })
+}
+
+/// Validates and `INSERT OR IGNORE`s one remote ledger line; true when it was new locally.
+fn insert_remote(conn: &Connection, payload: &serde_json::Value) -> DbResult<bool> {
     let e: LoyaltyEntry = serde_json::from_value(payload.clone())
         .map_err(|err| DbError::Validation(format!("loyalty_entry: {err}")))?;
     let id = e.id.trim();
@@ -261,12 +314,12 @@ pub(crate) fn apply_remote(conn: &Connection, payload: &serde_json::Value) -> Db
     }
     let phone = normalize_phone(&e.phone).map_err(|err| DbError::Validation(format!("loyalty_entry: {err}")))?;
     let created = crate::db::remote::clamp_remote_timestamp(&e.created_at, &now_iso());
-    conn.execute(
+    let n = conn.execute(
         "INSERT OR IGNORE INTO cafe_loyalty_entries (id, phone, delta, sale_id, kind, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![id, phone, e.delta, e.sale_id.trim(), e.kind, created],
     )?;
-    Ok(RemoteOutcome::Applied { catalog_changed: false, warnings: Vec::new() })
+    Ok(n > 0)
 }
 
 /// Receipt lines of `sale_id` (reprint): spent / earned of that sale and the phone's balance as of that sale.
@@ -307,11 +360,53 @@ pub(crate) fn receipt_for_sale_conn(conn: &Connection, sale_id: &str) -> rusqlit
     Ok(Some(out))
 }
 
+/// Outcome of importing one page of the `loyalty` restore-snapshot section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotImport {
+    /// Lines that were new locally.
+    pub inserted: usize,
+    /// Lines already present (same id, or the same sale/kind/phone).
+    pub known: usize,
+    /// Malformed lines skipped (bad phone, kind/sign mismatch, ...).
+    pub skipped: usize,
+}
+
 impl Database {
+    /// Imports one page of `GET /api/v1/restore/snapshot?section=loyalty` (items = `loyalty_entry` payloads) in ONE
+    /// transaction: `INSERT OR IGNORE` through the same validation as a pulled entry, never queued to the outbox.
+    /// Idempotent (a second import of the same page inserts nothing). Runs whatever the local switch says, so the
+    /// balances of a restored kassa match the cloud; an empty page (loyalty never used) changes nothing.
+    pub fn import_loyalty_snapshot(&self, items: &[serde_json::Value]) -> DbResult<SnapshotImport> {
+        if items.is_empty() {
+            return Ok(SnapshotImport::default());
+        }
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let mut out = SnapshotImport::default();
+            for item in items {
+                match insert_remote(&tx, item) {
+                    Ok(true) => out.inserted += 1,
+                    Ok(false) => out.known += 1,
+                    Err(DbError::Validation(_)) => out.skipped += 1,
+                    Err(e) => return Err(e),
+                }
+            }
+            tx.commit()?;
+            Ok(out)
+        })
+    }
+
     /// Balance of a phone (any format `validate_uz_phone` accepts). Invalid phone = error (Uzbek message).
     pub fn loyalty_balance(&self, raw_phone: &str) -> DbResult<i64> {
         let phone = normalize_phone(raw_phone)?;
         self.with_conn(|conn| Ok(balance_conn(conn, &phone)?))
+    }
+
+    /// `(balance, spendable)` of a phone (see [`spendable_conn`]); spendable < balance only on a multi-kassa shop
+    /// with bonus credited here that has not synced yet. Invalid phone = error (Uzbek message).
+    pub fn loyalty_balance_spendable(&self, raw_phone: &str) -> DbResult<(i64, i64)> {
+        let phone = normalize_phone(raw_phone)?;
+        self.with_conn(|conn| Ok((balance_conn(conn, &phone)?, spendable_conn(conn, &phone)?)))
     }
 
     /// Newest-first entries of a phone.

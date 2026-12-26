@@ -867,3 +867,106 @@ fn test_cafe_waiter_stop_list_menu_and_order_rejection() {
     let (code, ok) = post("stop-1", serde_json::json!([{"product_id": fx.lavash, "qty": 1}]));
     assert_eq!(code, 200, "{ok}");
 }
+
+/// Waiter fixture + combos: "Kombo 1" (45 000) = Lavash (stockless) + Ichimlik: Cola 1L (default) | Fanta (+3 000)
+/// | Sprite (+1 000, sold out). Returns (fixture, kombo, cola1l, fanta, sprite).
+fn waiter_combo_fixture() -> (WaiterFixture, String, String, String, String) {
+    use crate::cafe::combos::{ComboSlotInput, ComboSwapInput};
+    let fx = waiter_fixture(true);
+    let cola1 = cafe_item(&fx.db, "Cola 1L", "2000000000053", "Ichimlik", 10, 12_000);
+    let fanta = cafe_item(&fx.db, "Fanta", "2000000000060", "Ichimlik", 10, 12_000);
+    let sprite = cafe_item(&fx.db, "Sprite", "2000000000077", "Ichimlik", 0, 12_000);
+    let kombo = cafe_item(&fx.db, "Kombo 1", "2000000000084", "Kombo", 0, 45_000);
+    let mut f = crate::cafe::features::CafeFeatures::load(&fx.db);
+    f.combos = true;
+    f.sell_without_stock = true;
+    f.save(&fx.db).expect("features");
+    fx.db
+        .cafe_combo_save(
+            &kombo,
+            &[
+                ComboSlotInput { name: String::new(), qty: 1, default_product_id: fx.lavash.clone(), swaps: vec![] },
+                ComboSlotInput {
+                    name: "Ichimlik".into(),
+                    qty: 1,
+                    default_product_id: cola1.clone(),
+                    swaps: vec![
+                        ComboSwapInput { product_id: fanta.clone(), surcharge: 3_000 },
+                        ComboSwapInput { product_id: sprite.clone(), surcharge: 1_000 },
+                    ],
+                },
+            ],
+        )
+        .expect("combo");
+    (fx, kombo, cola1, fanta, sprite)
+}
+
+#[test]
+fn test_cafe_waiter_combo_picks_are_validated_priced_and_optional() {
+    let (fx, kombo, cola1, fanta, sprite) = waiter_combo_fixture();
+    let none = serde_json::Value::Null;
+    let def = fx.db.cafe_combo(&kombo).unwrap().expect("def");
+    let (s0, s1) = (def.slots[0].slot_no, def.slots[1].slot_no);
+
+    // Menu: swappable slots for new phones (old phones only read combo_items).
+    let (_, menu) = call_json(&fx.db, "GET", "/api/v1/cafe/menu", &none);
+    let item = menu["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c["items"].as_array().cloned().unwrap_or_default())
+        .find(|i| i["product_id"].as_str() == Some(kombo.as_str()))
+        .expect("kombo in the menu");
+    let slots = item["combo_slots"].as_array().expect("combo_slots");
+    assert_eq!(slots.len(), 2);
+    let drinks = slots[1]["choices"].as_array().unwrap();
+    assert_eq!(drinks.len(), 3);
+    assert_eq!(drinks[0]["is_default"], serde_json::json!(true));
+    assert_eq!(drinks[1]["surcharge"], serde_json::json!(3_000));
+    assert_eq!(drinks[2]["available"], serde_json::json!(false), "sold-out swap");
+
+    // Old phone: no picks -> default components, combo price.
+    let body = order_body("c-1", &fx.table_a, serde_json::json!([{"product_id": kombo, "qty": 1}]), 0, false);
+    let (code, order) = call_json(&fx.db, "POST", "/api/v1/cafe/orders", &body);
+    assert_eq!(code, 200, "{order}");
+    assert_eq!(order["total"], serde_json::json!(45_000));
+    assert!(order["lines"][0].get("combo_picks").is_none(), "plain shape for lines without picks");
+
+    // New phone: Fanta picked -> stored as the full canonical pick, priced with the surcharge.
+    let picks = serde_json::json!([{"slot_no": s1, "product_id": fanta}]);
+    let body = order_body("c-2", &fx.table_a, serde_json::json!([{"product_id": kombo, "qty": 2, "combo_picks": picks}]), 0, false);
+    let (code, order) = call_json(&fx.db, "POST", "/api/v1/cafe/orders", &body);
+    assert_eq!(code, 200, "{order}");
+    assert_eq!(order["total"], serde_json::json!(45_000 + 2 * 48_000));
+    let stored = fx.db.cafe_open_order_for_table(&fx.table_a).unwrap().expect("order");
+    assert!(stored.lines[0].combo_picks.is_empty());
+    assert_eq!(
+        stored.lines[1].combo_picks,
+        vec![
+            crate::cafe::combos::ComboSlotPick { slot_no: s0, product_id: fx.lavash.clone() },
+            crate::cafe::combos::ComboSlotPick { slot_no: s1, product_id: fanta.clone() },
+        ]
+    );
+    assert_eq!(order["lines"][1]["combo_items"], serde_json::json!(["Lavash katta", "Fanta"]));
+    // The kitchen round shows the picked drink.
+    let round = fx.db.cafe_open_order_kitchen_round(&stored).unwrap();
+    assert_eq!(round.lines[1].components.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Lavash katta", "Fanta"]);
+    assert_eq!(round.lines[0].components.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Lavash katta", "Cola 1L"]);
+
+    // Refused (422, nothing written): sold-out swap, a product of another slot, an unknown slot, picks on a
+    // non-combo dish.
+    for (i, (pid, lines)) in [
+        (kombo.clone(), serde_json::json!([{"slot_no": s1, "product_id": sprite}])),
+        (kombo.clone(), serde_json::json!([{"slot_no": s1, "product_id": fx.lavash}])),
+        (kombo.clone(), serde_json::json!([{"slot_no": 99, "product_id": cola1}])),
+        (cola1.clone(), serde_json::json!([{"slot_no": s1, "product_id": fanta}])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = order_body(&format!("bad-{i}"), &fx.table_a, serde_json::json!([{"product_id": pid, "qty": 1, "combo_picks": lines}]), 0, false);
+        let (code, resp) = call_json(&fx.db, "POST", "/api/v1/cafe/orders", &body);
+        assert_eq!(code, 422, "{i}: {resp}");
+    }
+    assert_eq!(fx.db.cafe_open_order_for_table(&fx.table_a).unwrap().expect("order").lines.len(), 2);
+}

@@ -33,22 +33,28 @@ const MODE_SETTINGS: i32 = 2;
 /// Saqlash / to'lov telefon qo'shgan taom sababli rad etilganda.
 pub(crate) const PHONE_ADDED_MSG: &str = "Stolga telefondan yangi taom qo'shildi — tekshirib qayta bosing";
 
-/// (mahsulot, blok, izoh, DataMatrix kodi) — savat qatori kaliti. Izohi yoki kodi boshqa qator boshqa kalit.
-type Key = (String, bool, String, Option<String>);
-/// (mahsulot, blok, miqdor, izoh, DataMatrix kodi) — miqdor savat birligida.
-type LineT = (String, bool, i64, String, Option<String>);
+/// (mahsulot, blok, izoh, DataMatrix kodi, kombo tanlovi) — savat qatori kaliti. Izohi, kodi yoki kombo tarkibi
+/// boshqa qator boshqa kalit. Kombo tanlovi = `combos::picks_key` matni ("" = standart tarkib / kombo emas).
+type Key = (String, bool, String, Option<String>, String);
+/// (mahsulot, blok, miqdor, izoh, DataMatrix kodi, kombo tanlovi) — miqdor savat birligida.
+type LineT = (String, bool, i64, String, Option<String>, String);
 
 fn key_of(l: &LineT) -> Key {
-    (l.0.clone(), l.1, l.3.clone(), l.4.clone())
+    (l.0.clone(), l.1, l.3.clone(), l.4.clone(), l.5.clone())
 }
 
 fn is_key(l: &LineT, k: &Key) -> bool {
-    l.0 == k.0 && l.1 == k.1 && l.3 == k.2 && l.4 == k.3
+    l.0 == k.0 && l.1 == k.1 && l.3 == k.2 && l.4 == k.3 && l.5 == k.4
 }
 
 /// `l` qatorining nusxasi boshqa miqdor bilan.
 fn with_qty(l: &LineT, qty: i64) -> LineT {
-    (l.0.clone(), l.1, qty, l.3.clone(), l.4.clone())
+    (l.0.clone(), l.1, qty, l.3.clone(), l.4.clone(), l.5.clone())
+}
+
+/// Savat qatorining kombo tanlovi kaliti ("" = oddiy qator yoki standart tarkib).
+fn combo_key_of(l: &CartLine) -> String {
+    l.combo.as_ref().map(|c| crate::cafe::combos::picks_key(&c.slot_picks())).unwrap_or_default()
 }
 
 /// Faol chek sloti qaysi stolga bog'langan.
@@ -150,15 +156,6 @@ pub(crate) fn open_order_slot() -> Option<usize> {
         return None;
     }
     bound().filter(|b| b.order_id.is_some()).map(|b| b.slot)
-}
-
-/// Kombo: stolga bog'langan chek sloti (buyurtma hali ochilmagan bo'lsa ham). Stol savati kombo tanlovini saqlamaydi,
-/// shuning uchun u yerda kombo standart tarkib bilan qo'shiladi. Modul o'chiq -> `None`.
-pub(crate) fn bound_slot() -> Option<usize> {
-    if !enabled() {
-        return None;
-    }
-    bound().map(|b| b.slot)
 }
 
 /// `checkout_clicked` dan (to'lovdan OLDIN): stolga bog'langan chekni to'lash mumkinmi. `true` = rad etildi
@@ -407,13 +404,22 @@ fn order_tuples(order: &OpenOrder) -> Vec<LineT> {
     order
         .lines
         .iter()
-        .map(|l| (l.product_id.clone(), l.sold_as_pack, l.qty, l.note.trim().to_string(), marking_of(&l.marking_code)))
+        .map(|l| {
+            (
+                l.product_id.clone(),
+                l.sold_as_pack,
+                l.qty,
+                l.note.trim().to_string(),
+                marking_of(&l.marking_code),
+                crate::cafe::combos::picks_key(&l.combo_picks),
+            )
+        })
         .collect()
 }
 
 fn cart_tuples(cart: &[CartLine]) -> Vec<LineT> {
     cart.iter()
-        .map(|l| (l.product.id.clone(), l.sold_as_pack, l.qty, l.note.trim().to_string(), marking_of(&l.marking_code)))
+        .map(|l| (l.product.id.clone(), l.sold_as_pack, l.qty, l.note.trim().to_string(), marking_of(&l.marking_code), combo_key_of(l)))
         .collect()
 }
 
@@ -437,6 +443,7 @@ fn cart_inputs(cart: &[CartLine]) -> Vec<OpenOrderLineInput> {
             qty: l.qty,
             note: l.note.clone(),
             marking_code: marking_of(&l.marking_code),
+            combo_picks: l.combo.as_ref().map(|c| c.slot_picks()).unwrap_or_default(),
         })
         .collect()
 }
@@ -466,7 +473,7 @@ fn find_dish(lines: &[LineT], key: &Key, nth: usize, mods: &HashSet<String>) -> 
 fn add_to_first(out: &mut Vec<LineT>, key: &Key, qty: i64) {
     match out.iter().position(|l| is_key(l, key)) {
         Some(i) => out[i].2 = out[i].2.saturating_add(qty),
-        None => out.push((key.0.clone(), key.1, qty, key.2.clone(), key.3.clone())),
+        None => out.push((key.0.clone(), key.1, qty, key.2.clone(), key.3.clone(), key.4.clone())),
     }
 }
 
@@ -490,7 +497,7 @@ fn rekey_noted_lines(out: &mut Vec<LineT>, deltas: &mut HashMap<Key, i64>, local
         }
         let old_k = deltas
             .iter()
-            .filter(|(k, d)| **d < 0 && k.0 == new_k.0 && k.1 == new_k.1 && k.3 == new_k.3 && k.2 != new_k.2)
+            .filter(|(k, d)| **d < 0 && k.0 == new_k.0 && k.1 == new_k.1 && k.3 == new_k.3 && k.4 == new_k.4 && k.2 != new_k.2)
             .map(|(k, _)| k.clone())
             .min();
         let Some(old_k) = old_k else { continue };
@@ -650,27 +657,38 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
 }
 
 /// Qatorlardan savat (o'chirilgan / topilmagan mahsulotlar o'tkazib yuboriladi — ularning soni qaytariladi). Har
-/// qatorning izohi va DataMatrix kodi qatorga qaytadi.
+/// qatorning izohi, DataMatrix kodi va kombo tanlovi qatorga qaytadi.
 fn cart_from_tuples(db: &Database, lines: &[LineT]) -> (Vec<CartLine>, usize) {
     let mut skipped = 0usize;
     let mut cart: Vec<CartLine> = Vec::with_capacity(lines.len());
-    for (pid, as_pack, qty, note, marking) in lines {
+    for (pid, as_pack, qty, note, marking, combo_key) in lines {
         match db.get_product_by_id(pid) {
             Ok(p) if p.is_active => {
                 let as_pack = *as_pack && !p.is_weighed && p.pack_qty > 1;
+                let combo = table_combo(db, pid, combo_key, as_pack);
                 cart.push(CartLine {
                     product: p,
                     sold_as_pack: as_pack,
                     qty: (*qty).max(1),
                     marking_code: marking.clone(),
                     note: note.clone(),
-                    combo: None,
+                    combo,
                 });
             }
             _ => skipped += 1,
         }
     }
     (cart, skipped)
+}
+
+/// Stol qatorining kombo tarkibi (tanlov saqlangan bo'lsa), checkout kabi jonli ta'rifdan. Tanlovsiz qator
+/// (eski telefon, skaner) `None` bo'lib qoladi — u standart tarkib bilan sotiladi (avvalgidek).
+fn table_combo(db: &Database, product_id: &str, combo_key: &str, as_pack: bool) -> Option<crate::cafe::combos::ComboPick> {
+    let picks = crate::cafe::combos::picks_from_key(combo_key);
+    if picks.is_empty() {
+        return None;
+    }
+    db.cafe_combo_live_pick(product_id, &picks, as_pack).ok().flatten()
 }
 
 // ------------------------------------------------------------------ saqlash va yuklash
@@ -685,6 +703,7 @@ fn cart_sig(cart: &[CartLine]) -> u64 {
         l.qty.hash(&mut h);
         l.note.hash(&mut h);
         l.marking_code.hash(&mut h);
+        combo_key_of(l).hash(&mut h);
     }
     h.finish()
 }
@@ -836,7 +855,8 @@ fn order_total(db: &Database, order: &OpenOrder) -> (i64, i64) {
         if let Ok(p) = db.get_product_by_id(&l.product_id) {
             let as_pack = l.sold_as_pack && !p.is_weighed && p.pack_qty > 1;
             let weighed = p.is_weighed;
-            let line = CartLine { product: p, sold_as_pack: as_pack, qty: l.qty, marking_code: None, note: String::new(), combo: None };
+            let combo = table_combo(db, &l.product_id, &crate::cafe::combos::picks_key(&l.combo_picks), as_pack);
+            let line = CartLine { product: p, sold_as_pack: as_pack, qty: l.qty, marking_code: None, note: String::new(), combo };
             total = total.saturating_add(line.line_total());
             count += if weighed { 1 } else { l.qty.max(0) };
         }
@@ -1410,7 +1430,7 @@ mod tests {
             waiter: "Ofitsiant".into(),
             lines: lines
                 .iter()
-                .map(|(pid, qty, note)| WaiterLineInput { product_id: pid.to_string(), qty: *qty, note: note.to_string() })
+                .map(|(pid, qty, note)| WaiterLineInput { product_id: pid.to_string(), qty: *qty, note: note.to_string(), ..Default::default() })
                 .collect(),
             ..Default::default()
         })
@@ -1418,17 +1438,17 @@ mod tests {
     }
 
     fn t(pid: &str, qty: i64) -> LineT {
-        (pid.to_string(), false, qty, String::new(), None)
+        (pid.to_string(), false, qty, String::new(), None, String::new())
     }
 
     /// A line with a dish note.
     fn tn(pid: &str, qty: i64, note: &str) -> LineT {
-        (pid.to_string(), false, qty, note.to_string(), None)
+        (pid.to_string(), false, qty, note.to_string(), None, String::new())
     }
 
     /// A DataMatrix-marked line.
     fn tm(pid: &str, code: &str) -> LineT {
-        (pid.to_string(), false, 1, String::new(), Some(code.to_string()))
+        (pid.to_string(), false, 1, String::new(), Some(code.to_string()), String::new())
     }
 
     #[test]
@@ -1713,5 +1733,62 @@ mod tests {
         let got: Vec<(i64, Option<&str>)> = rebuilt.iter().map(|l| (l.qty, l.marking_code.as_deref())).collect();
         assert_eq!(got, vec![(1, Some("0104780000002031215abc")), (1, Some("0104780000002031215xyz")), (2, None)]);
         assert!(reconcile_cart(&db, &b, &rebuilt).expect("reconcile").is_none(), "nothing changed in the database");
+    }
+
+    #[test]
+    fn combo_picks_survive_saving_and_rebuilding_the_table_cart_and_stay_separate_lines() {
+        use crate::cafe::combos::{ComboSlotInput, ComboSwapInput};
+        let db = Database::open_in_memory().expect("db");
+        let mut f = CafeFeatures::preset("fastfood");
+        f.combos = true;
+        f.sell_without_stock = true;
+        f.tables = true;
+        f.save(&db).expect("features");
+        let tb = table(&db, "9");
+        let burger = product(&db, "Burger", "4780000300014");
+        let cola = product(&db, "Cola", "4780000300021");
+        let fanta = product(&db, "Fanta", "4780000300038");
+        let kombo = product(&db, "Kombo", "4780000300045");
+        db.cafe_combo_save(
+            &kombo.id,
+            &[
+                ComboSlotInput { name: String::new(), qty: 1, default_product_id: burger.id.clone(), swaps: vec![] },
+                ComboSlotInput {
+                    name: "Ichimlik".into(),
+                    qty: 1,
+                    default_product_id: cola.id.clone(),
+                    swaps: vec![ComboSwapInput { product_id: fanta.id.clone(), surcharge: 3_000 }],
+                },
+            ],
+        )
+        .expect("combo");
+        let kombo = db.get_product_by_id(&kombo.id).expect("kombo");
+        let def = db.cafe_combo(&kombo.id).expect("read").expect("def");
+        let with_fanta = crate::cafe::combos::resolve_pick(
+            &def,
+            &[crate::cafe::combos::ComboSlotPick { slot_no: def.slots[1].slot_no, product_id: fanta.id.clone() }],
+        );
+        let mut picked = cl(&kombo, 2);
+        picked.combo = Some(with_fanta.clone());
+        let mut plain = cl(&kombo, 1);
+        plain.combo = Some(crate::cafe::combos::resolve_pick(&def, &[]));
+        let cart = vec![picked, plain];
+        let (b, conflict) = save_cart(&db, "Ali", Binding::new(0, &tb.id, &tb.label), &cart).expect("save");
+        assert!(!conflict);
+        let stored = db.cafe_open_order(&b.order_id.clone().expect("order")).expect("read").expect("order");
+        assert_eq!(stored.lines.len(), 2, "different picks are different lines");
+        assert_eq!(stored.lines[0].combo_picks, with_fanta.slot_picks());
+
+        // rebuilt: the pick (and its surcharge) comes back, nothing looks changed
+        let (rebuilt, _) = cart_from_tuples(&db, &order_tuples(&stored));
+        assert_eq!(rebuilt[0].combo.as_ref(), Some(&with_fanta));
+        assert_eq!(rebuilt[0].unit_price(), 20_000 + 3_000);
+        assert_eq!(rebuilt[1].unit_price(), 20_000);
+        assert_eq!(cart_sig(&rebuilt), cart_sig(&cart));
+        assert!(reconcile_cart(&db, &b, &rebuilt).expect("reconcile").is_none(), "nothing changed in the database");
+        // the kitchen round prints the picked drink
+        let round = db.cafe_open_order_kitchen_round(&stored).expect("round");
+        assert_eq!(round.lines[0].components.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Burger", "Fanta"]);
+        assert_eq!(round.lines[1].components.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Burger", "Cola"]);
     }
 }

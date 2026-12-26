@@ -73,6 +73,10 @@ func TestRestoreSnapshotEndpoint(t *testing.T) {
 	if code, _ := get("secret-token", "k1", "?section=products"); code != 200 {
 		t.Fatalf("products: %d", code)
 	}
+	// The loyalty ledger is a shop-wide section (no kassa_no).
+	if code, m := get("secret-token", "k1", "?section=loyalty"); code != 200 || m["section"] != "loyalty" {
+		t.Fatalf("loyalty: %d %v", code, m)
+	}
 
 	// The plain JSON store has no structured state.
 	plain := &API{Store: local, SyncToken: "secret-token"}

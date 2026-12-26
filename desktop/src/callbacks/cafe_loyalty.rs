@@ -43,8 +43,9 @@ pub(crate) fn bonus_for(st: &AppState, base: i64) -> i64 {
     }
     let f = features(&st.db);
     let Some(settings) = loyalty::LoyaltySettings::from_features(&f) else { return 0 };
-    let balance = st.db.loyalty_balance(&a.phone).unwrap_or(0);
-    loyalty::spend_cap(balance, base, settings.max_share_pct)
+    // Spendable balance (offline: this kassa's unsynced credits excluded) — checkout re-checks the same number.
+    let spendable = st.db.loyalty_balance_spendable(&a.phone).map(|(_, s)| s).unwrap_or(0);
+    loyalty::spend_cap(spendable, base, settings.max_share_pct)
 }
 
 /// `CafeOrderMeta.loyalty`: biriktirilgan mijoz va shu chekda sarflanadigan bonus (`bonus_for` bilan bir xil son).
@@ -200,7 +201,7 @@ fn render_popup(ui: &MainWindow, st: &AppState) {
     }
     let f = features(&st.db);
     let Some(settings) = loyalty::LoyaltySettings::from_features(&f) else { return };
-    let balance = match st.db.loyalty_balance(&digits) {
+    let (balance, spendable) = match st.db.loyalty_balance_spendable(&digits) {
         Ok(b) => b,
         Err(err) => {
             g.set_popup_error(err.to_string().into());
@@ -212,11 +213,19 @@ fn render_popup(ui: &MainWindow, st: &AppState) {
     g.set_balance_text(format!("{} so'm", format_uzs(balance)).into());
     let subtotal = st.subtotal();
     let base = subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
-    let cap = loyalty::spend_cap(balance, base, settings.max_share_pct);
+    let cap = loyalty::spend_cap(spendable, base, settings.max_share_pct);
     g.set_can_spend(cap > 0);
+    // Oflayn: shu kassada yozilgan, hali serverga yetmagan bonus sarflanmaydi (boshqa kassada ikki marta sarflanmasin).
+    let waiting = if spendable < balance {
+        format!(" ({} so'm bonus internet tiklangach ishlatiladi)", format_uzs(balance - spendable.max(0)))
+    } else {
+        String::new()
+    };
     g.set_cap_text(
         if cap > 0 {
-            format!("Bu chekda {} so'mgacha bonus bilan to'lash mumkin", format_uzs(cap))
+            format!("Bu chekda {} so'mgacha bonus bilan to'lash mumkin{waiting}", format_uzs(cap))
+        } else if spendable < balance && balance > 0 {
+            format!("Bonus hali tasdiqlanmagan{waiting}")
         } else if balance <= 0 {
             format!("Bonus yo'q. Har xariddan {}% bonus yig'iladi", settings.pct)
         } else {

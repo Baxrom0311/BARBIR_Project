@@ -764,6 +764,11 @@ async fn pull_remote_events(
         }
     }
     if recover && reached_end {
+        // The loyalty ledger also comes back from the restore snapshot (lines whose events are gone from the server
+        // log, other kassas included). A transient failure keeps the recovery armed, so the next tick retries.
+        if !restore_loyalty_snapshot(db, client, base_url, device_id, sync_token).await {
+            return catalog_changed;
+        }
         if recovered > 0 {
             db.record_warn(
                 "O'z hodisalari serverdan tiklandi",
@@ -774,6 +779,103 @@ async fn pull_remote_events(
         let _ = db.finish_own_recovery();
     }
     catalog_changed
+}
+
+/// Pages of the loyalty restore snapshot read per recovery (500 lines each).
+const MAX_SNAPSHOT_PAGES: usize = 400;
+
+/// `GET /api/v1/restore/snapshot?section=loyalty` URL of one page.
+fn loyalty_snapshot_url(base_url: &str, cursor: &str) -> String {
+    let mut url = format!("{base_url}/api/v1/restore/snapshot?section=loyalty&limit=500");
+    if !cursor.is_empty() {
+        url.push_str("&cursor=");
+        url.push_str(&urlencode_cursor(cursor));
+    }
+    url
+}
+
+/// The snapshot cursor is base64url (`A-Z a-z 0-9 - _`), safe as is; anything else is percent-encoded.
+fn urlencode_cursor(c: &str) -> String {
+    c.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// A reply status that means "this server has no loyalty snapshot" (older server: 400 `invalid_section`; JSON
+/// store: 501; very old: 404). Nothing to import then: the recovery is complete.
+fn snapshot_unsupported(status: u16) -> bool {
+    matches!(status, 400 | 404 | 501)
+}
+
+#[derive(Debug, Deserialize)]
+struct SnapshotPageDto {
+    #[serde(default)]
+    items: Vec<serde_json::Value>,
+    #[serde(default)]
+    next_cursor: String,
+    #[serde(default)]
+    more: bool,
+}
+
+/// Imports the shop's loyalty ledger from the restore snapshot (idempotent `INSERT OR IGNORE`, never queued). True =
+/// done (imported, empty, or the server does not offer the section); false = transient trouble, retry later.
+async fn restore_loyalty_snapshot(
+    db: &Database,
+    client: &reqwest::Client,
+    base_url: &str,
+    device_id: &str,
+    sync_token: &str,
+) -> bool {
+    let mut cursor = String::new();
+    let mut inserted = 0usize;
+    for _ in 0..MAX_SNAPSHOT_PAGES {
+        let url = loyalty_snapshot_url(base_url, &cursor);
+        let resp = match identity(db, client.get(&url), device_id, sync_token).send().await {
+            Ok(r) => r,
+            Err(err) => {
+                debug!(error = %err, "Bonus snapshot: tarmoq xatosi");
+                return false;
+            }
+        };
+        let status = resp.status();
+        if snapshot_unsupported(status.as_u16()) {
+            return true;
+        }
+        if !status.is_success() {
+            debug!(status = %status, "Bonus snapshot javobi muvaffaqiyatsiz — keyingi urinishda");
+            return false;
+        }
+        let page = match resp.json::<SnapshotPageDto>().await {
+            Ok(p) => p,
+            Err(err) => {
+                warn!(error = %err, "Bonus snapshot: noto'g'ri JSON");
+                return false;
+            }
+        };
+        match db.import_loyalty_snapshot(&page.items) {
+            Ok(r) => {
+                inserted += r.inserted;
+                if r.skipped > 0 {
+                    warn!(skipped = r.skipped, "Bonus snapshot: noto'g'ri yozuvlar o'tkazib yuborildi");
+                }
+            }
+            Err(err) => {
+                warn!(error = %err, "Bonus snapshot yozuvlarini saqlab bo'lmadi");
+                return false;
+            }
+        }
+        if !page.more || page.next_cursor.is_empty() || page.next_cursor == cursor {
+            break;
+        }
+        cursor = page.next_cursor;
+    }
+    if inserted > 0 {
+        info!(inserted, "Bonus yozuvlari serverdan tiklandi");
+    }
+    true
 }
 
 struct IsolateOutcome {
@@ -877,6 +979,19 @@ mod tests {
             "is_marked": false, "is_active": true, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn loyalty_snapshot_url_pages_with_the_opaque_cursor() {
+        assert_eq!(loyalty_snapshot_url("https://x", ""), "https://x/api/v1/restore/snapshot?section=loyalty&limit=500");
+        assert_eq!(
+            loyalty_snapshot_url("https://x", "eyJvIjowfQ"),
+            "https://x/api/v1/restore/snapshot?section=loyalty&limit=500&cursor=eyJvIjowfQ"
+        );
+        assert_eq!(urlencode_cursor("a+b/="), "a%2Bb%2F%3D");
+        // Old servers (invalid_section), the JSON store and unknown routes: nothing to import, recovery completes.
+        assert!(snapshot_unsupported(400) && snapshot_unsupported(501) && snapshot_unsupported(404));
+        assert!(!snapshot_unsupported(500) && !snapshot_unsupported(401) && !snapshot_unsupported(429));
     }
 
     #[test]
