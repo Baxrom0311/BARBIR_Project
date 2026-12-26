@@ -19,10 +19,11 @@ Event ids are globally unique and are the idempotency key everywhere (desktop UU
 
 Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_close`, `writeoff`,
 `inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`,
-`cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration"), `cafe_kitchen_status` (see "Cafe analytics links")
+`cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration"), `cafe_kitchen_status` (see "Cafe analytics links"),
+`loyalty_entry` (see "Cafe loyalty")
 (authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
 not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
-to an older server without losing events. (`cafe_features`, `cafe_config` and `cafe_kitchen_status` are KNOWN types: a malformed one is still rejected.)
+to an older server without losing events. (`cafe_features`, `cafe_config`, `cafe_kitchen_status` and `loyalty_entry` are KNOWN types: a malformed one is still rejected.)
 
 ## Pull (new): `GET /api/v1/sync/pull?cursor=<int64>&limit=<1..500>`
 - Server appends every accepted event (all types, raw payload) to `sync_log`
@@ -174,6 +175,23 @@ table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/sr
   (tables, menu tiles, groups, dish links, recipes); a client consuming it applies every item like a pulled `cafe_config` payload.
 - Kassas that do not know the type ignore it on pull; an old server relays it unprojected (forward-compatible default).
 
+## Cafe loyalty (migration 021, all backwards compatible)
+Cashback by customer phone (module switch `loyalty` in the cafe feature profile; spec
+`docs/superpowers/specs/2026-12-26-cafe-phase4-loyalty.md`). Shops and kassas with the switch off never emit it.
+- `loyalty_entry`: `{"id": "<uuid v7>", "phone": "+998 90 123 45 67", "delta": 5000, "sale_id": "...", "kind":
+  "earn|spend|refund_reversal", "created_at": "RFC 3339"}`. One append-only ledger line; balance of a phone = SUM(delta).
+  `earn` > 0, `spend` < 0, `refund_reversal` != 0 (cancels the earn and spend of a refunded sale). The kassa writes it in the
+  SAME SQLite transaction as the sale / refund (outbox row included).
+- Server: `loyalty_entries` (PostgreSQL, PK `(shop_id, id)`, unique `(shop_id, sale_id, kind, phone)`) / `loyalty` map
+  (JSON store). `ON CONFLICT DO NOTHING`; a replay (same id, or the same sale/kind/phone under another id) is accepted but
+  not relayed again. The phone is normalized (`models.NormalizeUzPhone`); an invalid phone or a kind/sign mismatch is rejected.
+- Pull: other kassas `INSERT OR IGNORE` the line into `cafe_loyalty_entries` (whatever their own switch says), never queue it
+  again; balances converge. Own-event recovery re-applies an own line whose row is missing.
+- Bonus paid is a DISCOUNT of the sale: it is inside `sales.discount_uzs` (the sale payload has no loyalty field), so revenue,
+  shift money and fiscal totals only contain money really received.
+- Read: `GET /api/v1/loyalty/{phone}` (Bearer, any phone spelling) -> `{phone, balance, entries[20 newest]}`; Telegram
+  `/bonus <telefon>`. In the tenant backup (`loyalty_entries`), not in `restore/snapshot` sections.
+
 ## Applying remote events on a kassa (desktop)
 Idempotent by `event_id` (table of applied ids, shared with events that came from phones over LAN so
 nothing is applied twice). Cursor stored per kassa in `settings`. Apply each event in ONE SQLite
@@ -189,6 +207,7 @@ back to the outbox (no echo).
 - `customer_debt_tx`: apply to the customer balance (create the customer by phone/name if unknown);
   `supplier_tx`: same for suppliers.
 - `shift_close`: ignore on kassas (server/Telegram only).
+- `loyalty_entry`: insert once into `cafe_loyalty_entries` (see "Cafe loyalty").
 
 ## Receipt numbers and kassas
 - Each kassa has a **kassa number** (setting, default 1). Receipts display as `K<n>-<local number>`; the stored

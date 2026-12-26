@@ -8,6 +8,7 @@ import { CafeOrdersView } from "cafe_orders_view.slint";
 import { CafeModifierState, CafeModifierPopup } from "cafe_modifiers.slint";
 import { CafeCombo, CafeComboPopup } from "cafe_combos.slint";
 import { CafeTablesState, CafeTablesView } from "cafe_tables.slint";
+import { CafeLoyalty, CafeLoyaltyPopup } from "cafe_loyalty.slint";
 
 // "Shu yerda | Olib ketish | Yetkazish" segmenti.
 component Seg inherits Rectangle {
@@ -550,6 +551,36 @@ export component CafeMenuScreen inherits Rectangle {
                         Text { horizontal-stretch: 1; text: CafeState.service-label; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; }
                         Text { text: CafeState.service-text; font-size: 13px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
                     }
+                    // Bonus (keshbek): mijoz telefoni, bonus bilan to'lash (faqat modul yoqilganda).
+                    if CafeLoyalty.enabled: Rectangle {
+                        height: 44px;
+                        border-radius: 12px;
+                        background: CafeLoyalty.attached ? Theme.k-green-soft : Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: CafeLoyalty.attached ? Theme.k-green : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeLoyalty.open(); } }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: CafeLoyalty.attached ? "Bonus: " + CafeLoyalty.chip-text : "+ Bonus (mijoz telefoni)";
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: Theme.k-text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if CafeLoyalty.attached: Text {
+                                text: CafeLoyalty.bonus-text != "" ? CafeLoyalty.bonus-text : "yig'adi";
+                                font-size: 13px;
+                                font-weight: 800;
+                                color: Theme.dark-mode ? #A7F3D0 : #065F46;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
                     HorizontalLayout {
                         height: 42px;
                         spacing: 4px;
@@ -830,6 +861,8 @@ export component CafeMenuScreen inherits Rectangle {
     if CafeModifierState.popup-open: CafeModifierPopup { }
     // Kombo: tarkib tanlash oynasi (do'konda hech qachon ochilmaydi).
     if CafeCombo.popup-open: CafeComboPopup { }
+    // Bonus (keshbek): mijoz telefoni oynasi (do'konda hech qachon ochilmaydi).
+    if CafeLoyalty.popup-open: CafeLoyaltyPopup { }
 
     if CafeTablesState.open: CafeTablesView {
         keyboard-open: root.keyboard-open;

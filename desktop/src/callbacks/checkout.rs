@@ -103,10 +103,16 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     }
                 }
                 // Naqd / karta / nasiya amounts from the keypad. The summary validates them against the total.
-                let after_discount = st.subtotal() - discount.clamp(0, st.subtotal());
+                let after_manual = st.subtotal() - discount.clamp(0, st.subtotal());
+                // Kafe bonus (keshbek): mijoz bonus bilan to'lasa u chegirma bo'ladi (do'kon / modul o'chiq -> 0).
+                let bonus = crate::callbacks::cafe_loyalty::bonus_for(&st, after_manual);
+                let after_discount = after_manual - bonus;
                 // Kafe: xizmat haqi jamiga qo'shiladi; do'konda 0 va `cafe: None`.
                 let total_now = after_discount + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount);
-                let cafe = crate::callbacks::cafe::checkout_meta(&st, after_discount);
+                let mut cafe = crate::callbacks::cafe::checkout_meta(&st, after_discount);
+                if let Some(meta) = cafe.as_mut() {
+                    meta.loyalty = crate::callbacks::cafe_loyalty::checkout_use(&st, bonus);
+                }
                 let pay = crate::view::pay_entry::summarize(
                     total_now,
                     &ui.get_cash_input(),
@@ -232,6 +238,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         st.sync_state.trigger_now();
                         // Kafe: buyurtma raqami, izohlarni tozalash, oshxona cheki (fon oqimida). Do'konda hech narsa.
                         crate::callbacks::cafe::after_sale(&ui, &st, &sale);
+                        crate::callbacks::cafe_loyalty::after_sale(&ui, &sale);
                         // The card stays until the receipt on screen changes (next scan, another slot, sign-out).
                         st.done_card_sig.set(Some(st.active_cart_signature()));
 

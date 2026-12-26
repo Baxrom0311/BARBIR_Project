@@ -122,10 +122,18 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
 
     push_ascii_line(&mut buf, &dash);
     let service = sale.cafe.as_ref().map_or(0, |o| o.service_charge_uzs);
+    // Cafe bonus (loyalty): the bonus spent is part of `discount_uzs`; it gets its own "Bonus:" line and only the
+    // manual rest is printed as "Chegirma:". Without loyalty `bonus_spent` is 0 and the lines are as before.
+    let loyalty = sale.cafe.as_ref().and_then(|o| o.loyalty.as_ref());
+    let bonus_spent = loyalty.map_or(0, |l| l.spent).clamp(0, sale.discount_uzs.max(0));
+    let manual_discount = sale.discount_uzs - bonus_spent;
     if sale.discount_uzs > 0 || service > 0 {
         push_ascii_line(&mut buf, &pad_lr("Oraliq jami:", &format!("{} so'm", format_uzs(sale.subtotal_uzs)), w));
-        if sale.discount_uzs > 0 {
-            push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(sale.discount_uzs)), w));
+        if manual_discount > 0 {
+            push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(manual_discount)), w));
+        }
+        if bonus_spent > 0 {
+            push_ascii_line(&mut buf, &pad_lr("Bonus:", &format!("-{} so'm", format_uzs(bonus_spent)), w));
         }
     }
     if service > 0 {
@@ -140,6 +148,13 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
     push_ascii_line(&mut buf, &pad_lr("Qabul qilindi:", &format!("{} so'm", format_uzs(sale.paid_uzs)), w));
     if sale.change_uzs > 0 {
         push_ascii_line(&mut buf, &pad_lr("Qaytim:", &format!("{} so'm", format_uzs(sale.change_uzs)), w));
+    }
+    if let Some(l) = loyalty {
+        // "Bonus +Z" (earned) and "Bonus qoldig'i: Y" (balance after this receipt). The "Bonus:" discount is above.
+        if l.earned > 0 {
+            push_ascii_line(&mut buf, &pad_lr("Bonus +", &format!("{} so'm", format_uzs(l.earned)), w));
+        }
+        push_ascii_line(&mut buf, &pad_lr("Bonus qoldig'i:", &format!("{} so'm", format_uzs(l.balance)), w));
     }
     push_ascii_line(&mut buf, &dash);
 

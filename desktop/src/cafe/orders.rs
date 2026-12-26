@@ -24,6 +24,9 @@ pub struct CafeOrderMeta {
     /// an entry is sold with its default components. Empty without combos.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub combos: Vec<super::combos::ComboLineInput>,
+    /// Phase 4 (loyalty): the customer's phone and the bonus spent on this sale. `None` without the module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loyalty: Option<super::loyalty::LoyaltyUse>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -50,6 +53,10 @@ pub struct CafeOrderRecord {
     pub kitchen_status: String,
     pub created_at: String,
     pub lines: Vec<CafeOrderLine>,
+    /// Phase 4 (loyalty): receipt lines of a sale with bonus (spent / earned / balance). Filled at checkout and on
+    /// reload from `cafe_loyalty_entries`; never serialized (the ledger syncs as its own `loyalty_entry` events).
+    #[serde(skip)]
+    pub loyalty: Option<super::loyalty::LoyaltyReceipt>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -284,6 +291,7 @@ pub(crate) fn insert_order_tx_with_components(
         kitchen_status: "pending".into(),
         created_at: now.to_string(),
         lines,
+        loyalty: None,
     };
     // Kitchen screen / order board (phase 4): inert unless those modules are on; never fails the sale.
     super::prep::on_paid_order_tx(tx, &record, meta.open_order_id.trim());
@@ -306,6 +314,7 @@ fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CafeOrderRecord> {
         kitchen_status: r.get(8)?,
         created_at: r.get(9)?,
         lines: Vec::new(),
+        loyalty: None,
     })
 }
 
@@ -342,6 +351,8 @@ pub(crate) fn order_by_sale_conn(conn: &Connection, sale_id: &str) -> rusqlite::
     match order {
         Some(mut o) => {
             o.lines = load_lines(conn, &o.id)?;
+            // Loyalty receipt lines (reprint). A read problem only drops those lines, never the order.
+            o.loyalty = super::loyalty::receipt_for_sale_conn(conn, sale_id).ok().flatten();
             Ok(Some(o))
         }
         None => Ok(None),

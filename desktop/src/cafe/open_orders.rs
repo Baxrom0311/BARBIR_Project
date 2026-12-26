@@ -674,6 +674,7 @@ impl Database {
                 kitchen_status: "pending".into(),
                 created_at: now,
                 lines,
+                loyalty: None,
             })
         })
     }

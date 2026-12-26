@@ -200,6 +200,8 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
         lines,
         open_order_id: String::new(),
         combos: crate::callbacks::cafe_combos::checkout_combos(st, &f),
+        // Bonus (keshbek): checkout.rs `cafe_loyalty::checkout_use` bilan to'ldiradi (sarflangan summa shu yerda ma'lum).
+        loyalty: None,
     };
     // Stollar (2-bosqich): stol nomi, oshxonaga oldin yuborilgan miqdorlar, ochiq buyurtma id. Modul o'chiq -> o'zgarmaydi.
     crate::callbacks::cafe_tables::fill_checkout_meta(st, &mut meta);
@@ -291,6 +293,7 @@ pub(crate) fn forget_slot_notes(slot: usize, carts_before: usize) {
         c.note_line = None;
     });
     crate::callbacks::cafe_tables::on_slot_closed(slot, carts_before);
+    crate::callbacks::cafe_loyalty::on_slot_closed(slot, carts_before);
 }
 
 /// Hamma cheklar yangidan boshlanganda (`AppState::reset_carts`: kirish / smena): eski turlar qolmaydi.
@@ -302,6 +305,7 @@ pub(crate) fn forget_all_notes() {
         c.note_line = None;
     });
     crate::callbacks::cafe_tables::forget_all();
+    crate::callbacks::cafe_loyalty::forget_all();
 }
 
 /// Ekrandagi chekning kafe qatorlari: [buyurtma, buyurtma turi, xizmat haqi nomi, xizmat haqi summasi] —
@@ -593,6 +597,7 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
     }
     crate::callbacks::cafe_tables::apply_features(ui, f);
     crate::callbacks::cafe_screens::apply_features(ui, f);
+    crate::callbacks::cafe_loyalty::apply_features(ui, f);
 }
 
 /// 250 ms status timeridan: sozlamalar boshqa kassa / bulutdan (`features::apply_remote`) yoki shu kassada
@@ -668,7 +673,7 @@ struct ModuleDef {
     soon: bool,
 }
 
-const MODULES: [ModuleDef; 18] = [
+const MODULES: [ModuleDef; 19] = [
     ModuleDef { key: "menu_grid", title: "Menyu tugmalari", detail: "Kassada taomlar plitka ko'rinishida", soon: false },
     ModuleDef { key: "order_numbers", title: "Buyurtma raqami", detail: "Har kuni 1 dan, chekda katta", soon: false },
     ModuleDef { key: "order_types", title: "Shu yerda / Olib ketish", detail: "Buyurtma turi tanlovi", soon: false },
@@ -687,6 +692,7 @@ const MODULES: [ModuleDef; 18] = [
     ModuleDef { key: "kitchen_stations", title: "Oshxona bo'limlari", detail: "Har bo'lim o'z printeriga (gril, bar...)", soon: false },
     ModuleDef { key: "kds", title: "Oshxona ekrani", detail: "Planshetda buyurtmalar, oshpaz \"Tayyor\" bosadi", soon: false },
     ModuleDef { key: "order_board", title: "\"Buyurtma tayyor\" ekrani", detail: "Televizorda tayyor buyurtma raqamlari", soon: false },
+    ModuleDef { key: "loyalty", title: "Bonus (keshbek)", detail: "Telefon raqami bo'yicha bonus yig'ish va to'lash", soon: false },
 ];
 
 fn module_on(f: &CafeFeatures, key: &str) -> bool {
@@ -709,6 +715,7 @@ fn module_on(f: &CafeFeatures, key: &str) -> bool {
         "kitchen_stations" => f.kitchen_stations,
         "kds" => f.kds,
         "order_board" => f.order_board,
+        "loyalty" => f.loyalty,
         _ => false,
     }
 }
@@ -729,6 +736,7 @@ fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
     g.set_modules(ModelRc::new(VecModel::from(rows)));
     crate::callbacks::cafe_stations::set_module_on(ui, f.kitchen_stations);
     crate::callbacks::cafe_screens::render_draft(ui, f);
+    crate::callbacks::cafe_loyalty::render_draft(ui, f);
 }
 
 /// Fiskal "Xizmat haqi" qatorining MXIK kodi saqlanadigan sozlama (`fiscal/queue.rs::SERVICE_MXIK_KEY` bilan bir xil).
@@ -778,6 +786,7 @@ fn draft_with_fields(ui: &MainWindow) -> CafeFeatures {
     f.kitchen_printer_language = if g.get_kitchen_printer_language().trim() == "tspl" { "tspl" } else { "" }.to_string();
     f.service_charge_pct = g.get_service_pct().clamp(0, 30) as u32;
     f.service_charge_dine_in_only = g.get_service_dine_in_only();
+    crate::callbacks::cafe_loyalty::read_fields(ui, &mut f);
     f
 }
 
@@ -798,6 +807,7 @@ fn sample_kitchen_order() -> CafeOrderRecord {
             CafeOrderLine { product_id: "test-1".into(), name: "Lavash (test)".into(), qty: 2, note: "piyozsiz".into(), to_kitchen: true, kitchen_sent_qty: 0, components: Vec::new() },
             CafeOrderLine { product_id: "test-2".into(), name: "Hot-dog (test)".into(), qty: 1, note: String::new(), to_kitchen: true, kitchen_sent_qty: 0, components: Vec::new() },
         ],
+        loyalty: None,
     }
 }
 
@@ -1044,6 +1054,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "kitchen_stations" => f.kitchen_stations = !f.kitchen_stations,
             "kds" => f.kds = !f.kds,
             "order_board" => f.order_board = !f.order_board,
+            "loyalty" => f.loyalty = !f.loyalty,
             _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
         }
         render_draft(&ui, &f);
@@ -1295,7 +1306,7 @@ mod tests {
         CafeOrderRecord {
             id: "o1".into(), sale_id: "s1".into(), order_no: 12, order_day: "2026-12-26".into(),
             order_type: TAKEAWAY.into(), table_label: String::new(), note: String::new(),
-            service_charge_uzs: service, kitchen_status: "pending".into(), created_at: crate::db::now_iso(), lines: vec![],
+            service_charge_uzs: service, kitchen_status: "pending".into(), created_at: crate::db::now_iso(), lines: vec![], loyalty: None,
         }
     }
 

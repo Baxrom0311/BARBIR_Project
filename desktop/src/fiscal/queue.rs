@@ -483,7 +483,7 @@ mod tests {
         crate::cafe::CafeOrderRecord {
             id: "o1".into(), sale_id: sale_id.into(), order_no: 3, order_day: "2026-12-26".into(),
             order_type: "dine_in".into(), table_label: String::new(), note: String::new(),
-            service_charge_uzs: service, kitchen_status: "printed".into(), created_at: now_iso(), lines: vec![],
+            service_charge_uzs: service, kitchen_status: "printed".into(), created_at: now_iso(), lines: vec![], loyalty: None,
         }
     }
 

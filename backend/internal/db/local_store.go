@@ -70,6 +70,8 @@ type localSnapshot struct {
 	ShopFeatures *models.ShopFeatures `json:"shop_features,omitempty"`
 	// CafeConfig holds the cafe configuration entities (event cafe_config) by kind + "\x00" + key.
 	CafeConfig map[string]models.CafeConfig `json:"cafe_config,omitempty"`
+	// Loyalty holds the cafe loyalty ledger (event loyalty_entry) by entry id.
+	Loyalty map[string]models.LoyaltyEntry `json:"loyalty,omitempty"`
 }
 
 // LocalStore provides an atomic, zero-dependency embedded datastore for All-in-One POS monoblocks
@@ -199,6 +201,7 @@ type parsedLocalEvent struct {
 	features       json.RawMessage
 	cafeConfig     *models.CafeConfig
 	kitchenStatus  *models.CafeKitchenStatus
+	loyalty        *models.LoyaltyEntry
 }
 
 // productUpsertFlags records which optional fields the payload explicitly carried.
@@ -411,6 +414,14 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				continue
 			}
 			item.kitchenStatus = &ks
+		case "loyalty_entry":
+			le, err := models.ParseLoyaltyEntry(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.loyalty = &le
 		case "customer_debt_tx", "supplier_tx":
 			// POS-local ledgers: accepted (recorded as processed) so terminals stop retrying them.
 		default:
@@ -635,6 +646,10 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 
 		if item.kitchenStatus != nil && !l.setCafeKitchenStatusLocked(*item.kitchenStatus) {
 			logIt = false // unknown order or a newer status is stored: not relayed
+		}
+
+		if item.loyalty != nil && !l.putLoyaltyLocked(*item.loyalty, ev.CreatedAt) {
+			logIt = false // the same ledger line is already stored: not relayed again
 		}
 
 		if item.stockAdjust != nil {

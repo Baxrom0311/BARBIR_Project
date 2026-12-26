@@ -102,6 +102,7 @@ func (b *Bot) registerHandlers() {
 				"/qoldiq <nomi> — Ombor qoldig'ini tekshirish\n" +
 				"/kam — Kam qolgan va tugagan tovarlar\n" +
 				"/qarz — Ta'minotchi va nasiya qarzlari\n" +
+				"/bonus <telefon> — Mijozning bonus (keshbek) qoldig'i\n" +
 				"/holat — Server va sinxronizatsiya holati\n" +
 				"/xatolar — POS terminallardagi oxirgi crash/loglar",
 		)
@@ -206,6 +207,12 @@ func (b *Bot) registerHandlers() {
 			formatUZS(debts.CustomerDebtUZS),
 		)
 		return c.Send(msg)
+	}))
+
+	b.bot.Handle("/bonus", b.ownerOnly(func(c tele.Context) error {
+		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		defer cancel()
+		return c.Send(b.bonusText(ctx, c.Message().Payload))
 	}))
 
 	b.bot.Handle("/holat", b.ownerOnly(func(c tele.Context) error {
@@ -575,4 +582,49 @@ func formatCafeLines(st models.CafeStats) string {
 		st.DineIn, st.Takeaway, st.Delivery,
 		formatUZS(st.ServiceChargeUZS),
 	)
+}
+
+// bonusText is the /bonus <telefon> reply: the cafe loyalty balance of a phone and its last few entries.
+func (b *Bot) bonusText(ctx context.Context, rawPhone string) string {
+	if strings.TrimSpace(rawPhone) == "" {
+		return "Telefon raqamini yozing: /bonus 90 123 45 67"
+	}
+	phone, err := models.NormalizeUzPhone(rawPhone)
+	if err != nil {
+		return "Telefon raqami noto'g'ri. Namuna: /bonus 90 123 45 67"
+	}
+	ls, ok := b.store.(db.LoyaltyStore)
+	if !ok {
+		return "Bonus tizimi bu serverda yo'q."
+	}
+	bal, err := ls.LoyaltyBalance(ctx, phone, 5)
+	if err != nil {
+		return "Xatolik: bonus qoldig'ini olib bo'lmadi."
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("BONUS: %s\nQoldiq: %s so'm\n", phone, formatUZS(bal.Balance)))
+	if len(bal.Entries) == 0 {
+		sb.WriteString("Hali bonus yozuvlari yo'q.")
+		return sb.String()
+	}
+	sb.WriteString("\nOxirgi yozuvlar:\n")
+	for _, e := range bal.Entries {
+		label := "yig'ildi"
+		switch e.Kind {
+		case models.LoyaltyKindSpend:
+			label = "sarflandi"
+		case models.LoyaltyKindRefund:
+			label = "vozvrat"
+		}
+		sign := ""
+		if e.Delta > 0 {
+			sign = "+"
+		}
+		day := e.CreatedAt
+		if len(day) > 10 {
+			day = day[:10]
+		}
+		sb.WriteString(fmt.Sprintf("• %s %s%s so'm (%s)\n", day, sign, formatUZS(e.Delta), label))
+	}
+	return sb.String()
 }

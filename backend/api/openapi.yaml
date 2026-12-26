@@ -706,6 +706,28 @@ paths:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /api/v1/loyalty/{phone}:
+    get:
+      tags: [Dashboard]
+      summary: Cafe loyalty (cashback) balance of a customer phone
+      description: |
+        Sum of the shop's `loyalty_entry` lines for the phone and the 20 newest lines (newest first). The phone may be
+        written as `901234567`, `+998901234567` or `+998 90 123 45 67` (URL-encoded); it is normalized to the last form.
+        An unknown phone is balance 0 with no entries. Balances only include entries the kassas already pushed.
+      parameters:
+        - {name: phone, in: path, required: true, schema: {type: string}, example: "+998901234567"}
+      responses:
+        "200":
+          description: Balance.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LoyaltyBalance"}
+        "400":
+          description: "`invalid_phone`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /api/v1/dashboard/today:
     get:
       tags: [Dashboard]
@@ -2456,9 +2478,10 @@ components:
         - `customer_debt_tx`, `supplier_tx`: accepted and logged for pull, no server-side effect.
         - `cafe_config`: {kind: menu_item|modifier_group|dish_modifiers|recipe|table|stop|combo, key (1..100 chars), data: object (<= 64 KiB) | null (deleted), updated_at: RFC 3339}. Last writer wins per (shop, kind, key); a stale entity is accepted but not relayed.
         - `cafe_kitchen_status`: {order_id, sale_id (optional), kitchen_status: pending|printed|failed|skipped, updated_at: RFC 3339}. The kitchen ticket result of a cafe order, sent after its sale. Last writer wins per order; an unknown order or a stale status is accepted but changes nothing and is not relayed.
+        - `loyalty_entry`: LoyaltyEntry. One append-only cafe loyalty (cashback) ledger line; `delta` > 0 for `earn`, < 0 for `spend`, != 0 for `refund_reversal`; the phone is normalized to `+998 90 123 45 67`. Idempotent by `id` and by (`sale_id`, `kind`, `phone`): a replay is accepted but not relayed again.
 
         Stock only moves through events and is never clamped (may go negative).
-      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config, cafe_kitchen_status]
+      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config, cafe_kitchen_status, loyalty_entry]
     OutboxEvent:
       type: object
       required: [id, event_type, payload]
@@ -2715,6 +2738,24 @@ components:
         qty: {type: integer, format: int64, description: "Base units sold (dona; grams for weighed goods)."}
         revenue_uzs: {type: integer, format: int64}
         profit_uzs: {type: integer, format: int64}
+    LoyaltyEntry:
+      type: object
+      required: [id, phone, delta, kind]
+      properties:
+        id: {type: string, description: UUID v7 from the kassa}
+        phone: {type: string, example: "+998 90 123 45 67"}
+        delta: {type: integer, format: int64, description: "Bonus so'm; + earned, - spent"}
+        sale_id: {type: string}
+        kind: {type: string, enum: [earn, spend, refund_reversal]}
+        created_at: {type: string, format: date-time}
+    LoyaltyBalance:
+      type: object
+      properties:
+        phone: {type: string}
+        balance: {type: integer, format: int64}
+        entries:
+          type: array
+          items: {$ref: "#/components/schemas/LoyaltyEntry"}
     CafePeriodStats:
       type: object
       properties:

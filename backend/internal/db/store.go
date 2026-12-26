@@ -76,6 +76,9 @@ var cafeConfigSQL string
 //go:embed migrations/020_cafe_stats_links.sql
 var cafeStatsLinksSQL string
 
+//go:embed migrations/021_loyalty.sql
+var loyaltySQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -875,6 +878,21 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			return err
 		}
 		if !won {
+			effects.skipLog = true
+		}
+
+	case "loyalty_entry":
+		// Cafe loyalty ledger line (append-only). Idempotent by id and by (sale, kind, phone); a replay changes
+		// nothing and is not relayed again.
+		le, err := models.ParseLoyaltyEntry(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		inserted, err := insertLoyaltyEntry(ctx, tx, shop, deviceID, le)
+		if err != nil {
+			return err
+		}
+		if !inserted {
 			effects.skipLog = true
 		}
 

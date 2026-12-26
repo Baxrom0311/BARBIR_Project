@@ -406,6 +406,7 @@ fn sample_order(lines: Vec<CafeOrderLine>) -> CafeOrderRecord {
         kitchen_status: "pending".into(),
         created_at: "2026-12-26T09:05:00Z".into(),
         lines,
+        loyalty: None,
     }
 }
 
@@ -563,6 +564,7 @@ fn reprint_prints_the_whole_order_marked_and_never_downgrades_a_printed_status()
         kitchen_status: "printed".into(),
         created_at: crate::db::now_iso(),
         lines: vec![line("Lavash", 3, 3, true), line("Somsa", 2, 2, true), line("Cola", 1, 0, false)],
+        loyalty: None,
     };
     assert!(!has_kitchen_lines(&order), "the normal ticket has nothing left");
     assert!(has_reprint_lines(&order), "a reprint still has the dishes");

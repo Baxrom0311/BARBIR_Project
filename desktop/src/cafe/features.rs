@@ -12,6 +12,15 @@ pub const KEY_CAFE_FEATURES: &str = "cafe_features";
 /// Highest service charge the till accepts (percent of the receipt after discount).
 pub const MAX_SERVICE_CHARGE_PCT: u32 = 30;
 
+/// Loyalty (cashback): highest cashback percent the owner can set.
+pub const MAX_LOYALTY_PCT: u32 = 20;
+/// Loyalty: default cashback percent.
+pub const DEFAULT_LOYALTY_PCT: u32 = 5;
+/// Loyalty: default share of a receipt (percent) that may be paid with bonus.
+pub const DEFAULT_LOYALTY_MAX_SHARE_PCT: u32 = 50;
+/// Loyalty: highest "minimum sale to earn" (so'm).
+pub const MAX_LOYALTY_MIN_SALE: i64 = 10_000_000;
+
 /// Bumped whenever the features are stored, so the UI can refresh without polling the DB.
 static VERSION: AtomicU64 = AtomicU64::new(1);
 
@@ -67,6 +76,19 @@ pub struct CafeFeatures {
     /// Stop-list: manual stops are kept overnight (default false = a stop is for today, cleared the next day).
     #[serde(skip_serializing_if = "is_false")]
     pub stop_keep_overnight: bool,
+    /// Loyalty / cashback by phone number (phase 4). The four loyalty fields are left out of the JSON while they hold
+    /// their defaults, so profiles of owners who never touched loyalty stay byte-identical.
+    #[serde(skip_serializing_if = "is_false")]
+    pub loyalty: bool,
+    /// Cashback percent of the paid amount (0..=20, default 5).
+    #[serde(skip_serializing_if = "is_default_loyalty_pct")]
+    pub loyalty_pct: u32,
+    /// Minimum paid amount (so'm) for a receipt to earn bonus (0 = every receipt).
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub loyalty_min_sale: i64,
+    /// Highest share of a receipt (percent, 0..=100, default 50) that may be paid with bonus.
+    #[serde(skip_serializing_if = "is_default_loyalty_share")]
+    pub loyalty_max_share_pct: u32,
     /// When this profile was saved (RFC3339, set by [`CafeFeatures::save`]). Pulled profiles older than (or as old
     /// as) the stored one are ignored, so the kassas converge on the newest save. "" = unstamped (older client).
     pub updated_at: String,
@@ -99,6 +121,10 @@ impl Default for CafeFeatures {
             kitchen_stations: false,
             stop_auto_off: false,
             stop_keep_overnight: false,
+            loyalty: false,
+            loyalty_pct: DEFAULT_LOYALTY_PCT,
+            loyalty_min_sale: 0,
+            loyalty_max_share_pct: DEFAULT_LOYALTY_MAX_SHARE_PCT,
             updated_at: String::new(),
         }
     }
@@ -106,6 +132,18 @@ impl Default for CafeFeatures {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_default_loyalty_pct(v: &u32) -> bool {
+    *v == DEFAULT_LOYALTY_PCT
+}
+
+fn is_default_loyalty_share(v: &u32) -> bool {
+    *v == DEFAULT_LOYALTY_MAX_SHARE_PCT
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
 }
 
 fn known_business_type(kind: &str) -> bool {
@@ -210,6 +248,15 @@ impl CafeFeatures {
         if !matches!(self.kitchen_printer_language.trim().to_ascii_lowercase().as_str(), "" | "escpos" | "tspl") {
             return Err("Oshxona printeri tili noma'lum (ESC/POS yoki TSPL)".into());
         }
+        if self.loyalty_pct > MAX_LOYALTY_PCT {
+            return Err(format!("Bonus (keshbek) 0 dan {MAX_LOYALTY_PCT}% gacha bo'lishi kerak"));
+        }
+        if !(0..=MAX_LOYALTY_MIN_SALE).contains(&self.loyalty_min_sale) {
+            return Err("Bonus uchun eng kam xarid summasi noto'g'ri".into());
+        }
+        if self.loyalty_max_share_pct > 100 {
+            return Err("Bonus bilan to'lash ulushi 0 dan 100% gacha bo'lishi kerak".into());
+        }
         Ok(())
     }
 
@@ -220,7 +267,15 @@ impl CafeFeatures {
         self.kitchen_copies = self.kitchen_copies.clamp(1, 3);
         self.service_charge_pct = self.service_charge_pct.min(MAX_SERVICE_CHARGE_PCT);
         self.kitchen_printer_language = normalize_printer_language(&self.kitchen_printer_language).to_string();
+        self.loyalty_pct = self.loyalty_pct.min(MAX_LOYALTY_PCT);
+        self.loyalty_min_sale = self.loyalty_min_sale.clamp(0, MAX_LOYALTY_MIN_SALE);
+        self.loyalty_max_share_pct = self.loyalty_max_share_pct.min(100);
         self
+    }
+
+    /// True when the loyalty module is active (cafe / fast-food AND the `loyalty` switch).
+    pub fn loyalty_on(&self) -> bool {
+        self.is_cafe() && self.loyalty
     }
 }
 

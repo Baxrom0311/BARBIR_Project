@@ -262,10 +262,14 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
 
     let subtotal = state.subtotal();
     let discount = parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
+    // Kafe bonus (keshbek) chegirma kabi ayiriladi (do'kon / modul o'chiq -> 0, so'rovsiz).
+    let bonus = crate::callbacks::cafe_loyalty::bonus_for(state, subtotal - discount);
+    let discount = discount + bonus;
     // Kafe: xizmat haqi jamiga qo'shiladi (do'konda 0).
     let total = subtotal - discount + crate::callbacks::cafe::service_charge_at(&state.db, state.active_slot, subtotal - discount);
     ui.set_total_text(format_uzs(total).into());
     crate::callbacks::cafe::refresh_cart_side(ui, state, subtotal - discount);
+    crate::callbacks::cafe_loyalty::refresh_ui(ui, state, bonus);
     // After the cafe hook: a table receipt has just been saved as an open order, so it is left out (see above).
     persist_carts(state);
 
