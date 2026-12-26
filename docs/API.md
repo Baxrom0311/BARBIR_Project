@@ -25,6 +25,22 @@ Sync semantics (events, stock rules, pull cursor) are described in `SYNC_PROTOCO
 - Clients send `X-App-Version`; the server records it per device (`GET /api/v1/devices`) so the owner can see which
   kassas still run an old build before a version is retired.
 
+## Heartbeat, kassa number, today report (additive)
+
+All three need a PostgreSQL server (`501` otherwise) and the normal bearer token; clients must ignore `404`/`501`.
+
+- `GET /sync/pull?include_self=1`: also returns the caller's own device events (reinstall restore). Default unchanged.
+- `POST /heartbeat` (header `X-Device-ID`) body `{version, pending, failed, last_backup_at, quick_check_ok, kassa_no}` ->
+  `{ok, server_time}`. Shown as `heartbeat` on each entry of `GET /devices`. `HEARTBEAT_ALERTS=true` (default off) enables the
+  Telegram alert loop (kassa silent > 30 min during 08:00-22:00 Tashkent, `failed > 0`, `quick_check_ok = false`; max once an
+  hour per device).
+- `POST /devices/kassa-no` body `{preferred?}` -> `{kassa_no, conflict, suggested?}`. Lowest free number for a new device,
+  the same number again on repeat calls; a preferred number is recorded even on conflict (`conflict:true`, `suggested` = lowest
+  free).
+- `GET /reports/today` -> `{date, timezone, sales_total, receipts, refunds, refund_count, net_total, profit,
+  cost_missing_lines, cash_total, card_total, nasiya_total, by_kassa:[{kassa_no, receipts, sales_total, refunds, profit,
+  cash_total, card_total, nasiya_total}]}` for the Tashkent calendar day. `refunds` is positive; `cash+card+nasiya = net_total`.
+
 ## Sessions and tokens
 
 Three kinds of Bearer tokens are accepted on every authenticated endpoint:

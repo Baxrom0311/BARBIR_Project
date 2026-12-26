@@ -212,6 +212,12 @@ paths:
           in: query
           description: Default 200 when omitted; values above 500 are clamped by the store.
           schema: {type: integer}
+        - name: include_self
+          in: query
+          description: |
+            `1` or `true`: also return the caller's own device events (restore of a reinstalled kassa that kept its
+            device id). Default (absent / `0`): own events are excluded. Older servers ignore the parameter.
+          schema: {type: string, enum: ["0", "1", "true", "false"]}
       responses:
         "200":
           description: Page of events.
@@ -302,6 +308,117 @@ paths:
                     items: {$ref: "#/components/schemas/Device"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/devices/kassa-no:
+    post:
+      tags: [Sync]
+      summary: Get (or confirm) the kassa number of this device
+      description: |
+        Returns the number recorded for `X-Device-ID`; a device without one gets the lowest free positive number of
+        the shop. Idempotent. If the body (or `X-Kassa-No`) carries a `preferred` number 1..999 it is recorded and NEVER
+        refused; when another device of the shop already uses it the answer has `conflict: true` and `suggested` (the
+        lowest free number) so the client can warn the owner. Concurrent first calls never get the same number.
+        PostgreSQL only (501 `heartbeat_requires_postgresql`).
+      parameters:
+        - {$ref: "#/components/parameters/DeviceIdRequired"}
+        - {$ref: "#/components/parameters/KassaNo"}
+        - {$ref: "#/components/parameters/AppVersion"}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                preferred: {type: integer, minimum: 1, maximum: 999, description: "The number the kassa already uses; out of range is ignored."}
+      responses:
+        "200":
+          description: The device's kassa number.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kassa_no, conflict]
+                properties:
+                  kassa_no: {type: integer}
+                  conflict: {type: boolean}
+                  suggested: {type: integer, description: "Only when conflict is true."}
+        "400":
+          description: "`device_id_required`, `invalid_device_id` or `invalid_body`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/TooManyDevices"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`heartbeat_requires_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+  /api/v1/heartbeat:
+    post:
+      tags: [Sync]
+      summary: Kassa health heartbeat
+      description: |
+        A kassa reports its health (suggested every 5 minutes, independent of sync). Stored per device; the last one is
+        shown as `heartbeat` in `GET /api/v1/devices`. With `HEARTBEAT_ALERTS=true` the server alerts the owner via
+        Telegram when a kassa is silent for more than 30 minutes during working hours (08:00-22:00 Tashkent), reports
+        `failed > 0` or `quick_check_ok = false` (at most once an hour per device). Not subject to the license check.
+        Counters below 0 are stored as 0; `kassa_no` outside 1..999 as 0. PostgreSQL only.
+      parameters:
+        - {$ref: "#/components/parameters/DeviceIdRequired"}
+        - {$ref: "#/components/parameters/KassaNo"}
+        - {$ref: "#/components/parameters/AppVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DeviceHeartbeat"}
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  server_time: {type: string, format: date-time}
+        "400":
+          description: "`device_id_required`, `invalid_device_id` or `invalid_body`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/TooManyDevices"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`heartbeat_requires_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+  /api/v1/reports/today:
+    get:
+      tags: [Dashboard]
+      summary: Exact figures of today (Tashkent calendar day)
+      description: |
+        The day runs from 00:00 to 24:00 Asia/Tashkent (UTC+5). `sales_total` / `receipts` count non-refund receipts,
+        `refunds` is the positive refunded total, `net_total = sales_total - refunds`. `profit`, `cash_total`,
+        `card_total` and `nasiya_total` are net of refunds (`cash + card + nasiya = net_total`). Profit uses the cost
+        snapshot stored with every receipt; `cost_missing_lines` counts sold lines whose snapshot cost is 0 (their
+        profit is overstated). `by_kassa` splits the same figures per kassa (`kassa_no` 0 = unknown). Same bearer
+        auth as the other owner reports. PostgreSQL only (501 `reports_require_postgresql`).
+      responses:
+        "200":
+          description: Today's report.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TodayReport"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`reports_require_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "503": {$ref: "#/components/responses/TokenNotConfigured"}
   /api/v1/telemetry/crash:
     post:
@@ -2355,6 +2472,49 @@ components:
         app_version: {type: string}
         first_seen: {type: string}
         last_seen: {type: string}
+        heartbeat:
+          description: Last heartbeat of the device; absent until it sent one.
+          allOf:
+            - {$ref: "#/components/schemas/DeviceHeartbeat"}
+    DeviceHeartbeat:
+      type: object
+      properties:
+        last_seen: {type: string, format: date-time, description: "Set by the server; ignored in requests."}
+        version: {type: string, maxLength: 32}
+        pending: {type: integer, format: int64, description: "Outbox rows waiting to be sent."}
+        failed: {type: integer, format: int64, description: "Outbox rows that failed permanently."}
+        last_backup_at: {type: string, maxLength: 40, description: "RFC 3339 time of the last local backup, or empty."}
+        quick_check_ok: {type: [boolean, "null"], description: "Result of the SQLite quick_check; null = not reported."}
+        kassa_no: {type: integer, minimum: 0, maximum: 999}
+    KassaDayReport:
+      type: object
+      properties:
+        kassa_no: {type: integer, description: "0 = unknown kassa."}
+        receipts: {type: integer, format: int64}
+        sales_total: {type: integer, format: int64}
+        refunds: {type: integer, format: int64}
+        profit: {type: integer, format: int64}
+        cash_total: {type: integer, format: int64}
+        card_total: {type: integer, format: int64}
+        nasiya_total: {type: integer, format: int64}
+    TodayReport:
+      type: object
+      properties:
+        date: {type: string, format: date, description: "The Tashkent calendar day."}
+        timezone: {type: string, example: Asia/Tashkent}
+        sales_total: {type: integer, format: int64}
+        receipts: {type: integer, format: int64}
+        refunds: {type: integer, format: int64, description: "Positive refunded total."}
+        refund_count: {type: integer, format: int64}
+        net_total: {type: integer, format: int64}
+        profit: {type: integer, format: int64}
+        cost_missing_lines: {type: integer, format: int64}
+        cash_total: {type: integer, format: int64}
+        card_total: {type: integer, format: int64}
+        nasiya_total: {type: integer, format: int64}
+        by_kassa:
+          type: array
+          items: {$ref: "#/components/schemas/KassaDayReport"}
     Session:
       type: object
       properties:
