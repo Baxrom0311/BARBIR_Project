@@ -31,36 +31,14 @@ class QtyStepper extends StatelessWidget {
   final int max;
 
   Future<void> _typeValue(BuildContext context) async {
-    final ctrl = TextEditingController(text: value == 0 ? '' : '$value');
     final result = await showDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(label),
-        content: TextField(
-          key: Key('$keyPrefix-input'),
-          controller: ctrl,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          inputFormatters: [
-            FilteringTextInputFormatter.digitsOnly,
-            LengthLimitingTextInputFormatter(6),
-          ],
-          onSubmitted: (v) => Navigator.of(ctx).pop(int.tryParse(v) ?? 0),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Bekor'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.of(ctx).pop(int.tryParse(ctrl.text) ?? 0),
-            child: const Text('OK'),
-          ),
-        ],
+      builder: (ctx) => _TypeValueDialog(
+        label: label,
+        value: value,
+        inputKey: Key('$keyPrefix-input'),
       ),
     );
-    ctrl.dispose();
     if (result != null) onChanged(stepQty(0, result, max: max));
   }
 
@@ -148,6 +126,64 @@ class QtyStepper extends StatelessWidget {
             ],
           ),
         ],
+      ],
+    );
+  }
+}
+
+/// The exact-value dialog. It owns its [TextEditingController], so the controller is disposed together
+/// with the dialog's State, after the route's exit animation, never while the TextField still uses it.
+class _TypeValueDialog extends StatefulWidget {
+  const _TypeValueDialog({
+    required this.label,
+    required this.value,
+    required this.inputKey,
+  });
+
+  final String label;
+  final int value;
+  final Key inputKey;
+
+  @override
+  State<_TypeValueDialog> createState() => _TypeValueDialogState();
+}
+
+class _TypeValueDialogState extends State<_TypeValueDialog> {
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.value == 0 ? '' : '${widget.value}',
+  );
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.label),
+      content: TextField(
+        key: widget.inputKey,
+        controller: _ctrl,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        inputFormatters: [
+          FilteringTextInputFormatter.digitsOnly,
+          LengthLimitingTextInputFormatter(6),
+        ],
+        onSubmitted: (v) => Navigator.of(context).pop(int.tryParse(v) ?? 0),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Bekor'),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.of(context).pop(int.tryParse(_ctrl.text) ?? 0),
+          child: const Text('OK'),
+        ),
       ],
     );
   }
