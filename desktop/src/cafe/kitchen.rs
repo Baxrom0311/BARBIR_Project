@@ -8,6 +8,7 @@ use crate::hardware::printer::{repeat_copies, PrintOutcome};
 use crate::hardware::receipt_config::ReceiptConfig;
 use crate::hardware::text_enc::{self, EncGuard};
 use chrono::DateTime;
+use std::collections::HashSet;
 
 fn push_line(buf: &mut Vec<u8>, line: &str) {
     buf.extend_from_slice(&text_enc::encode(line));
@@ -34,6 +35,18 @@ fn local_time(iso: &str) -> String {
 /// ESC/POS kitchen ticket. Only `to_kitchen` lines are printed. `store_name` is accepted for a future header but
 /// deliberately not printed (the kitchen needs the order, not the shop name).
 pub fn build_kitchen_ticket_escpos(store_name: &str, order: &CafeOrderRecord, cashier: &str, cfg: &ReceiptConfig) -> Vec<u8> {
+    build_kitchen_ticket_escpos_with_modifiers(store_name, order, cashier, cfg, &HashSet::new())
+}
+
+/// [`build_kitchen_ticket_escpos`] where lines whose product is in `modifiers` (options of a modifier group) are
+/// printed as `  + Pishloq x1` under the dish instead of as dishes.
+pub fn build_kitchen_ticket_escpos_with_modifiers(
+    store_name: &str,
+    order: &CafeOrderRecord,
+    cashier: &str,
+    cfg: &ReceiptConfig,
+    modifiers: &HashSet<String>,
+) -> Vec<u8> {
     let _ = store_name;
     let _enc = EncGuard::set(cfg.encoding);
     let w = cfg.width_chars();
@@ -61,6 +74,10 @@ pub fn build_kitchen_ticket_escpos(store_name: &str, order: &CafeOrderRecord, ca
     push_line(&mut buf, &dash);
 
     for line in order.lines.iter().filter(|l| l.to_kitchen) {
+        if modifiers.contains(&line.product_id) {
+            push_line(&mut buf, &super::modifiers::kitchen_line(&line.name, line.qty));
+            continue;
+        }
         // dishes in double height, bold: readable from a distance
         buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
         push_line(&mut buf, &format!("{:>2} x  {}", line.qty, line.name));
@@ -94,15 +111,17 @@ pub fn kitchen_ticket_bytes(db: &Database, store_name: &str, order: &CafeOrderRe
     let cfg = ReceiptConfig::load(db);
     let tspl = db.get_setting("printer_language").ok().flatten().as_deref().map(str::trim) == Some("tspl");
     let copies = copies.clamp(1, 3);
+    let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
+    let escpos = build_kitchen_ticket_escpos_with_modifiers(store_name, order, cashier, &cfg, &modifiers);
     if tspl {
-        let one = build_kitchen_ticket_tspl(store_name, order, cashier, &cfg);
+        let one = crate::hardware::tspl_receipt::escpos_to_tspl(&escpos);
         let mut all = Vec::with_capacity(one.len() * copies as usize);
         for _ in 0..copies {
             all.extend_from_slice(&one);
         }
         all
     } else {
-        repeat_copies(build_kitchen_ticket_escpos(store_name, order, cashier, &cfg), copies)
+        repeat_copies(escpos, copies)
     }
 }
 

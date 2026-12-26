@@ -4,6 +4,7 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { Th, ChipBtn } from "../components/ombor_form.slint";
+import { CafeModifierState } from "cafe_modifiers.slint";
 
 // "Menyu tartibi" qatori. first / last = kategoriya ichida birinchi / oxirgi (strelka o'chiq).
 export struct CafeMenuOrderRow {
@@ -131,6 +132,28 @@ export component CafeMenuFields inherits VerticalLayout {
                     icon-color: #FFFFFF;
                 }
             }
+        }
+    }
+
+    // Modifikatorlar: taomga guruh biriktirish (faqat "Modifikatorlar" moduli yoqilganda). Rust: callbacks/cafe_modifiers.rs
+    if CafeModifierState.module-on: HorizontalLayout {
+        spacing: 8px;
+        Th { horizontal-stretch: 1; text: "MODIFIKATORLAR (KASSADA TANLOV OYNASI)"; vertical-alignment: center; }
+        ChipBtn { label: "Guruhlar"; clicked => { CafeModifierState.open-admin(); } }
+    }
+    if CafeModifierState.module-on && CafeModifierState.dish-groups.length == 0: Text {
+        text: "Hali modifikator guruhi yo'q. «Guruhlar» tugmasidan yarating (masalan: Hajmi, Qo'shimchalar).";
+        font-size: 12px;
+        color: Theme.k-muted;
+        wrap: word-wrap;
+    }
+    if CafeModifierState.module-on: VerticalLayout {
+        spacing: 8px;
+        for g[gi] in CafeModifierState.dish-groups: MenuToggle {
+            title: g.name;
+            detail: g.detail;
+            on: g.on;
+            toggled => { CafeModifierState.toggle-dish-group(gi); }
         }
     }
 }

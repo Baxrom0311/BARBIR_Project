@@ -49,5 +49,6 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_cafe_order_lines_order ON cafe_order_lines(order_id);
         CREATE INDEX IF NOT EXISTS idx_cafe_orders_created ON cafe_orders(created_at);",
     )?;
+    super::modifiers::migrate_modifiers(conn)?;
     Ok(())
 }

@@ -13,6 +13,8 @@ pub(crate) fn load_form(ui: &MainWindow, db: &Database, product_id: Option<&str>
     let g = ui.global::<CafeMenuForm>();
     g.set_order_open(false);
     g.set_enabled(f.is_cafe());
+    // Modifikator guruhlari bo'limi (do'kon / modul o'chiq -> ko'rinmaydi).
+    crate::callbacks::cafe_modifiers::load_dish_groups(ui, db, product_id);
     if !f.is_cafe() {
         return;
     }
@@ -76,6 +78,9 @@ pub(crate) fn save_form(ui: &MainWindow, db: &Database, product_id: &str) -> Opt
         if let Err(err) = db.set_track_stock(product_id, track) {
             errors.push(err.to_string());
         }
+    }
+    if let Some(err) = crate::callbacks::cafe_modifiers::save_dish_groups(ui, db, product_id) {
+        errors.push(err);
     }
     // Kassa menyusi keyingi aylanishda qayta o'qiladi (callback o'zi Timer bilan kechiktiradi).
     ui.global::<CafeState>().invoke_reload_menu();
