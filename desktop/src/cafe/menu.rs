@@ -161,53 +161,69 @@ impl Database {
 
     /// `false` = a dish sold without stock (no check, no decrement). Queues a `product_upsert` carrying
     /// `track_stock` in the same transaction so the cloud stops decrementing it too.
-    /// `true` is refused while the dish has a texnik karta: its ingredients are deducted per portion, so tracking
-    /// the dish's own stock too would lose stock twice.
+    /// `true` is refused while the dish has a texnik karta (its ingredients are deducted per portion, so tracking
+    /// the dish's own stock too would lose stock twice) or kombo slots (its stock lives in its components).
     pub fn set_track_stock(&self, product_id: &str, track: bool) -> DbResult<()> {
         let now = now_iso();
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
-            if track {
-                let has_recipe: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM cafe_recipes WHERE product_id = ?1)",
-                    params![product_id],
-                    |r| r.get(0),
-                )?;
-                if has_recipe {
-                    return Err(DbError::Validation(
-                        "Texnik kartasi bor taom qoldiqli bo'la olmaydi: qoldig'i xomashyodan ayiriladi. Avval texnik kartani o'chiring".into(),
-                    ));
-                }
-            }
-            let n = tx.execute(
-                "UPDATE products SET track_stock = ?1, updated_at = ?2 WHERE id = ?3",
-                params![i64::from(track), now, product_id],
-            )?;
-            if n == 0 {
-                return Err(DbError::NotFound(format!("Tovar topilmadi: {product_id}")));
-            }
-            let product = tx
-                .query_row(
-                    &format!(
-                        "SELECT {} FROM products WHERE id = ?1",
-                        crate::db::products::PRODUCT_SELECT_COLS
-                    ),
-                    params![product_id],
-                    crate::db::products::map_product_row,
-                )
-                .optional()?
-                .ok_or_else(|| DbError::NotFound(format!("Tovar topilmadi: {product_id}")))?;
-            // Same wire shape as products::enqueue_product_upsert (stock never travels) + `track_stock`.
-            let mut wire = serde_json::to_value(&product)?;
-            if let Some(obj) = wire.as_object_mut() {
-                obj.insert("stock_qty".into(), serde_json::Value::from(0));
-                obj.insert("track_stock".into(), serde_json::Value::from(track));
-            }
-            enqueue_outbox(&tx, "product_upsert", product_id, &wire)?;
+            set_track_stock_tx(&tx, product_id, track, &now)?;
             tx.commit()?;
             Ok(())
         })
     }
+}
+
+/// [`Database::set_track_stock`] inside the caller's transaction (the combo editor flips it together with the slots).
+pub(crate) fn set_track_stock_tx(tx: &Connection, product_id: &str, track: bool, now: &str) -> DbResult<()> {
+    if track {
+        let has_recipe: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cafe_recipes WHERE product_id = ?1)",
+            params![product_id],
+            |r| r.get(0),
+        )?;
+        if has_recipe {
+            return Err(DbError::Validation(
+                "Texnik kartasi bor taom qoldiqli bo'la olmaydi: qoldig'i xomashyodan ayiriladi. Avval texnik kartani o'chiring".into(),
+            ));
+        }
+        let is_combo: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cafe_combo_slots WHERE combo_id = ?1)",
+            params![product_id],
+            |r| r.get(0),
+        )?;
+        if is_combo {
+            return Err(DbError::Validation(
+                "Kombo qoldiqli bo'la olmaydi: qoldig'i tarkibidagi taomlardan ayiriladi. Avval kombo tarkibini o'chiring".into(),
+            ));
+        }
+    }
+    let n = tx.execute(
+        "UPDATE products SET track_stock = ?1, updated_at = ?2 WHERE id = ?3",
+        params![i64::from(track), now, product_id],
+    )?;
+    if n == 0 {
+        return Err(DbError::NotFound(format!("Tovar topilmadi: {product_id}")));
+    }
+    let product = tx
+        .query_row(
+            &format!(
+                "SELECT {} FROM products WHERE id = ?1",
+                crate::db::products::PRODUCT_SELECT_COLS
+            ),
+            params![product_id],
+            crate::db::products::map_product_row,
+        )
+        .optional()?
+        .ok_or_else(|| DbError::NotFound(format!("Tovar topilmadi: {product_id}")))?;
+    // Same wire shape as products::enqueue_product_upsert (stock never travels) + `track_stock`.
+    let mut wire = serde_json::to_value(&product)?;
+    if let Some(obj) = wire.as_object_mut() {
+        obj.insert("stock_qty".into(), serde_json::Value::from(0));
+        obj.insert("track_stock".into(), serde_json::Value::from(track));
+    }
+    enqueue_outbox(tx, "product_upsert", product_id, &wire)?;
+    Ok(())
 }
 
 // ---- menu management (Ombor product form + "Menyu tartibi") ----

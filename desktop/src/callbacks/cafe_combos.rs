@@ -133,12 +133,12 @@ pub(crate) fn push_combo(cart: &mut Vec<CartLine>, product: Product, pick: Combo
     cart.len() - 1
 }
 
-/// Komponentlar qoldig'i tekshiriladi (qoldiqsiz taomlar tekshirilmaydi), keyin savatga qo'shiladi. `true` = qo'shildi.
+/// Komponentlar tekshiriladi, keyin savatga qo'shiladi. `true` = qo'shildi. O'chirilgan / topilmagan komponent
+/// qo'shishni rad etadi (checkout ham rad etardi). Qoldiq yetmasa oddiy dona tovar kabi ogohlantirib qo'shiladi:
+/// to'lovda egasi PIN so'raladi (`cart_oversold` komponentlarni ham hisoblaydi). Qoldiqsiz taomlar tekshirilmaydi.
 fn add_combo_to_cart(ui: &MainWindow, st: &mut AppState, product: Product, pick: ComboPick) -> bool {
+    let mut short: Option<String> = None;
     for item in &pick.items {
-        if stockless(&st.db, &item.product_id) {
-            continue;
-        }
         let live = match st.db.get_product_by_id(&item.product_id) {
             Ok(p) => p,
             Err(_) => {
@@ -146,11 +146,20 @@ fn add_combo_to_cart(ui: &MainWindow, st: &mut AppState, product: Product, pick:
                 return false;
             }
         };
-        let need = component_demand(st.active_cart(), &item.product_id).saturating_add(item.qty);
-        if live.stock_qty < need {
-            set_toast(ui, st, &format!("Omborda yetarli emas: {} (bor: {} dona)", live.name, live.stock_qty.max(0)), true);
+        if let Some(msg) = component_problem(&live) {
+            set_toast(ui, st, &msg, true);
             return false;
         }
+        if short.is_some() || stockless(&st.db, &item.product_id) {
+            continue;
+        }
+        let need = component_demand(st.active_cart(), &item.product_id).saturating_add(item.qty);
+        if live.stock_qty < need {
+            short = Some(format!("Qoldiq yetarli emas: {} (bor: {} dona). Egasi PIN kerak", live.name, live.stock_qty.max(0)));
+        }
+    }
+    if let Some(msg) = &short {
+        set_toast(ui, st, msg, true);
     }
     let price = combos::combo_unit_price(product.sale_price, &pick);
     ui.set_last_scanned_name(product.name.clone().into());
@@ -159,6 +168,11 @@ fn add_combo_to_cart(ui: &MainWindow, st: &mut AppState, product: Product, pick:
     st.last_scanned_idx = Some(idx);
     refresh_cart_ui(ui, st);
     true
+}
+
+/// Pure: kombo tarkibidagi mahsulot sotib bo'lmaydigan holatda bo'lsa xabar (o'chirilgan).
+fn component_problem(p: &Product) -> Option<String> {
+    (!p.is_active).then(|| format!("Kombo sotilmaydi: tarkibidagi «{}» o'chirilgan. Kombo tarkibini yangilang", p.name))
 }
 
 // ------------------------------------------------------------------ tanlov oynasi
@@ -334,6 +348,7 @@ fn open_editor(ui: &MainWindow, db: &Database) -> Result<(), String> {
         return Err("Tarozi yoki markirovkali mahsulot kombo bo'la olmaydi".into());
     }
     let def = db.cafe_combo(&combo_id).map_err(|e| e.to_string())?;
+    let off_def = def.clone();
     let cand = |c: &combos::ComboChoice| ComboCandidate { product_id: c.product_id.clone(), name: c.name.clone(), price: 0 };
     let slots: Vec<DraftSlot> = def
         .map(|d| {
@@ -361,7 +376,13 @@ fn open_editor(ui: &MainWindow, db: &Database) -> Result<(), String> {
     g.set_dish_name(product.name.clone().into());
     g.set_price_text(format!("Kombo narxi: {}", price_text(product.sale_price)).into());
     g.set_query("".into());
-    set_status(ui, "", false);
+    // O'chirilgan komponent: kassada kombo sotilmaydi (checkout rad etadi) — darhol ogohlantiramiz.
+    let off = off_def.as_ref().map(combos::inactive_names).unwrap_or_default();
+    if off.is_empty() {
+        set_status(ui, "", false);
+    } else {
+        set_status(ui, &format!("Diqqat: tarkibdagi {} o'chirilgan — kombo sotilmaydi. Almashtiring yoki olib tashlang", off.iter().map(|n| format!("«{n}»")).collect::<Vec<_>>().join(", ")), true);
+    }
     render_editor(ui, &draft);
     render_picks(ui, db, &mut draft, "");
     DRAFT.with(|d| *d.borrow_mut() = Some(draft));
@@ -652,6 +673,11 @@ mod tests {
         // a plain line of the same product counts too
         cart.push(CartLine { product: product("cola", 8_000), sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None });
         assert_eq!(component_demand(&cart, "cola"), 7);
+        // a deactivated component refuses the add (checkout would refuse the sale)
+        let mut gone = product("cola", 8_000);
+        assert!(component_problem(&gone).is_none());
+        gone.is_active = false;
+        assert!(component_problem(&gone).is_some_and(|m| m.contains("o'chirilgan")));
         // a noted combo line is not merged into
         cart[0].note = "sousiz".into();
         assert_eq!(push_combo(&mut cart, k, pick("cola", 0)), 3);

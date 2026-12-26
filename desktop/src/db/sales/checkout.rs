@@ -220,7 +220,9 @@ impl Database {
                 // A combo (stockless combo product sold by the piece): its components are checked like cart lines.
                 let combo = if !moves_stock && !sold_as_pack && !is_weighed && !combos.is_empty() {
                     let picks = crate::cafe::combos::picks_for(input.cafe.as_ref(), item_idx, &item.product_id);
-                    combos.resolve(&item.product_id, &picks)
+                    combos
+                        .resolve(&item.product_id, &picks)
+                        .map_err(|m| DbError::Validation(format!("«{name}» kombosini sotib bo'lmaydi: {m}")))?
                 } else {
                     None
                 };

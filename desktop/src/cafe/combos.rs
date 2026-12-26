@@ -240,6 +240,27 @@ pub fn resolve_choices<'a>(def: &'a ComboDef, picks: &[ComboSlotPick]) -> Vec<(&
     out
 }
 
+/// The first component of `def` + `picks` that can not be sold because its product was deactivated: a picked swap
+/// that is inactive now, or the slot default the pick resolves to. `None` = every component is sellable. Checkout
+/// refuses such a combo (it would otherwise sell / deduct a deactivated product, or silently swap the pick).
+pub fn inactive_component<'a>(def: &'a ComboDef, picks: &[ComboSlotPick]) -> Option<&'a ComboChoice> {
+    for slot in &def.slots {
+        let explicit = picks
+            .iter()
+            .find(|p| p.slot_no == slot.slot_no)
+            .and_then(|p| slot.choices.iter().find(|c| c.product_id == p.product_id));
+        if let Some(c) = explicit.filter(|c| !c.is_active) {
+            return Some(c);
+        }
+    }
+    resolve_choices(def, picks).into_iter().map(|(_, c)| c).find(|c| !c.is_active)
+}
+
+/// Editor warning: names of deactivated components of a stored definition (defaults and swaps); empty = none.
+pub fn inactive_names(def: &ComboDef) -> Vec<String> {
+    def.slots.iter().flat_map(|s| s.choices.iter()).filter(|c| !c.is_active).map(|c| c.name.clone()).collect()
+}
+
 /// The cart pick of `def` for `picks` (unknown / not allowed picks fall back to the slot default).
 pub fn resolve_pick(def: &ComboDef, picks: &[ComboSlotPick]) -> ComboPick {
     let items = resolve_choices(def, picks)
@@ -539,9 +560,54 @@ pub(crate) fn apply_remote_combo(conn: &Connection, combo_id: &str, data: Option
                 }
             }
         }
+        // The editor's component rules (`check_component`), except "deactivated": that is checked at sale time.
+        for pid in slots.iter().flat_map(|s| std::iter::once(&s.default_product_id).chain(s.swaps.iter().map(|w| &w.product_id))) {
+            match remote_component_check(conn, combo_id, pid)? {
+                RemoteComponent::Fine => {}
+                RemoteComponent::Defer => {
+                    // Probably an ordering effect (that product's own "no longer a combo" event is still on its way):
+                    // retried later, nothing written.
+                    tracing::warn!(combo = %combo_id, component = %pid, "cafe_config kombo: tarkibda boshqa kombo — keyinroq qayta uriniladi");
+                    return Ok(false);
+                }
+                RemoteComponent::Refused(msg) => {
+                    tracing::warn!(combo = %combo_id, component = %pid, %msg, "cafe_config kombo rad etildi");
+                    return Err(DbError::Validation(format!("cafe_config: kombo: {msg}")));
+                }
+            }
+        }
     }
     write_slots(conn, combo_id, &slots)?;
     Ok(true)
+}
+
+enum RemoteComponent {
+    Fine,
+    /// Retry later (a combo here / not known yet): nothing written.
+    Defer,
+    Refused(String),
+}
+
+/// Pulled definition: a weighed / marked component is refused (the editor never allows it), a component that is a
+/// combo itself here is deferred. Deactivated components are accepted (checkout refuses to sell them).
+fn remote_component_check(conn: &Connection, combo_id: &str, product_id: &str) -> DbResult<RemoteComponent> {
+    let row: Option<(String, bool, bool)> = conn
+        .query_row(
+            "SELECT name, is_weighed, is_marked FROM products WHERE id = ?1",
+            params![product_id],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, i64>(2)? != 0)),
+        )
+        .optional()?;
+    let Some((name, weighed, marked)) = row else { return Ok(RemoteComponent::Defer) };
+    if weighed || marked {
+        return Ok(RemoteComponent::Refused(format!("«{name}» tarozi yoki markirovkali tovar: komboga qo'shib bo'lmaydi")));
+    }
+    let is_combo: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cafe_combo_slots WHERE combo_id = ?1) AND ?1 <> ?2",
+        params![product_id, combo_id],
+        |r| r.get(0),
+    )?;
+    Ok(if is_combo { RemoteComponent::Defer } else { RemoteComponent::Fine })
 }
 
 /// Product that may be a component: active, piece product (not weighed, not marked), not a combo.
@@ -607,9 +673,6 @@ impl Database {
         if !slots.is_empty() && (weighed || marked) {
             return Err(DbError::Validation("Tarozi yoki markirovkali mahsulot kombo bo'la olmaydi".into()));
         }
-        if !slots.is_empty() && tracked {
-            self.set_track_stock(combo_id, false)?;
-        }
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
             for s in slots {
@@ -618,10 +681,45 @@ impl Database {
                     check_component(&tx, combo_id, &w.product_id)?;
                 }
             }
+            // Only after every component passed, and in the same transaction: a refused definition leaves the
+            // product's `track_stock` (and its queued `product_upsert`) untouched.
+            if !slots.is_empty() && tracked {
+                super::menu::set_track_stock_tx(&tx, combo_id, false, &crate::db::now_iso())?;
+            }
             write_slots(&tx, combo_id, slots)?;
             super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_COMBO, combo_id)?;
             tx.commit()?;
             Ok(())
+        })
+    }
+
+    /// The combo rule of sales (`combos_active`): cafe / fast-food + "Kombo" + "Qoldiqsiz taomlar". `false` on error.
+    pub fn cafe_combos_active(&self) -> bool {
+        self.with_conn(|conn| Ok(combos_active(conn))).unwrap_or(false)
+    }
+
+    /// What a cart line of `product_id` is sold as RIGHT NOW, resolved exactly like checkout does (`ComboBook`): the
+    /// live definition, live surcharges, unknown / deactivated swaps falling back to the slot default. `None` =
+    /// checkout sells it as a plain product (combos off, not a combo, the product tracks its own stock, is weighed or
+    /// sold as a pack). Cart screens use it so their total is always what checkout will charge.
+    pub fn cafe_combo_live_pick(&self, product_id: &str, picks: &[ComboSlotPick], sold_as_pack: bool) -> DbResult<Option<ComboPick>> {
+        self.with_conn(|conn| {
+            if sold_as_pack || !combos_active(conn) {
+                return Ok(None);
+            }
+            let row: Option<(bool, bool)> = conn
+                .query_row(
+                    "SELECT track_stock, is_weighed FROM products WHERE id = ?1 AND is_active = 1",
+                    params![product_id],
+                    |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)),
+                )
+                .optional()?;
+            match row {
+                Some((false, false)) => {}
+                _ => return Ok(None),
+            }
+            let defs = load_defs(conn, Some(product_id))?;
+            Ok(defs.get(product_id).map(|d| resolve_pick(d, picks)).filter(|p| !p.items.is_empty()))
         })
     }
 
@@ -714,9 +812,16 @@ impl ComboBook {
         self.defs.is_empty()
     }
 
-    /// `None` = not a combo (or combos are off).
-    pub(crate) fn resolve(&self, product_id: &str, picks: &[ComboSlotPick]) -> Option<ResolvedCombo> {
-        let def = self.defs.get(product_id)?;
+    /// `Ok(None)` = not a combo (or combos are off). `Err` = a component (the picked swap or the default) was
+    /// deactivated: the combo must not be sold (Uzbek message for the cashier).
+    pub(crate) fn resolve(&self, product_id: &str, picks: &[ComboSlotPick]) -> Result<Option<ResolvedCombo>, String> {
+        let Some(def) = self.defs.get(product_id) else { return Ok(None) };
+        if let Some(off) = inactive_component(def, picks) {
+            return Err(format!(
+                "tarkibidagi «{}» o'chirilgan. Kombo tarkibini yangilang yoki qatorni olib tashlang",
+                off.name
+            ));
+        }
         let components: Vec<ResolvedComponent> = resolve_choices(def, picks)
             .into_iter()
             .map(|(s, c)| ResolvedComponent {
@@ -731,9 +836,9 @@ impl ComboBook {
             })
             .collect();
         if components.is_empty() {
-            return None;
+            return Ok(None);
         }
-        Some(ResolvedCombo { components })
+        Ok(Some(ResolvedCombo { components }))
     }
 }
 

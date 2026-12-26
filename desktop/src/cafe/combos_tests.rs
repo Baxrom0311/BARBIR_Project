@@ -439,3 +439,167 @@ fn definitions_sync_as_cafe_config_combo() {
     assert!(db.cafe_combo(&fx.kombo).unwrap().is_none());
     assert_eq!(db.pending_outbox_count().unwrap(), pending);
 }
+
+fn deactivate(db: &Database, pid: &str) {
+    db.with_conn(|c| {
+        c.execute("UPDATE products SET is_active = 0 WHERE id = ?1", rusqlite::params![pid])?;
+        Ok(())
+    })
+    .expect("deactivate");
+}
+
+#[test]
+fn inactive_component_names_the_dead_pick_or_default() {
+    let d = def();
+    assert!(inactive_component(&d, &[]).is_none());
+    assert!(inactive_component(&d, &[ComboSlotPick { slot_no: 1, product_id: "fanta".into() }]).is_none());
+    // an explicitly picked swap that was deactivated is refused (never silently swapped)
+    let off = inactive_component(&d, &[ComboSlotPick { slot_no: 1, product_id: "choy".into() }]);
+    assert_eq!(off.map(|c| c.product_id.as_str()), Some("choy"));
+    assert_eq!(inactive_names(&d), vec!["CHOY".to_string()]);
+    // a deactivated default: refused when the pick resolves to it, fine when an active swap is picked
+    let mut d2 = def();
+    d2.slots[1].choices[0].is_active = false;
+    assert_eq!(inactive_component(&d2, &[]).map(|c| c.product_id.as_str()), Some("cola"));
+    assert!(inactive_component(&d2, &[ComboSlotPick { slot_no: 1, product_id: "fanta".into() }]).is_none());
+}
+
+#[test]
+fn checkout_refuses_a_combo_with_a_deactivated_component() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let fx = setup(&db);
+    deactivate(&db, &fx.fries);
+    let err = try_sell(&db, vec![(&fx.kombo, 1)], None).expect_err("fries deactivated");
+    assert!(matches!(err, DbError::Validation(ref m) if m.contains("Kartoshka fri") && m.contains("o'chirilgan")), "{err:?}");
+    assert_eq!((stock(&db, &fx.fries), stock(&db, &fx.cola)), (20, 10), "nothing moved");
+    assert_eq!(inactive_names(&db.cafe_combo(&fx.kombo).unwrap().expect("combo")), vec!["Kartoshka fri".to_string()], "editor warning");
+
+    // a deactivated picked swap is refused too (not sold as the default behind the cashier's back)
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let fx = setup(&db);
+    deactivate(&db, &fx.fanta);
+    let err = try_sell(&db, vec![(&fx.kombo, 1)], Some(meta_with(vec![fanta_pick(&fx)]))).expect_err("fanta deactivated");
+    assert!(matches!(err, DbError::Validation(ref m) if m.contains("Fanta")), "{err:?}");
+    // without the pick the default cola is still fine
+    try_sell(&db, vec![(&fx.kombo, 1)], None).expect("defaults sell");
+}
+
+#[test]
+fn short_components_sell_with_the_owner_approval() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let fx = setup(&db);
+    // 11 combos need 11 cola, there are 10: refused without approval, sold (cola at -1) with it
+    assert!(try_sell(&db, vec![(&fx.kombo, 11)], None).is_err());
+    let shift = db.ensure_open_shift("Ali", 0).expect("shift");
+    let sale = db
+        .complete_sale_oversell_approved(
+            CheckoutInput {
+                split: None,
+                shift_id: shift.id,
+                cashier_name: "Ali".into(),
+                payment_method: PaymentMethod::Cash,
+                customer_name: String::new(),
+                customer_phone: String::new(),
+                discount_uzs: 0,
+                paid_uzs: 0,
+                items: vec![CheckoutItemInput { product_id: fx.kombo.clone(), sold_as_pack: false, input_qty: 11, marking_code: None }],
+                cafe: None,
+            },
+            Some("Egasi"),
+        )
+        .expect("approved");
+    assert_eq!(sale.items.len(), 1);
+    assert_eq!(stock(&db, &fx.cola), -1);
+    assert_eq!(stock(&db, &fx.fries), 9);
+}
+
+#[test]
+fn live_pick_follows_the_definition_and_the_module() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let fx = setup(&db);
+    let fanta = vec![ComboSlotPick { slot_no: 2, product_id: fx.fanta.clone() }];
+    let p = db.cafe_combo_live_pick(&fx.kombo, &fanta, false).unwrap().expect("combo");
+    assert_eq!(p.surcharge(), 3_000);
+    assert!(db.cafe_combo_live_pick(&fx.kombo, &fanta, true).unwrap().is_none(), "a pack line is no combo at checkout");
+    assert!(db.cafe_combo_live_pick(&fx.cola, &[], false).unwrap().is_none(), "not a combo");
+
+    // the surcharge changes on another kassa: the live pick has the new one (what checkout charges)
+    let mut s = slots(&fx.burger, &fx.fries, &fx.cola, &fx.fanta);
+    s[2].swaps[0].surcharge = 5_000;
+    db.cafe_combo_save(&fx.kombo, &s).unwrap();
+    let p = db.cafe_combo_live_pick(&fx.kombo, &fanta, false).unwrap().expect("combo");
+    assert_eq!(p.surcharge(), 5_000);
+    let sale = try_sell(&db, vec![(&fx.kombo, 1)], Some(meta_with(vec![fanta_pick(&fx)]))).expect("sale");
+    assert_eq!(sale.items[0].unit_price, combo_unit_price(45_000, &p), "screen price = checkout price");
+
+    // module off: checkout sells the product plainly, so the live pick is gone
+    enable(&db, false);
+    assert!(!db.cafe_combos_active());
+    assert!(db.cafe_combo_live_pick(&fx.kombo, &fanta, false).unwrap().is_none());
+}
+
+#[test]
+fn a_combo_can_not_be_made_stock_tracked_and_a_refused_save_keeps_track_stock() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let fx = setup(&db);
+    let err = db.set_track_stock(&fx.kombo, true).expect_err("combo stays stockless");
+    assert!(matches!(err, DbError::Validation(ref m) if m.contains("Kombo")), "{err:?}");
+    assert!(!db.product_tracks_stock(&fx.kombo).unwrap());
+    db.set_track_stock(&fx.cola, true).expect("a plain product may");
+
+    // a refused definition (weighed component) must not flip the product to stockless on its own
+    let kombo2 = product(&db, "Kombo 2", "4780000200086", "dona", 0, 0, 60_000);
+    assert!(db.product_tracks_stock(&kombo2).unwrap());
+    let upserts_before = db
+        .fetch_pending_outbox(1000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type == "product_upsert" && e.payload["id"] == kombo2.as_str())
+        .count();
+    let bad = vec![ComboSlotInput { name: String::new(), qty: 1, default_product_id: fx.meat.clone(), swaps: vec![] }];
+    assert!(db.cafe_combo_save(&kombo2, &bad).is_err());
+    assert!(db.product_tracks_stock(&kombo2).unwrap(), "unchanged");
+    let upserts_after = db
+        .fetch_pending_outbox(1000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type == "product_upsert" && e.payload["id"] == kombo2.as_str())
+        .count();
+    assert_eq!(upserts_before, upserts_after, "no track_stock upsert queued");
+    // a valid definition flips it in the same transaction
+    let ok = vec![ComboSlotInput { name: String::new(), qty: 1, default_product_id: fx.cola.clone(), swaps: vec![] }];
+    db.cafe_combo_save(&kombo2, &ok).unwrap();
+    assert!(!db.product_tracks_stock(&kombo2).unwrap());
+}
+
+#[test]
+fn pulled_combo_with_a_weighed_or_nested_component_is_refused_or_deferred() {
+    let db = Database::open_in_memory().unwrap();
+    let fx = setup(&db);
+    let before = db.cafe_combo(&fx.kombo).unwrap();
+    let data = |pid: &str| {
+        json!({"product_id": fx.kombo, "slots": [{"name": "", "qty": 1, "default_product_id": pid, "swaps": []}]})
+            .as_object()
+            .cloned()
+            .expect("object")
+    };
+    // weighed component (the editor never allows it): a validation error (reported as malformed), nothing written
+    let weighed = data(&fx.meat);
+    assert!(matches!(db.with_conn(|c| apply_remote_combo(c, &fx.kombo, Some(&weighed))), Err(DbError::Validation(_))));
+    assert_eq!(db.cafe_combo(&fx.kombo).unwrap(), before);
+    // a component that is a combo here: deferred (its own "no longer a combo" event may still come)
+    let kombo2 = product(&db, "Kombo 2", "4780000200093", "dona", 0, 0, 60_000);
+    db.cafe_combo_save(&kombo2, &[ComboSlotInput { name: String::new(), qty: 1, default_product_id: fx.cola.clone(), swaps: vec![] }]).unwrap();
+    let nested = data(&kombo2);
+    assert!(!db.with_conn(|c| apply_remote_combo(c, &fx.kombo, Some(&nested))).unwrap());
+    assert_eq!(db.cafe_combo(&fx.kombo).unwrap(), before);
+    // a deactivated component is accepted (checkout refuses to sell it)
+    deactivate(&db, &fx.fries);
+    let inactive = data(&fx.fries);
+    assert!(db.with_conn(|c| apply_remote_combo(c, &fx.kombo, Some(&inactive))).unwrap());
+}

@@ -31,6 +31,10 @@ pub(crate) fn sync_carts_with_live_db(state: &mut AppState) -> bool {
             if line.sold_as_pack && pq <= 1 {
                 line.sold_as_pack = false;
             }
+            // Kafe kombo: tarkib / qo'shimcha narx / modul holati checkout hisoblaydigan narxga keltiriladi.
+            if refresh_combo_line(&state.db, &mut line) {
+                adjusted = true;
+            }
             let used = *used_per_product.get(&line.product.id).unwrap_or(&0);
             // Kafe: qoldiqsiz taom (track_stock = 0) qoldiqqa qisqartirilmaydi. Do'konda doim false.
             let avail = if crate::callbacks::cafe::stockless(&state.db, &line.product.id) {
@@ -62,6 +66,35 @@ pub(crate) fn sync_carts_with_live_db(state: &mut AppState) -> bool {
         *cart = next_cart;
     }
     adjusted
+}
+
+/// Kafe kombo: the combo this line is sold as NOW (`Database::cafe_combo_live_pick`, the checkout rule) when it differs
+/// from the pick saved in the cart: `Some(new)` (`Some(None)` = checkout sells it as a plain product now: module off,
+/// no longer a combo). `None` = unchanged, not a picked combo line, or a read error (logged; checkout decides).
+/// Lines without picks (scanner / table / phone) are sold with the live defaults (surcharge 0) and never differ.
+/// Shops: `combo` is always `None`, so no query.
+pub(crate) fn live_combo_change(db: &Database, line: &CartLine, as_pack: bool) -> Option<Option<crate::cafe::combos::ComboPick>> {
+    let old = line.combo.as_ref()?;
+    match db.cafe_combo_live_pick(&line.product.id, &old.slot_picks(), as_pack) {
+        Ok(live) if live.as_ref() != Some(old) => Some(live),
+        Ok(_) => None,
+        Err(err) => {
+            tracing::warn!(error = %err, product = %line.product.id, "kombo: joriy tarkibni o'qib bo'lmadi");
+            None
+        }
+    }
+}
+
+/// Brings a combo cart line to what checkout will charge (live surcharges, deactivated swap -> default, module off ->
+/// plain line), so the screen total always equals the sale. `true` = the line changed.
+pub(crate) fn refresh_combo_line(db: &Database, line: &mut CartLine) -> bool {
+    match live_combo_change(db, line, line.sold_as_pack) {
+        Some(live) => {
+            line.combo = live;
+            true
+        }
+        None => false,
+    }
 }
 
 /// Read-only: how many lines of this receipt no longer match the live catalog (product gone / switched unit, stock
@@ -97,7 +130,9 @@ pub(crate) fn cart_drift(db: &Database, cart: &[CartLine]) -> usize {
             (live.stock_qty - already).max(0)
         };
         let price_changed = live.sale_price != line.product.sale_price
-            || live.effective_pack_sale_price() != line.product.effective_pack_sale_price();
+            || live.effective_pack_sale_price() != line.product.effective_pack_sale_price()
+            // Kafe kombo: surcharge / components / module state differ from what checkout will use.
+            || live_combo_change(db, line, as_pack).is_some();
         // Piece goods over the stock are not drift: checkout asks the owner's PIN for them (see `cart_oversold`).
         if as_pack != line.sold_as_pack || (live.is_weighed && base > avail) || price_changed {
             drifted += 1;
@@ -126,17 +161,45 @@ pub(crate) fn oversell_needs_owner_pin(oversold: &[String], seller_is_owner: boo
 }
 
 /// Names of the products this receipt would take below zero stock (live stock from the database).
+/// Kafe kombo: the stock-tracked components of combo lines count too (resolved like checkout resolves them, lines
+/// without picks with the defaults), added up with plain lines of the same product — so a short component asks the
+/// owner's PIN instead of failing the sale.
 pub(crate) fn cart_oversold(db: &Database, cart: &[CartLine]) -> Vec<String> {
-    let lines: Vec<(String, String, i64, i64)> = cart
-        .iter()
+    // One settings read; shops / module off: no combo queries at all.
+    let combos_on = db.cafe_combos_active();
+    let mut lines: Vec<(String, String, i64, i64)> = Vec::with_capacity(cart.len());
+    for l in cart {
         // Kafe: qoldiqsiz taom hech qachon "qoldiqdan oshgan" emas (do'konda filtr hech narsani olib tashlamaydi).
-        .filter(|l| !crate::callbacks::cafe::stockless(db, &l.product.id))
-        .map(|l| {
+        if !crate::callbacks::cafe::stockless(db, &l.product.id) {
             let stock = db.get_product_by_id(&l.product.id).map(|p| p.stock_qty).unwrap_or(l.product.stock_qty);
-            (l.product.id.clone(), l.product.name.clone(), stock, l.base_qty())
-        })
-        .collect();
+            lines.push((l.product.id.clone(), l.product.name.clone(), stock, l.base_qty()));
+        }
+        if combos_on {
+            lines.extend(combo_component_demand(db, l));
+        }
+    }
     oversold_names(&lines)
+}
+
+/// `(component id, name, live stock, pieces)` of the stock-tracked components of a combo line (empty otherwise).
+fn combo_component_demand(db: &Database, l: &CartLine) -> Vec<(String, String, i64, i64)> {
+    let picks = l.combo.as_ref().map(crate::cafe::combos::ComboPick::slot_picks).unwrap_or_default();
+    let pick = match db.cafe_combo_live_pick(&l.product.id, &picks, l.sold_as_pack) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Vec::new(),
+        Err(err) => {
+            tracing::warn!(error = %err, product = %l.product.id, "kombo: tarkib qoldig'ini o'qib bo'lmadi");
+            return Vec::new();
+        }
+    };
+    pick.items
+        .iter()
+        .filter(|i| !crate::callbacks::cafe::stockless(db, &i.product_id))
+        .filter_map(|i| {
+            let p = db.get_product_by_id(&i.product_id).ok()?;
+            Some((p.id, p.name, p.stock_qty, i.qty.max(1).saturating_mul(l.base_qty())))
+        })
+        .collect()
 }
 
 pub(crate) fn cart_base_qty_for_product(cart: &[CartLine], product_id: &str) -> i64 {
@@ -897,6 +960,72 @@ mod drift_tests {
         let cart = vec![line(&live, 3), line(&live, 3)];
         assert_eq!(cart_drift(&db, &cart), 0, "the second line goes over the stock: owner PIN, not drift");
         assert_eq!(cart_oversold(&db, &cart), vec![p.name.clone()], "the two lines add up");
+    }
+
+    #[test]
+    fn combo_lines_follow_the_live_definition_and_count_their_components() {
+        use crate::cafe::combos::{ComboSlotInput, ComboSlotPick, ComboSwapInput};
+        let db = Database::open_in_memory().expect("db");
+        let mut f = crate::cafe::features::CafeFeatures::preset("fastfood");
+        f.combos = true;
+        f.save(&db).expect("features");
+        let fries = product(&db, "4780000000101", 2);
+        let cola = product(&db, "4780000000102", 10);
+        let fanta = product(&db, "4780000000103", 10);
+        let kombo = product(&db, "4780000000104", 0);
+        let slots = |surcharge: i64| {
+            vec![
+                ComboSlotInput { name: String::new(), qty: 1, default_product_id: fries.id.clone(), swaps: vec![] },
+                ComboSlotInput {
+                    name: String::new(),
+                    qty: 1,
+                    default_product_id: cola.id.clone(),
+                    swaps: vec![ComboSwapInput { product_id: fanta.id.clone(), surcharge }],
+                },
+            ]
+        };
+        db.cafe_combo_save(&kombo.id, &slots(3_000)).expect("combo");
+        let live_kombo = db.get_product_by_id(&kombo.id).expect("live");
+        let picks = vec![ComboSlotPick { slot_no: 1, product_id: fanta.id.clone() }];
+        let mut l = line(&live_kombo, 1);
+        l.combo = db.cafe_combo_live_pick(&kombo.id, &picks, false).expect("read");
+        assert!(l.combo.is_some());
+        assert_eq!(cart_drift(&db, &[l.clone()]), 0);
+        assert_eq!(l.unit_price(), 5_000, "2 000 + Fanta 3 000");
+
+        // another kassa changes the surcharge: drift, and the refreshed line shows what checkout charges
+        db.cafe_combo_save(&kombo.id, &slots(5_000)).expect("combo");
+        assert_eq!(cart_drift(&db, &[l.clone()]), 1);
+        let mut fixed = l.clone();
+        assert!(refresh_combo_line(&db, &mut fixed));
+        assert_eq!(fixed.unit_price(), 7_000);
+        assert_eq!(cart_drift(&db, &[fixed.clone()]), 0);
+        assert!(!refresh_combo_line(&db, &mut fixed), "nothing left to change");
+
+        // the picked swap is deactivated: the line falls back to the default (no surcharge), visibly
+        set(&db, "UPDATE products SET is_active = ?1 WHERE id = ?2", &fanta.id, 0);
+        assert_eq!(cart_drift(&db, &[fixed.clone()]), 1);
+        assert!(refresh_combo_line(&db, &mut fixed));
+        assert_eq!(fixed.unit_price(), 2_000);
+        assert_eq!(fixed.combo.as_ref().map(|c| c.items[1].product_id.clone()), Some(cola.id.clone()));
+
+        // components count toward oversell (the combo product itself is stockless): 3 combos need 3 fries, 2 left
+        let mut three = fixed.clone();
+        three.qty = 3;
+        assert_eq!(cart_oversold(&db, &[three]), vec![fries.name.clone()]);
+        // a scanned combo (no picks) counts its default components too, added up with a plain line of the product
+        let fries_live = db.get_product_by_id(&fries.id).expect("live");
+        assert!(cart_oversold(&db, &[line(&live_kombo, 1), line(&fries_live, 1)]).is_empty(), "exactly the stock");
+        assert_eq!(cart_oversold(&db, &[line(&live_kombo, 2), line(&fries_live, 1)]), vec![fries.name.clone()]);
+
+        // the module is switched off while the combo sits in the cart: checkout sells it plainly, so does the cart
+        f.combos = false;
+        f.save(&db).expect("features");
+        assert_eq!(cart_drift(&db, &[fixed.clone()]), 1);
+        assert!(refresh_combo_line(&db, &mut fixed));
+        assert!(fixed.combo.is_none());
+        assert_eq!(fixed.unit_price(), 2_000);
+        assert!(cart_oversold(&db, &[line(&live_kombo, 5)]).is_empty(), "stockless dish, no components any more");
     }
 
     #[test]
