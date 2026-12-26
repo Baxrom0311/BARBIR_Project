@@ -484,6 +484,7 @@ mod tests {
                 note: "achchiq".into(),
                 to_kitchen: true,
                 kitchen_sent_qty: 0,
+                components: Vec::new(),
             }],
         };
         db.with_conn(|conn| {

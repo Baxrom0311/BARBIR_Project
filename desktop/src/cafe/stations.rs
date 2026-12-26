@@ -501,7 +501,7 @@ mod tests {
     use crate::cafe::orders::CafeOrderLine;
 
     fn line(pid: &str, qty: i64, sent: i64, note: &str) -> CafeOrderLine {
-        CafeOrderLine { product_id: pid.into(), name: pid.to_uppercase(), qty, note: note.into(), to_kitchen: true, kitchen_sent_qty: sent }
+        CafeOrderLine { product_id: pid.into(), name: pid.to_uppercase(), qty, note: note.into(), to_kitchen: true, kitchen_sent_qty: sent, components: Vec::new() }
     }
 
     fn drink(pid: &str, qty: i64) -> CafeOrderLine {

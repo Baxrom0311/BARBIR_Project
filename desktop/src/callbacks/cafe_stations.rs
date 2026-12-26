@@ -141,6 +141,7 @@ fn sample_order() -> crate::cafe::CafeOrderRecord {
             note: String::new(),
             to_kitchen: true,
             kitchen_sent_qty: 0,
+            components: Vec::new(),
         }],
     }
 }

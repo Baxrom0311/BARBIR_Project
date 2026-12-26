@@ -600,7 +600,7 @@ mod tests {
     }
 
     fn line(name: &str, qty: i64, to_kitchen: bool, sent: i64) -> CafeOrderLine {
-        CafeOrderLine { product_id: format!("p-{name}"), name: name.into(), qty, note: String::new(), to_kitchen, kitchen_sent_qty: sent }
+        CafeOrderLine { product_id: format!("p-{name}"), name: name.into(), qty, note: String::new(), to_kitchen, kitchen_sent_qty: sent, components: Vec::new() }
     }
 
     fn paid(db: &Database, order: &CafeOrderRecord) {
