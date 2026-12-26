@@ -2523,7 +2523,7 @@ components:
           type: array
           description: |
             products: product_upsert payload plus `stock_qty` (the server's current stock).
-            sales: `sale` payload (SaleRecord with `kassa_no` and `items`).
+            sales: `sale` payload (SaleRecord with `kassa_no` and `items`; `cafe` on cafe sales and `refund_of_sale_id` on linked refunds, both absent otherwise).
             shifts: `shift_close` payload (Shift) plus `kassa_no`, `handover_at`, `handover_by`.
             cash_ops: `cash_op` payload (CashOp) of the shifts of the kassa.
             cafe_config: `cafe_config` payloads {kind, key, data|null, updated_at} (current state per entity, deletions included),

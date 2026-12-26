@@ -115,7 +115,10 @@ var snapshotSQL = map[string]string{
 					'product_id', l.product_id, 'name', l.name, 'qty', l.qty, 'note', l.note, 'to_kitchen', l.to_kitchen)
 					ORDER BY l.line_no)
 					FROM cafe_order_lines l WHERE l.shop_id = o.shop_id AND l.order_id = o.id), '[]'::jsonb)))
-				FROM cafe_orders o WHERE o.shop_id = s.shop_id AND o.sale_id = s.id), '{}'::jsonb))::text
+				FROM cafe_orders o WHERE o.shop_id = s.shop_id AND o.sale_id = s.id), '{}'::jsonb)
+			-- linked refunds only (omitempty, as in the sale payload): every other sale keeps the old shape
+			|| CASE WHEN s.refund_of_sale_id <> '' THEN jsonb_build_object('refund_of_sale_id', s.refund_of_sale_id)
+				ELSE '{}'::jsonb END)::text
 		FROM sales s WHERE s.shop_id = $1 AND s.kassa_no = $2::int AND (0, s.id) > ($3::int, $4::text)
 		ORDER BY s.id LIMIT $5`,
 

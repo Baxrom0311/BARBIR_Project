@@ -18,26 +18,38 @@ import (
 //     base_qty and negative line_total / line_profit (as the kassa sends them), so only the quantity sign flips.
 //   - refunds from kassas older than the link (refund_of_sale_id '') cannot be matched: their order still counts.
 
-// cafeKeptOrders lists the window's orders net of their refunds: $1 shop, $2 from, $3 to.
-const cafeKeptOrders = `
-	WITH refunds AS (
+// cafeKeptOrdersWhere is a WITH clause whose "kept" CTE lists the cafe orders matching cond (over cafe_orders o
+// and the order's sale s; $1 is the shop) net of their linked refunds: sale_id, order_type, service_charge_uzs,
+// kitchen_status, created_at, net_total, net_profit. Shared by the analytics (order-day window) and the Telegram
+// summaries (today / one shift), so every cafe number nets refunds the same way.
+func cafeKeptOrdersWhere(cond string) string {
+	return `
+	WITH orders AS (
+		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at,
+			s.total_uzs, s.net_profit_uzs
+		FROM cafe_orders o
+		JOIN sales s ON s.shop_id = o.shop_id AND s.id = o.sale_id AND NOT s.is_refund
+		WHERE o.shop_id = $1 AND ` + cond + `
+	),
+	refunds AS (
 		SELECT x.refund_of_sale_id AS sid, SUM(x.total_uzs) AS total, SUM(x.net_profit_uzs) AS profit
 		FROM sales x
-		JOIN cafe_orders o2 ON o2.shop_id = x.shop_id AND o2.sale_id = x.refund_of_sale_id
 		WHERE x.shop_id = $1 AND x.is_refund AND x.refund_of_sale_id <> ''
-			AND o2.order_day >= $2 AND o2.order_day <= $3
+			AND x.refund_of_sale_id IN (SELECT sale_id FROM orders)
 		GROUP BY x.refund_of_sale_id
 	),
 	kept AS (
 		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at,
-			s.total_uzs + COALESCE(r.total, 0) AS net_total,
-			s.net_profit_uzs + COALESCE(r.profit, 0) AS net_profit
-		FROM cafe_orders o
-		JOIN sales s ON s.shop_id = o.shop_id AND s.id = o.sale_id AND NOT s.is_refund
-		LEFT JOIN refunds r ON r.sid = s.id
-		WHERE o.shop_id = $1 AND o.order_day >= $2 AND o.order_day <= $3
-			AND NOT (r.sid IS NOT NULL AND s.total_uzs + r.total <= 0)
+			o.total_uzs + COALESCE(r.total, 0) AS net_total,
+			o.net_profit_uzs + COALESCE(r.profit, 0) AS net_profit
+		FROM orders o
+		LEFT JOIN refunds r ON r.sid = o.sale_id
+		WHERE NOT (r.sid IS NOT NULL AND o.total_uzs + r.total <= 0)
 	)`
+}
+
+// cafeKeptOrders is cafeKeptOrdersWhere over an order-day window: $1 shop, $2 from, $3 to.
+var cafeKeptOrders = cafeKeptOrdersWhere(`o.order_day >= $2 AND o.order_day <= $3`)
 
 // CafeStatsRange implements CafeStore.
 func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.CafePeriodStats, error) {
@@ -135,25 +147,6 @@ func (l *LocalStore) CafeStatsRange(_ context.Context, from, to string) (models.
 	defer l.mu.RUnlock()
 	st := models.NewCafePeriodStats(from, to)
 
-	type refundSum struct {
-		total, profit int64
-		sales         []models.SaleRecord
-	}
-	refunds := map[string]*refundSum{}
-	for _, sale := range l.data.Sales {
-		if !sale.IsRefund || sale.RefundOfSaleID == "" {
-			continue
-		}
-		r := refunds[sale.RefundOfSaleID]
-		if r == nil {
-			r = &refundSum{}
-			refunds[sale.RefundOfSaleID] = r
-		}
-		r.total += sale.TotalUZS
-		r.profit += sale.NetProfitUZS
-		r.sales = append(r.sales, sale)
-	}
-
 	byProduct := map[string]int{}
 	var dishes []models.CafeTopDish
 	addItems := func(sale models.SaleRecord) {
@@ -176,32 +169,61 @@ func (l *LocalStore) CafeStatsRange(_ context.Context, from, to string) (models.
 			dishes[i].ProfitUZS += it.LineProfit
 		}
 	}
-	for _, sale := range l.data.Sales {
+	l.forKeptCafeOrdersLocked(func(sale models.SaleRecord) bool {
+		return sale.Cafe.OrderDay >= from && sale.Cafe.OrderDay <= to
+	}, func(sale models.SaleRecord, total, profit int64, refunds []models.SaleRecord) {
 		c := sale.Cafe
-		if c == nil || sale.IsRefund || c.OrderDay < from || c.OrderDay > to {
-			continue
-		}
-		total, profit := sale.TotalUZS, sale.NetProfitUZS
-		r := refunds[sale.ID]
-		if r != nil {
-			total += r.total
-			profit += r.profit
-			if total <= 0 {
-				continue // fully refunded: not an order any more
-			}
-		}
 		created := c.CreatedAt
 		if strings.TrimSpace(created) == "" {
 			created = sale.CreatedAt
 		}
 		st.AddOrder(c.OrderType, c.ServiceChargeUZS, total, profit, c.KitchenStatus, cafeLocalHour(created))
 		addItems(sale)
-		if r != nil {
-			for _, rs := range r.sales {
-				addItems(rs)
-			}
+		for _, rs := range refunds {
+			addItems(rs)
 		}
-	}
+	})
 	st.Finish(dishes)
 	return st, nil
+}
+
+// forKeptCafeOrdersLocked is the JSON-store twin of cafeKeptOrdersWhere (caller holds l.mu): it calls fn for every
+// non-refund cafe order matching match (sale.Cafe is non-nil there), with its total and profit net of its linked
+// refunds and those refund sales; fully refunded orders are skipped.
+func (l *LocalStore) forKeptCafeOrdersLocked(match func(models.SaleRecord) bool,
+	fn func(sale models.SaleRecord, total, profit int64, refunds []models.SaleRecord)) {
+	type refundSum struct {
+		total, profit int64
+		sales         []models.SaleRecord
+	}
+	refunds := map[string]*refundSum{}
+	for _, sale := range l.data.Sales {
+		if !sale.IsRefund || sale.RefundOfSaleID == "" {
+			continue
+		}
+		r := refunds[sale.RefundOfSaleID]
+		if r == nil {
+			r = &refundSum{}
+			refunds[sale.RefundOfSaleID] = r
+		}
+		r.total += sale.TotalUZS
+		r.profit += sale.NetProfitUZS
+		r.sales = append(r.sales, sale)
+	}
+	for _, sale := range l.data.Sales {
+		if sale.Cafe == nil || sale.IsRefund || !match(sale) {
+			continue
+		}
+		total, profit := sale.TotalUZS, sale.NetProfitUZS
+		var linked []models.SaleRecord
+		if r := refunds[sale.ID]; r != nil {
+			total += r.total
+			profit += r.profit
+			if total <= 0 {
+				continue // fully refunded: not an order any more
+			}
+			linked = r.sales
+		}
+		fn(sale, total, profit, linked)
+	}
 }

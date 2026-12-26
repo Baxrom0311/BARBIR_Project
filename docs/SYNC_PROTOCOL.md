@@ -120,7 +120,9 @@ payload is unchanged.
   The desktop sends it only on refunds of CAFE sales (shop refund payloads stay byte-identical). Stored in
   `sales.refund_of_sale_id` ('' = unknown); dropped on a non-refund sale or when equal to the sale's own id. The stats
   leave out an order whose linked refunds cover its total and subtract a partial refund (money, profit, dish quantities).
-  Refunds without the link (older kassas) cannot be matched: their order still counts.
+  Refunds without the link (older kassas) cannot be matched: their order still counts. The Telegram cafe summaries
+  (today / per shift) net refunds by the same rules. `GET /restore/snapshot?section=sales` returns the link on linked
+  refunds (key absent otherwise).
 - `cafe_kitchen_status`: `{"order_id": "...", "sale_id": "...", "kitchen_status": "pending|printed|failed|skipped",
   "updated_at": "<RFC 3339>"}`, entity id = order id. The kassa prints the kitchen ticket AFTER the sale (with
   `cafe.kitchen_status = "pending"`) is queued, so the print result (and every later reprint) follows as this event, queued
@@ -236,7 +238,7 @@ single-shop JSON store keeps no structured customers/suppliers and has no restor
 |---|---|---|
 | Products (master data, prices, `pack_qty`, SKU, `is_weighed`, `is_active`) | `products` (event `product_upsert`) | Product photos / any fields the desktop does not put in the payload. |
 | Stock levels | `products.stock_qty`, moved only by events (sale, refund, intake, writeoff, audit, `stock_adjust`) | Reflects the events the server received; stock changes made on a kassa that never synced are missing. |
-| Sales, receipts, items (incl. unit cost snapshot, `marking_code`) | `sales`, `sale_items` (+ `kassa_no`, migration 007) and `sync_log` | Fiscal data (`fiscal_receipts`, `product_tax`) is NOT synced. A refund is its own sale row (`is_refund`); the link to the original sale (`refund_of_sale_id`) is not in the payload. Sales with `kassa_no` 0 (old senders without it and without a registered device) cannot be fetched per kassa. |
+| Sales, receipts, items (incl. unit cost snapshot, `marking_code`) | `sales`, `sale_items` (+ `kassa_no`, migration 007) and `sync_log` | Fiscal data (`fiscal_receipts`, `product_tax`) is NOT synced. A refund is its own sale row (`is_refund`); the link to the original sale (`refund_of_sale_id`) is in the payload only for refunds of cafe sales (see above). Sales with `kassa_no` 0 (old senders without it and without a registered device) cannot be fetched per kassa. |
 | `sold_markings` (DataMatrix anti-resell table) | Derivable from `sale_items.marking_code`; the table itself is not synced (each kassa also keeps `remote_markings` learned from other kassas' sale events) | A restoring kassa must rebuild it from restored items. |
 | Shifts, X/Z results | `shifts` (event `shift_close`, + `kassa_no`) | Only CLOSED shifts are synced; an open shift lives on its kassa only. Z-report prints / backups files are local. |
 | Customers (Nasiya) and balances | `customers` + `customer_debt_txs` (event `customer_debt_tx`), balance = exact sum of ledger deltas | A customer that never had a ledger line is not on the server (no creation event); `notes` and later edits of name/phone are not synced. Balances are never clamped, so a desktop that clamped a payment at zero may differ from the server sum. |
@@ -292,7 +294,7 @@ Auth: shop Bearer + `X-Device-ID` (licence / device rules as for pull). Query: `
 `kassa_no` (required for `sales` and `shifts`; their rows carry the kassa that issued them), `cursor` (opaque, from the previous
 page), `limit` (default 200, max 500). Reply `{"section","items":[...],"next_cursor":"","more":bool,"server_time"}`; call again
 with `next_cursor` while `more` is true. Keyset pagination: stable while new events arrive. Item shapes mirror the event
-payloads (see `SnapshotPage` in `backend/api/openapi.yaml`): `sales` = the `sale` payload with nested `items`, `shifts` = the
+payloads (see `SnapshotPage` in `backend/api/openapi.yaml`): `sales` = the `sale` payload with nested `items` (plus `cafe` on cafe sales and `refund_of_sale_id` on linked refunds, both absent otherwise), `shifts` = the
 `shift_close` payload + `kassa_no`, `products` = `product_upsert` payload + current `stock_qty`, `customers`/`suppliers` = party
 objects (`record: customer|supplier`, balance in `debt_uzs`) followed by their ledger lines (`record: customer_debt_tx|supplier_tx`),
 `cafe_config` = `cafe_config` event payloads (current state per entity, deletions as `data: null`, dependency ordered).

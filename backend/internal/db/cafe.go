@@ -13,9 +13,10 @@ import (
 // CafeStore is the cafe / fast-food read side, implemented by both stores (PostgreSQL and the JSON file).
 // Writes go through sync events: the "cafe" object of a sale, and the cafe_features event.
 type CafeStore interface {
-	// CafeStatsToday counts today's (Asia/Tashkent order_day) non-refund cafe orders of the caller's shop.
+	// CafeStatsToday counts today's (Asia/Tashkent order_day) cafe orders of the caller's shop, net of their linked
+	// refunds (fully refunded orders left out, partly refunded ones at their net total; see cafe_stats.go).
 	CafeStatsToday(ctx context.Context) (models.CafeStats, error)
-	// CafeStatsForShift counts the non-refund cafe orders whose sale belongs to the shift.
+	// CafeStatsForShift counts the cafe orders whose sale belongs to the shift, netted like CafeStatsToday.
 	CafeStatsForShift(ctx context.Context, shiftID string) (models.CafeStats, error)
 	// CafeStatsRange is the cafe analytics of the order days from..to (YYYY-MM-DD, inclusive; see cafe_stats.go).
 	CafeStatsRange(ctx context.Context, from, to string) (models.CafePeriodStats, error)
@@ -198,19 +199,18 @@ func (l *LocalStore) putCafeConfigLocked(c models.CafeConfig) bool {
 	return true
 }
 
-const cafeStatsSelect = `
-	SELECT COUNT(*),
-		COUNT(*) FILTER (WHERE o.order_type = 'dine_in'),
-		COUNT(*) FILTER (WHERE o.order_type = 'takeaway'),
-		COUNT(*) FILTER (WHERE o.order_type = 'delivery'),
-		COALESCE(SUM(o.service_charge_uzs), 0),
-		COALESCE(SUM(s.total_uzs), 0)
-	FROM cafe_orders o JOIN sales s ON s.shop_id = o.shop_id AND s.id = o.sale_id
-	WHERE o.shop_id = $1 AND NOT s.is_refund AND `
-
+// cafeStats is the Telegram summary of the cafe orders matching cond ($2 = arg), net of their linked refunds
+// (same rules as GET /api/v1/cafe/stats, see cafe_stats.go).
 func (s *Store) cafeStats(ctx context.Context, cond string, arg string) (models.CafeStats, error) {
 	var st models.CafeStats
-	err := s.pool.QueryRow(ctx, cafeStatsSelect+cond, ShopFrom(ctx), arg).Scan(
+	err := s.pool.QueryRow(ctx, cafeKeptOrdersWhere(cond)+`
+		SELECT COUNT(*),
+			COUNT(*) FILTER (WHERE order_type = 'dine_in'),
+			COUNT(*) FILTER (WHERE order_type = 'takeaway'),
+			COUNT(*) FILTER (WHERE order_type = 'delivery'),
+			COALESCE(SUM(service_charge_uzs), 0)::bigint,
+			COALESCE(SUM(net_total), 0)::bigint
+		FROM kept`, ShopFrom(ctx), arg).Scan(
 		&st.Orders, &st.DineIn, &st.Takeaway, &st.Delivery, &st.ServiceChargeUZS, &st.RevenueUZS)
 	return st, err
 }
@@ -242,12 +242,9 @@ func (l *LocalStore) cafeStats(match func(models.SaleRecord) bool) models.CafeSt
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	var st models.CafeStats
-	for _, sale := range l.data.Sales {
-		if sale.Cafe == nil || sale.IsRefund || !match(sale) {
-			continue
-		}
-		st.Add(sale.Cafe.OrderType, sale.Cafe.ServiceChargeUZS, sale.TotalUZS)
-	}
+	l.forKeptCafeOrdersLocked(match, func(sale models.SaleRecord, total, _ int64, _ []models.SaleRecord) {
+		st.Add(sale.Cafe.OrderType, sale.Cafe.ServiceChargeUZS, total)
+	})
 	return st
 }
 
