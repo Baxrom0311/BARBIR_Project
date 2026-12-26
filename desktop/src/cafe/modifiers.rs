@@ -67,12 +67,25 @@ pub struct ModifierOption {
     pub sort_order: i64,
     pub track_stock: bool,
     pub stock_qty: i64,
+    /// On the stop-list (kassa popup only, set by [`apply_stop_list`]; never read from the database or JSON).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 impl ModifierOption {
-    /// Can be sold right now: stock left, or a stockless product while "Qoldiqsiz taomlar" is on.
+    /// Can be sold right now: not stopped, and stock left or a stockless product while "Qoldiqsiz taomlar" is on.
     pub fn available(&self, sell_without_stock: bool) -> bool {
-        (!self.track_stock && sell_without_stock) || self.stock_qty > 0
+        !self.stopped && ((!self.track_stock && sell_without_stock) || self.stock_qty > 0)
+    }
+}
+
+/// Kassa popup: options whose product is on the stop-list become unsellable (shown "Tugagan", can not be picked,
+/// never pre-selected). `is_stopped` is empty / always false while the stop-list module is off.
+pub fn apply_stop_list(groups: &mut [ModifierGroupWithOptions], is_stopped: impl Fn(&str) -> bool) {
+    for g in groups.iter_mut() {
+        for o in g.options.iter_mut() {
+            o.stopped = is_stopped(&o.product_id);
+        }
     }
 }
 
@@ -287,6 +300,7 @@ fn options_of(conn: &Connection, group_id: &str, sellable_only: bool) -> rusqlit
                 sort_order: r.get(3)?,
                 track_stock: r.get::<_, i64>(4)? != 0,
                 stock_qty: r.get(5)?,
+                stopped: false,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -573,6 +587,7 @@ mod tests {
                     sort_order: 0,
                     track_stock: false,
                     stock_qty: 0,
+                    stopped: false,
                 })
                 .collect(),
         }
@@ -686,6 +701,25 @@ mod tests {
         assert_eq!(price_delta_text(3_000), "+3 000");
         assert_eq!(price_delta_text(0), "0");
         assert_eq!(cart_label(" Pishloq "), "+ Pishloq");
+    }
+
+    #[test]
+    fn stopped_options_are_not_pickable_nor_preselected() {
+        let mut groups = vec![with_options("Hajmi", 1, 1, &["katta", "kichik"]), with_options("Sous", 0, 2, &["ketchup", "mayonez"])];
+        apply_stop_list(&mut groups, |id| id == "katta" || id == "mayonez");
+        assert_eq!(default_selection(&groups[0], true), vec!["kichik".to_string()], "first NOT stopped option");
+        let mut sel = Vec::new();
+        assert!(toggle_option(&groups[1], &mut sel, 1, true).is_err(), "stopped option refused");
+        toggle_option(&groups[1], &mut sel, 0, true).expect("other option fine");
+        assert_eq!(sel, vec!["ketchup".to_string()]);
+        assert!(!groups[1].options[1].available(true));
+        // the flag never leaks into JSON when not stopped, and old JSON loads
+        apply_stop_list(&mut groups, |_| false);
+        assert!(groups.iter().all(|g| g.options.iter().all(|o| o.available(true))));
+        let v = serde_json::to_value(&groups[0].options[0]).unwrap();
+        assert!(v.get("stopped").is_none());
+        let back: ModifierOption = serde_json::from_value(v).unwrap();
+        assert!(!back.stopped);
     }
 
     #[test]

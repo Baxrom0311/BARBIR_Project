@@ -744,6 +744,7 @@ fn test_cafe_waiter_modifier_rules_match_the_phone_app() {
         sort_order: 0,
         track_stock: false,
         stock_qty: 0,
+        stopped: false,
     };
     let group = |min: i64, max: i64| ModifierGroupWithOptions {
         group: ModifierGroup {

@@ -90,7 +90,7 @@ pub(crate) fn open_popup_if_needed(ui: &MainWindow, st: &mut AppState, product: 
     if !module_on(&f) || product.is_weighed {
         return false;
     }
-    let groups = match st.db.modifier_groups_for(&product.id) {
+    let mut groups = match st.db.modifier_groups_for(&product.id) {
         Ok(g) => g,
         Err(err) => {
             tracing::warn!(error = %err, product = %product.id, "modifikator guruhlarini o'qib bo'lmadi");
@@ -100,6 +100,9 @@ pub(crate) fn open_popup_if_needed(ui: &MainWindow, st: &mut AppState, product: 
     if groups.is_empty() {
         return false;
     }
+    // Stop-list: to'xtatilgan variant "Tugagan" bo'lib ko'rinadi va tanlanmaydi (modul o'chiq -> bo'sh ro'yxat).
+    let stops = crate::callbacks::cafe_stop::stopped_map(&st.db);
+    modifiers::apply_stop_list(&mut groups, |id| stops.contains_key(id));
     let selected = groups.iter().map(|g| modifiers::default_selection(g, f.sell_without_stock)).collect();
     POPUP.with(|p| {
         *p.borrow_mut() = Some(Popup {
@@ -252,6 +255,11 @@ fn confirm_popup(ui: &MainWindow, st: &mut AppState) {
     for opt in modifiers::selected_in_order(&groups, &selected) {
         match st.db.get_product_by_id(&opt.product_id) {
             Ok(p) if p.is_active && !p.is_weighed => {
+                // oyna ochilgandan keyin stop-listga tushgan bo'lishi mumkin
+                if let Some(msg) = crate::callbacks::cafe_stop::blocked(&st.db, &p.id, &p.name) {
+                    g.set_popup_error(msg.into());
+                    return;
+                }
                 let in_cart = cart_base_qty_for_product(st.active_cart(), &p.id);
                 if !stockless(&st.db, &p.id) && p.stock_qty.saturating_sub(in_cart) < 1 {
                     g.set_popup_error(format!("Omborda qolmagan: {}", p.name).into());
