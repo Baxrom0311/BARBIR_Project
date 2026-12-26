@@ -356,6 +356,8 @@ extension WarehouseActions on WarehouseScreenState {
       isMarked: res.isMarked,
       unit: res.unit,
       baseStockQty: res.baseStockQty,
+      minQty: res.minQty,
+      maxQty: res.maxQty,
     );
   }
 
