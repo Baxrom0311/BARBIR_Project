@@ -435,9 +435,11 @@ fn held_receipts_keep_dish_notes_and_the_order_type_across_a_restart() {
     {
         let st = h.state.borrow();
         st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
     }
     h.sign_in("2222");
     h.ui.invoke_shift_confirm_expected();
+    assert!(h.state.borrow().current_shift().is_some(), "the shift is open");
     {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
