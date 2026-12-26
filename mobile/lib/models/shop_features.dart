@@ -14,6 +14,18 @@ class ShopFeatures {
   /// Fast-food or cafe: dishes (`track_stock = false`) and the "Qoldiqsiz (taom)" switch exist.
   bool get isCafe => businessType == 'fastfood' || businessType == 'cafe';
 
+  /// Desktop `CafeFeatures.waiter_app` ("Ofitsiant telefoni"); absent = off.
+  bool get waiterApp => _flag(raw['waiter_app']);
+
+  /// Desktop `CafeFeatures.tables`; absent = off.
+  bool get tables => _flag(raw['tables']);
+
+  /// The "Ofitsiant" tab is shown only for a cafe with both the waiter app and tables switched on.
+  bool get showsWaiter => isCafe && waiterApp && tables;
+
+  static bool _flag(Object? v) =>
+      v == true || (v is num && v != 0) || (v is String && v.trim().toLowerCase() == 'true');
+
   /// `Do'kon`, `Fast-food` or `Kafe`.
   String get businessTypeLabel {
     switch (businessType) {

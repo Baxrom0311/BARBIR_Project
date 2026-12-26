@@ -24,6 +24,8 @@ import '../services/login_api.dart';
 import '../services/outbox_store.dart';
 import '../services/shifts_api.dart';
 import '../services/sync_logic.dart';
+import '../services/waiter_api.dart';
+import 'waiter_controller.dart';
 import '../utils/formatters.dart';
 import '../utils/intake_math.dart';
 import '../../models/receipt_draft.dart';
@@ -42,6 +44,7 @@ part 'app_controller_devices.dart';
 part 'app_controller_ai.dart';
 part 'app_controller_analytics.dart';
 part 'app_controller_shifts.dart';
+part 'app_controller_waiter.dart';
 
 // Storage keys / keystore settings (library-private so the part files can use them).
 const _kServerUrl = 'baribiz_server_url';

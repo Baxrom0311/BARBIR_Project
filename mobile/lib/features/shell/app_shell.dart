@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/state/app_controller.dart';
+import '../../core/state/waiter_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/today_summary.dart';
 import '../analytics/analytics_screen.dart';
 import '../settings/settings_screen.dart';
 import '../shifts/shifts_screen.dart';
 import '../today/today_screen.dart';
+import '../waiter/waiter_screen.dart';
 import '../warehouse/warehouse_screen.dart';
 
 /// Android Ombor & Kirim Companion Shell:
@@ -24,7 +26,10 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
-  int _tab = 0; // 0 = Bugun, 1 = Ombor, 2 = Smenalar, 3 = Tahlil, 4 = POS Ulash
+  int _tab = 0; // 0 = Bugun, 1 = Ombor, 2 = Smenalar, 3 = Tahlil, 4 = POS Ulash, 5 = Ofitsiant
+
+  /// Created only for a cafe with the waiter app + tables on (a shop never gets one).
+  WaiterController? _waiter;
   final GlobalKey<TodayScreenState> _todayKey = GlobalKey<TodayScreenState>();
   final GlobalKey<WarehouseScreenState> _warehouseKey =
       GlobalKey<WarehouseScreenState>();
@@ -41,6 +46,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _waiter?.dispose();
     super.dispose();
   }
 
@@ -94,6 +100,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: c,
       builder: (context, _) {
+        final showWaiter = c.shopFeatures.showsWaiter;
+        WaiterController? waiter = _waiter;
+        if (showWaiter && waiter == null) {
+          waiter = _waiter = c.createWaiterController();
+          unawaited(waiter.load());
+        }
+        // The waiter tab disappeared (features changed): fall back to the first tab.
+        final tab = (_tab == 5 && !showWaiter) ? 0 : _tab;
         final screens = [
           TodayScreen(
             key: _todayKey,
@@ -111,6 +125,15 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             controller: c,
             embedded: true,
           ),
+          if (showWaiter && waiter != null)
+            WaiterScreen(
+              controller: c,
+              waiter: waiter,
+              active: tab == 5,
+              onOpenSettings: () => setState(() => _tab = 4),
+            )
+          else
+            const SizedBox.shrink(),
         ];
 
         final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -119,7 +142,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             isDark ? BariBizColors.darkBorder : BariBizColors.lightBorder;
 
         return Scaffold(
-          body: IndexedStack(index: _tab, children: screens),
+          body: IndexedStack(index: tab, children: screens),
           bottomNavigationBar: Container(
             decoration: BoxDecoration(
               color: barBg,
@@ -135,7 +158,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       icon: Icons.today_outlined,
                       activeIcon: Icons.today_rounded,
                       label: 'Bugun',
-                      selected: _tab == 0,
+                      selected: tab == 0,
                       accent: BariBizColors.kassaEmerald,
                       onTap: () {
                         setState(() => _tab = 0);
@@ -147,7 +170,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       icon: Icons.inventory_2_outlined,
                       activeIcon: Icons.inventory_2_rounded,
                       label: 'Ombor',
-                      selected: _tab == 1,
+                      selected: tab == 1,
                       accent: BariBizColors.omborOrange,
                       badgeCount: c.outbox.length,
                       onTap: () => setState(() => _tab = 1),
@@ -200,7 +223,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       icon: Icons.receipt_long_outlined,
                       activeIcon: Icons.receipt_long_rounded,
                       label: 'Smenalar',
-                      selected: _tab == 2,
+                      selected: tab == 2,
                       accent: BariBizColors.omborOrange,
                       onTap: () {
                         setState(() => _tab = 2);
@@ -212,7 +235,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       icon: Icons.insights_outlined,
                       activeIcon: Icons.insights_rounded,
                       label: 'Tahlil',
-                      selected: _tab == 3,
+                      selected: tab == 3,
                       accent: BariBizColors.info,
                       onTap: () {
                         setState(() => _tab = 3);
@@ -220,11 +243,23 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       },
                     ),
                     const SizedBox(width: 4),
+                    if (showWaiter) ...[
+                      _NavTabItem(
+                        key: const Key('shell-waiter-tab'),
+                        icon: Icons.room_service_outlined,
+                        activeIcon: Icons.room_service_rounded,
+                        label: 'Ofitsiant',
+                        selected: tab == 5,
+                        accent: BariBizColors.omborOrange,
+                        onTap: () => setState(() => _tab = 5),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
                     _NavTabItem(
                       icon: Icons.wifi_tethering_outlined,
                       activeIcon: Icons.wifi_tethering_rounded,
                       label: 'POS Ulash',
-                      selected: _tab == 4,
+                      selected: tab == 4,
                       accent: BariBizColors.kassaEmerald,
                       // Red = the server rejected queued events (they never arrive on their own).
                       statusDotColor: c.failedEvents.isNotEmpty
@@ -247,6 +282,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
 class _NavTabItem extends StatelessWidget {
   const _NavTabItem({
+    super.key,
     required this.icon,
     required this.activeIcon,
     required this.label,
