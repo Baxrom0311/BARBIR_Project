@@ -14,6 +14,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tracing::{debug, info, warn};
 
 mod auth;
+mod cafe_screens;
 mod cafe_waiter;
 mod discovery;
 mod http_util;
@@ -245,6 +246,12 @@ async fn handle_http_connection(
         .to_string();
         write_json_response(&mut stream, 200, "OK", &body_json).await?;
         return Ok(());
+    }
+
+    // Kitchen screen / order board browser pages (cafe phase 4): their own per-shop key in the URL, never the
+    // phone's Bearer token. 404 while the module is off.
+    if path.starts_with("/cafe/") {
+        return cafe_screens::serve_screen_request(&mut stream, peer_ip, method, path, query, &db).await;
     }
 
     // Protected `/api/v1/*` endpoints: validate Bearer token

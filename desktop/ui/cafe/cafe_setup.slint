@@ -443,6 +443,46 @@ export component CafeSetup inherits Rectangle {
                             }
                             Text { text: "Soliq idorasi tasnifidan oling"; font-size: 11px; color: Theme.k-muted; wrap: word-wrap; }
                         }
+                        // Oshxona ekrani / "Buyurtma tayyor" tablosi manzillari (planshet / televizor brauzerida ochiladi).
+                        if CafeState.business-type != "shop" && (CafeState.screens-kds || CafeState.screens-board): VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "EKRAN MANZILLARI (BRAUZERDA OCHING)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
+                            if CafeState.screens-kds: Rectangle {
+                                height: 76px;
+                                border-radius: 12px;
+                                background: Theme.k-field-bg;
+                                VerticalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: "Oshxona ekrani (planshet)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; overflow: elide; }
+                                    Text { text: CafeState.kds-url; font-size: 14px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                                    Text { text: "?k=" + CafeState.screens-key-kds; font-size: 14px; font-weight: 800; color: #F97316; overflow: elide; }
+                                }
+                            }
+                            if CafeState.screens-board: Rectangle {
+                                height: 76px;
+                                border-radius: 12px;
+                                background: Theme.k-field-bg;
+                                VerticalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: "Buyurtma tayyor (televizor)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; overflow: elide; }
+                                    Text { text: CafeState.board-url; font-size: 14px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                                    Text { text: "?k=" + CafeState.screens-key-board; font-size: 14px; font-weight: 800; color: #F97316; overflow: elide; }
+                                }
+                            }
+                            Text {
+                                text: "Planshet / televizor kassa bilan bir Wi-Fi tarmog'ida bo'lsin. Modulni yoqqach SAQLASH ni bosing.";
+                                font-size: 11px;
+                                color: Theme.k-muted;
+                                wrap: word-wrap;
+                            }
+                            SmallButton { label: "Yangi kalit"; clicked => { CafeState.regen-screen-keys(); } }
+                        }
                         if ReceiptCfg.status != "": Text {
                             text: ReceiptCfg.status;
                             font-size: 11px;

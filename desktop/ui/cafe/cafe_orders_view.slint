@@ -81,6 +81,7 @@ export component CafeOrdersView inherits Rectangle {
                     Text { horizontal-stretch: 1; text: "TAOMLAR"; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
                     Text { width: 92px; text: "JAMI"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
                     Text { width: 92px; text: "OSHXONA"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                    if CafeState.prep-enabled: Text { width: 112px; text: "TAYYORLASH"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
                     Rectangle { width: 120px; }
                 }
             }
@@ -112,6 +113,28 @@ export component CafeOrdersView inherits Rectangle {
                                 alignment: center;
                                 StatusBadge { y: (parent.height - self.height) / 2; label: o.status-text; variant: o.status-variant; show-dot: true; }
                             }
+                            // Oshxona ekrani / tablo: tayyorlanmoqda -> "Tayyor", tayyor -> "Berildi" (planshetsiz ham ishlaydi).
+                            if CafeState.prep-enabled: Rectangle {
+                                width: 112px;
+                                height: 44px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 12px;
+                                background: o.prep == 1 ? Theme.k-green : (o.prep == 2 ? #F97316 : transparent);
+                                if o.prep == 1 || o.prep == 2: TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (o.prep == 1) { CafeState.prep-ready(o.sale-id); } else { CafeState.prep-served(o.sale-id); }
+                                    }
+                                }
+                                Text {
+                                    text: o.prep == 1 ? "Tayyor" : (o.prep == 2 ? "Berildi" : (o.prep == 3 ? "Berilgan" : "—"));
+                                    font-size: 14px;
+                                    font-weight: 800;
+                                    color: o.prep == 1 || o.prep == 2 ? #FFFFFF : Theme.k-muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
                             Rectangle {
                                 width: 120px;
                                 height: 44px;
@@ -135,7 +158,9 @@ export component CafeOrdersView inherits Rectangle {
 
             Text {
                 height: 32px;
-                text: "\"Oshxonaga\" — buyurtmani oshxona printeriga qayta chop etadi (narxsiz).";
+                text: CafeState.prep-enabled
+                    ? "\"Tayyor\" — tablo/ekranda tayyor deb chiqadi; \"Berildi\" — mijozga berildi. \"Oshxonaga\" — qayta chop (narxsiz)."
+                    : "\"Oshxonaga\" — buyurtmani oshxona printeriga qayta chop etadi (narxsiz).";
                 font-size: 11px;
                 color: Theme.k-muted;
                 horizontal-alignment: center;

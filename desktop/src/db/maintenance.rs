@@ -276,6 +276,7 @@ impl Database {
                 DELETE FROM cafe_waiter_requests;
                 DELETE FROM cafe_open_order_lines;
                 DELETE FROM cafe_open_orders;
+                DELETE FROM cafe_prep_tickets;
                 DELETE FROM sale_items;
                 DELETE FROM sold_markings;
                 DELETE FROM remote_markings;

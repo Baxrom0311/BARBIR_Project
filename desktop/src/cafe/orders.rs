@@ -250,7 +250,7 @@ pub fn insert_order_tx(
         )?;
     }
 
-    Ok(CafeOrderRecord {
+    let record = CafeOrderRecord {
         id,
         sale_id: sale_id.to_string(),
         order_no,
@@ -262,7 +262,10 @@ pub fn insert_order_tx(
         kitchen_status: "pending".into(),
         created_at: now.to_string(),
         lines,
-    })
+    };
+    // Kitchen screen / order board (phase 4): inert unless those modules are on; never fails the sale.
+    super::prep::on_paid_order_tx(tx, &record, meta.open_order_id.trim());
+    Ok(record)
 }
 
 const ORDER_COLS: &str = "id, sale_id, order_no, order_day, order_type, table_label, note,

@@ -13,6 +13,7 @@ pub mod modifiers;
 pub mod mxik;
 pub mod open_orders;
 pub mod orders;
+pub mod prep;
 pub mod recipes;
 pub mod schema;
 pub mod stations;
