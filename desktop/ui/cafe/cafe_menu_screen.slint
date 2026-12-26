@@ -28,6 +28,21 @@ component Seg inherits Rectangle {
     }
 }
 
+// Buyurtma turi segmenti (sarlavhada bir qatorda yoki tor holatda o'z qatorida).
+component OrderTypeSeg inherits Rectangle {
+    border-radius: 12px;
+    background: Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: Theme.k-border;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        Seg { label: "Shu yerda"; on: CafeState.order-type == "dine_in"; clicked => { CafeState.set-order-type("dine_in"); } }
+        Seg { label: "Olib ketish"; on: CafeState.order-type == "takeaway"; clicked => { CafeState.set-order-type("takeaway"); } }
+        if CafeState.delivery: Seg { label: "Yetkazish"; on: CafeState.order-type == "delivery"; clicked => { CafeState.set-order-type("delivery"); } }
+    }
+}
+
 component NoteChip inherits Rectangle {
     in property <string> label;
     callback clicked();
@@ -94,6 +109,10 @@ export component CafeMenuScreen inherits Rectangle {
 
     background: Theme.canvas-bg;
 
+    // Sarlavhadagi qo'shimcha tugmalar (oshxona xatosi, Stollar, Stop-list) va tor holat (pastdagi izohga qarang).
+    property <int> header-extras: (CafeState.kitchen-error != "" ? 1 : 0) + (CafeTablesState.enabled ? 1 : 0) + (CafeState.stop-list-enabled ? 1 : 0);
+    property <bool> header-crowded: CafeState.order-types ? root.header-extras >= 1 : root.header-extras >= 2;
+
     // Har safar ekran ochilganda (Sotuvga qaytish, Ombordan chiqish) menyu yangidan o'qiladi.
     init => { CafeState.reload-menu(); }
 
@@ -147,105 +166,110 @@ export component CafeMenuScreen inherits Rectangle {
             min-width: 300px;
             spacing: 8px;
 
-            HorizontalLayout {
-                height: 52px;
+            // Sarlavha. Kassa 1024px da o'rta ustun ~392px: buyurtma turi + hamma tugmalar bir qatorga sig'maydi.
+            // Tor holatda (buyurtma turi + kamida 1 qo'shimcha tugma, yoki turisiz 2+ qo'shimcha) buyurtma turi o'z
+            // qatorida, tugmalar pastda teng bo'linadi (eng yomon holat: 88 + 80 + 80 + 104 + 3*8 = 376px).
+            VerticalLayout {
                 spacing: 8px;
-                if CafeState.order-types: Rectangle {
-                    horizontal-stretch: 1;
-                    border-radius: 12px;
-                    background: Theme.k-key-bg;
-                    border-width: 1.5px;
-                    border-color: Theme.k-border;
-                    HorizontalLayout {
-                        padding: 3px;
-                        spacing: 3px;
-                        Seg { label: "Shu yerda"; on: CafeState.order-type == "dine_in"; clicked => { CafeState.set-order-type("dine_in"); } }
-                        Seg { label: "Olib ketish"; on: CafeState.order-type == "takeaway"; clicked => { CafeState.set-order-type("takeaway"); } }
-                        if CafeState.delivery: Seg { label: "Yetkazish"; on: CafeState.order-type == "delivery"; clicked => { CafeState.set-order-type("delivery"); } }
-                    }
-                }
-                if !CafeState.order-types: Text {
-                    horizontal-stretch: 1;
-                    text: "MENYU";
-                    font-size: 13px;
-                    font-weight: 800;
-                    color: Theme.k-muted;
-                    vertical-alignment: center;
-                }
-                // Oshxona cheki chiqmadi: keyingi muvaffaqiyatli chekkacha qizil belgi. Bosilsa — Buyurtmalar (qayta chop).
-                if CafeState.kitchen-error != "": Rectangle {
-                    width: 128px;
-                    border-radius: 12px;
-                    background: #DC2626;
-                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.open-orders(); } }
-                    Text {
-                        x: 8px;
-                        width: parent.width - 16px;
-                        height: parent.height;
-                        text: CafeState.kitchen-error;
-                        font-size: 12px;
-                        font-weight: 800;
-                        color: #FFFFFF;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                        overflow: elide;
-                    }
-                }
-                // Stollar (2-bosqich): xarita; kassada stol ochiq bo'lsa "STOL 5".
-                if CafeTablesState.enabled: Rectangle {
-                    width: 116px;
-                    border-radius: 12px;
-                    background: CafeTablesState.bound-label != "" ? #F59E0B : Theme.k-key-bg;
-                    border-width: 1.5px;
-                    border-color: CafeTablesState.bound-label != "" ? #F59E0B : Theme.k-border;
-                    TouchArea { mouse-cursor: pointer; clicked => { CafeTablesState.open-map(); } }
-                    Text {
-                        x: 6px;
-                        width: parent.width - 12px;
-                        height: parent.height;
-                        text: CafeTablesState.bound-label != "" ? "STOL " + CafeTablesState.bound-label : "Stollar";
-                        font-size: 14px;
-                        font-weight: 800;
-                        color: CafeTablesState.bound-label != "" ? #FFFFFF : Theme.k-text;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-                // Stop-list rejimi: plitkaga bosish = "TUGADI" / qaytarish. Yana bosilsa — oddiy sotuv.
-                if CafeState.stop-list-enabled: Rectangle {
-                    width: 92px;
-                    border-radius: 12px;
-                    background: CafeState.stop-mode ? #DC2626 : Theme.k-key-bg;
-                    border-width: 1.5px;
-                    border-color: CafeState.stop-mode ? #DC2626 : Theme.k-border;
-                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.stop-mode = !CafeState.stop-mode; } }
-                    Text {
-                        x: 6px;
-                        width: parent.width - 12px;
-                        height: parent.height;
-                        text: CafeState.stop-mode ? "Tayyor" : "Stop-list";
+
+                if CafeState.order-types && root.header-crowded: OrderTypeSeg { height: 52px; }
+
+                HorizontalLayout {
+                    height: root.header-crowded ? 48px : 52px;
+                    spacing: 8px;
+                    if CafeState.order-types && !root.header-crowded: OrderTypeSeg { horizontal-stretch: 1; }
+                    if !CafeState.order-types && !root.header-crowded: Text {
+                        horizontal-stretch: 1;
+                        text: "MENYU";
                         font-size: 13px;
                         font-weight: 800;
-                        color: CafeState.stop-mode ? #FFFFFF : Theme.k-text;
-                        horizontal-alignment: center;
+                        color: Theme.k-muted;
                         vertical-alignment: center;
-                        overflow: elide;
                     }
-                }
-                Rectangle {
-                    width: 132px;
-                    border-radius: 12px;
-                    background: Theme.k-key-bg;
-                    border-width: 1.5px;
-                    border-color: Theme.k-border;
-                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.open-orders(); } }
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 6px;
-                        Icon { name: "receipt"; size: 16px; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
-                        Text { text: "Buyurtmalar"; font-size: 13px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                    // Oshxona cheki chiqmadi: keyingi muvaffaqiyatli chekkacha qizil belgi. Bosilsa — Buyurtmalar (qayta chop).
+                    if CafeState.kitchen-error != "": Rectangle {
+                        min-width: root.header-crowded ? 88px : 128px;
+                        max-width: root.header-crowded ? 100000px : 128px;
+                        horizontal-stretch: root.header-crowded ? 1 : 0;
+                        border-radius: 12px;
+                        background: #DC2626;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeState.open-orders(); } }
+                        Text {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height;
+                            text: CafeState.kitchen-error;
+                            font-size: root.header-crowded ? 11px : 12px;
+                            font-weight: 800;
+                            color: #FFFFFF;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            overflow: elide;
+                        }
+                    }
+                    // Stollar (2-bosqich): xarita; kassada stol ochiq bo'lsa "STOL 5".
+                    if CafeTablesState.enabled: Rectangle {
+                        min-width: root.header-crowded ? 80px : 116px;
+                        max-width: root.header-crowded ? 100000px : 116px;
+                        horizontal-stretch: root.header-crowded ? 1 : 0;
+                        border-radius: 12px;
+                        background: CafeTablesState.bound-label != "" ? #F59E0B : Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: CafeTablesState.bound-label != "" ? #F59E0B : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeTablesState.open-map(); } }
+                        Text {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height;
+                            text: CafeTablesState.bound-label != "" ? "STOL " + CafeTablesState.bound-label : "Stollar";
+                            font-size: 14px;
+                            font-weight: 800;
+                            color: CafeTablesState.bound-label != "" ? #FFFFFF : Theme.k-text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    // Stop-list rejimi: plitkaga bosish = "TUGADI" / qaytarish. Yana bosilsa — oddiy sotuv.
+                    if CafeState.stop-list-enabled: Rectangle {
+                        min-width: root.header-crowded ? 80px : 92px;
+                        max-width: root.header-crowded ? 100000px : 92px;
+                        horizontal-stretch: root.header-crowded ? 1 : 0;
+                        border-radius: 12px;
+                        background: CafeState.stop-mode ? #DC2626 : Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: CafeState.stop-mode ? #DC2626 : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeState.stop-mode = !CafeState.stop-mode; } }
+                        Text {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height;
+                            text: CafeState.stop-mode ? "Tayyor" : "Stop-list";
+                            font-size: 13px;
+                            font-weight: 800;
+                            color: CafeState.stop-mode ? #FFFFFF : Theme.k-text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle {
+                        min-width: root.header-crowded ? 104px : 132px;
+                        max-width: root.header-crowded ? 100000px : 132px;
+                        horizontal-stretch: root.header-crowded ? 1 : 0;
+                        border-radius: 12px;
+                        background: Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeState.open-orders(); } }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            // tor holatda faqat matn (ikonka joy oladi)
+                            if !root.header-crowded: Icon { name: "receipt"; size: 16px; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                            Text { text: "Buyurtmalar"; font-size: 13px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                        }
                     }
                 }
             }
