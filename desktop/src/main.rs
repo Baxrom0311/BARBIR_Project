@@ -33,8 +33,8 @@ use crate::db::sales::{CheckoutInput, CheckoutItemInput, PaymentMethod, SaleReco
 use crate::db::{format_stock_packs, format_tashkent_time, format_uzs, Database};
 use crate::hardware::keyboard::{
     disable_edge_gestures_for_current_app, enforce_frameless_window_for_current_app,
-    get_windows_touch_keyboard_height_px, open_windows_touch_keyboard, send_backspace, send_enter,
-    send_select_all_and_delete, send_unicode_text,
+    kick_keyboard_guard, send_backspace, send_enter, send_select_all_and_delete, send_unicode_text,
+    spawn_keyboard_guard,
 };
 use crate::hardware::printer::{
     build_price_tag_tspl, build_receipt_escpos, build_shift_report_escpos, check_printer_online,

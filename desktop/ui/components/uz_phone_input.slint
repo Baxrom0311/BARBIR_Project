@@ -110,7 +110,17 @@ export component UzPhoneInput inherits Rectangle {
                 vertical-alignment: center;
                 single-line: true;
                 accepted => { root.accepted(); }
-                changed has-focus => { if (self.has-focus) { KeyboardCtl.numeric = true; KeyboardCtl.open = true; } root.focus-changed(self.has-focus); }
+                changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+                changed has-focus => {
+                    if (self.has-focus) {
+                        KeyboardCtl.field-label = "Telefon (+998)";
+                        KeyboardCtl.field-value = self.text;
+                        KeyboardCtl.field-secret = false;
+                        KeyboardCtl.numeric = true;
+                        KeyboardCtl.open = true;
+                    }
+                    root.focus-changed(self.has-focus);
+                }
             }
         }
 

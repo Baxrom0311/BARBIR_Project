@@ -1,5 +1,5 @@
 // Cashier chrome from the approved boards: left CHEKLAR column (K1), slim top bar and the ☰ menu (K4).
-import { Theme, HeldCartRow } from "../theme.slint";
+import { Theme, HeldCartRow, KeyboardCtl } from "../theme.slint";
 import { Icon } from "icons.slint";
 
 // Two bars = "on hold" (the ⏸ glyph is missing in Windows fonts).
@@ -204,9 +204,18 @@ export component KassaTopbar inherits Rectangle {
                 single-line: true;
                 accepted => { root.search-submitted(self.text); }
                 edited => { root.search-changed(self.text); }
+                changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
             }
             // A tap on the field opens the on-screen keyboard (the touch cashier has no other keyboard)
-            TouchArea { clicked => { search-input.focus(); root.search-tapped(); } }
+            TouchArea {
+                clicked => {
+                    search-input.focus();
+                    KeyboardCtl.field-label = "Qidiruv / shtrix-kod";
+                    KeyboardCtl.field-value = search-input.text;
+                    KeyboardCtl.field-secret = false;
+                    root.search-tapped();
+                }
+            }
         }
 
         // Only when something needs attention: a hardware problem or a newer version.
@@ -571,6 +580,18 @@ export component OmborTopbar inherits Rectangle {
                 font-size: 14px; color: Theme.k-text; vertical-alignment: center; single-line: true;
                 accepted => { root.search-submitted(self.text); }
                 edited => { root.search-changed(self.text); }
+                changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+            }
+            // A tap on the field opens the on-screen keyboard (a scanner focuses it by code and never opens it)
+            TouchArea {
+                clicked => {
+                    search-input.focus();
+                    KeyboardCtl.field-label = "Qidiruv / shtrix-kod";
+                    KeyboardCtl.field-value = search-input.text;
+                    KeyboardCtl.field-secret = false;
+                    KeyboardCtl.numeric = false;
+                    KeyboardCtl.open = true;
+                }
             }
         }
         if root.update-version != "" && root.show-update: Rectangle {

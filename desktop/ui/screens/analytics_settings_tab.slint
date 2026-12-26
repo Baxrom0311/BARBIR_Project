@@ -79,8 +79,12 @@ component SField inherits VerticalLayout {
             text <=> root.value;
             input-type: root.secret ? InputType.password : InputType.text;
             font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
+            changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
             changed has-focus => {
                 if (self.has-focus) {
+                    KeyboardCtl.field-label = root.label;
+                    KeyboardCtl.field-value = self.text;
+                    KeyboardCtl.field-secret = root.secret;
                     KeyboardCtl.numeric = root.numeric;
                     KeyboardCtl.open = true;
                     root.focused(root.absolute-position.y);
@@ -325,8 +329,12 @@ export component SettingsTab inherits Rectangle {
                                             st-pin-in := TextInput {
                                                 width: parent.width; height: parent.height; text <=> root.set-new-pin; input-type: InputType.password;
                                                 color: #C2410C; font-size: 15px; font-weight: 800; vertical-alignment: center; single-line: true;
+                                                changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
                                                 changed has-focus => {
                                                     if (self.has-focus) {
+                                                        KeyboardCtl.field-label = "Yangi PIN";
+                                                        KeyboardCtl.field-value = self.text;
+                                                        KeyboardCtl.field-secret = true;
                                                         KeyboardCtl.numeric = true;
                                                         KeyboardCtl.open = true;
                                                         root.reveal(self.absolute-position.y);

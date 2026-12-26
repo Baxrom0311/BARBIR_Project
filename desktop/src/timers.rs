@@ -17,6 +17,10 @@ pub(crate) struct UiTimers {
 }
 
 pub(crate) fn start(ui: &MainWindow, state: &Rc<RefCell<AppState>>) -> UiTimers {
+    // The Windows touch keyboard must never appear (only our in-app keyboard is allowed): auto-invoke off
+    // in HKCU + a small background guard that hides TabTip / TextInputHost / osk if one shows up anyway.
+    spawn_keyboard_guard();
+
     // 11c. Ultra-fast Native Splash Driver (~420ms total) — STOPS ITSELF COMPLETELY after boot (0% idle CPU!)
     let splash_timer = Rc::new(Timer::default());
     {
@@ -70,15 +74,6 @@ pub(crate) fn start(ui: &MainWindow, state: &Rc<RefCell<AppState>>) -> UiTimers 
                         *styled_rc.borrow_mut() = true;
                         info!("To'liq ekran monoblok kiosk rejimi va Edge Gesture himoyasi yoqildi");
                     }
-                }
-
-                // Automatically lift the entire POS UI above Windows' native Touch Keyboard
-                // (TabTip / TextInputHost / osk.exe) whenever Windows opens it on a touchscreen monoblock!
-                let scale = ui.window().scale_factor().max(1.0);
-                let kb_px = get_windows_touch_keyboard_height_px();
-                let kb_logical = if kb_px > 0 { (kb_px as f32) / scale } else { 0.0 };
-                if (ui.get_os_keyboard_height() - kb_logical).abs() > 2.0 {
-                    ui.set_os_keyboard_height(kb_logical);
                 }
 
                 let mut st = st_rc.borrow_mut();

@@ -414,8 +414,15 @@ export component LoginScreen inherits Rectangle {
                                 text <=> root.owner-name;
                                 color: #0F172A; font-size: 14px; font-weight: 700;
                                 vertical-alignment: center; single-line: true;
+                                changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
                                 changed has-focus => {
-                                    if (self.has-focus) { KeyboardCtl.numeric = false; KeyboardCtl.open = true; }
+                                    if (self.has-focus) {
+                                        KeyboardCtl.field-label = "Ismingiz";
+                                        KeyboardCtl.field-value = self.text;
+                                        KeyboardCtl.field-secret = false;
+                                        KeyboardCtl.numeric = false;
+                                        KeyboardCtl.open = true;
+                                    }
                                     if (self.has-focus && root.keyboard-open) { login-flick.content-y = 0px; }
                                 }
                             }
@@ -478,8 +485,15 @@ export component LoginScreen inherits Rectangle {
                                 input-type: InputType.password;
                                 color: #0F172A; font-size: 14px; font-weight: 700;
                                 vertical-alignment: center; single-line: true;
+                                changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
                                 changed has-focus => {
-                                    if (self.has-focus) { KeyboardCtl.numeric = true; KeyboardCtl.open = true; }
+                                    if (self.has-focus) {
+                                        KeyboardCtl.field-label = "Aktivatsiya kodi";
+                                        KeyboardCtl.field-value = self.text;
+                                        KeyboardCtl.field-secret = true;
+                                        KeyboardCtl.numeric = true;
+                                        KeyboardCtl.open = true;
+                                    }
                                     if (self.has-focus && root.keyboard-open) { login-flick.content-y = Math.min(0px, login-flick.height - login-form-col.preferred-height); }
                                 }
                                 accepted => { root.submit-login(); }

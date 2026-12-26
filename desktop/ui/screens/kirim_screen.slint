@@ -1,4 +1,4 @@
-import { Theme, SupplierRow, KirimLineRow, KirimPickRow } from "../theme.slint";
+import { Theme, SupplierRow, KirimLineRow, KirimPickRow, KeyboardCtl } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { Th, FieldInput, ChipBtn, BoardBtn, BoardCard } from "../components/ombor_form.slint";
 
@@ -130,7 +130,19 @@ export component KirimScreen inherits Rectangle {
                             font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
                             edited => { root.search-changed(self.text); }
                             accepted => { root.search-submitted(self.text); }
+                            changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
                             changed has-focus => { if (self.has-focus) { root.active = -1; } }
+                        }
+                        // A tap opens the on-screen keyboard (a scanner focuses the field by code and never opens it)
+                        TouchArea {
+                            clicked => {
+                                search-input.focus();
+                                KeyboardCtl.field-label = "Tovar qidirish";
+                                KeyboardCtl.field-value = search-input.text;
+                                KeyboardCtl.field-secret = false;
+                                KeyboardCtl.numeric = false;
+                                KeyboardCtl.open = true;
+                            }
                         }
                     }
 
