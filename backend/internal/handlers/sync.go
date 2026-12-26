@@ -112,6 +112,10 @@ type API struct {
 	touched      map[string]time.Time
 	legacyMu     sync.Mutex
 	legacySeen   map[string]time.Time
+
+	// Public QR menu (qrmenu.go): rendered-page cache and the per-IP miss limiter.
+	qrMenuInit sync.Once
+	qrMenu     *qrMenuCache
 }
 
 func (a *API) Routes() http.Handler {
@@ -132,6 +136,7 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("GET /{$}", a.handleRoot)
 	mux.HandleFunc("GET /health", a.handleHealth)
 	mux.HandleFunc("GET /pair", a.handlePairingPage)
+	mux.HandleFunc("GET /menu/{token}", a.handleQRMenu)
 	mux.HandleFunc("GET /api/v1/pairing", a.requireAuth(a.handlePairingJSON))
 	mux.HandleFunc("POST /api/v1/sync/push", a.requireAuth(a.handleSyncPush))
 	mux.HandleFunc("GET /api/v1/sync/pull", a.requireAuth(a.handleSyncPull))

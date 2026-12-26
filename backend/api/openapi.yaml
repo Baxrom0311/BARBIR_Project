@@ -130,6 +130,64 @@ paths:
           description: QR generation failed (plain text).
           content:
             text/plain: {schema: {type: string}}
+  /menu/{token}:
+    get:
+      tags: [Service]
+      summary: Public QR menu (HTML, or JSON with a `.json` suffix)
+      description: |
+        Read-only guest menu of a fast-food / cafe shop, opened by scanning the QR code the kassa prints
+        (cafe module `qr_menu`). No auth: `token` is the random per-shop key the kassa syncs as the `cafe_config`
+        entity kind `qr_menu` (key `menu`, data `{token, title}`); rotating it on the kassa invalidates old QR codes.
+        `/menu/{token}` answers a small self-contained HTML page (no scripts, no external resources, light/dark by
+        `prefers-color-scheme`); `/menu/{token}.json` answers the same menu as JSON. Shows only active, priced products
+        that are visible in the menu, by category; stop-listed dishes have `available: false` ("Hozir yo'q"). Never
+        contains cost prices, stock, suppliers or ids. `Cache-Control: public, max-age=60`; the server also caches each
+        page for 30 s and limits cache misses to 60 per client IP and minute.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: 22..64 characters of A-Z a-z 0-9 _ -, optionally followed by `.json`.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The menu.
+          content:
+            text/html: {schema: {type: string}}
+            application/json:
+              schema:
+                type: object
+                properties:
+                  title: {type: string}
+                  categories:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              name: {type: string}
+                              price_uzs: {type: integer, format: int64}
+                              unit: {type: string, description: "kg | litr | metr; absent for pieces"}
+                              available: {type: boolean}
+                              description: {type: string, description: "A combo's default components"}
+        "404":
+          description: Unknown or rotated token, or the shop switched the QR menu off / is not a cafe (Uzbek HTML page or JSON error).
+          content:
+            text/html: {schema: {type: string}}
+        "429":
+          description: Too many cache misses from this IP (Retry-After 60).
+          content:
+            text/html: {schema: {type: string}}
+        "503":
+          description: Database unavailable.
+          content:
+            text/html: {schema: {type: string}}
   /api/v1/pairing:
     get:
       tags: [Sync]
