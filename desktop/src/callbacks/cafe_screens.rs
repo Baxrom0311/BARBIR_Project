@@ -35,6 +35,18 @@ fn show_urls(ui: &MainWindow, kds_key: &str, board_key: &str) {
     g.set_board_url(format!("{base}/cafe/board").into());
     g.set_screens_key_kds(kds_key.into());
     g.set_screens_key_board(board_key.into());
+    // QR: planshet / televizor kamerasi bilan skanerlanadi (to'liq manzil kalit bilan). Xato bo'lsa bo'sh rasm.
+    let qr = |url: String| crate::pairing::render_qr_slint_image(&url, SCREEN_QR_PX).unwrap_or_default();
+    g.set_kds_qr(qr(screen_url(&base, "/cafe/kds", kds_key)));
+    g.set_board_qr(qr(screen_url(&base, "/cafe/board", board_key)));
+}
+
+/// Pixel size the screen QR codes are rendered at (shown 132px, pixelated).
+const SCREEN_QR_PX: u32 = 160;
+
+/// Full screen address with its key (what the QR code holds): `http://ip:8080/cafe/kds?k=KEY`.
+fn screen_url(base: &str, path: &str, key: &str) -> String {
+    format!("{}{path}?k={}", base.trim_end_matches('/'), key.trim())
 }
 
 /// Bugungi buyurtma (sale id) uchun tayyorlash amali; ro'yxat yangilanadi.
@@ -106,4 +118,18 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screen_url_matches_the_two_line_text_and_renders_as_qr() {
+        let url = screen_url("http://192.168.1.10:8080/", "/cafe/kds", " abc123 ");
+        assert_eq!(url, "http://192.168.1.10:8080/cafe/kds?k=abc123");
+        assert_eq!(screen_url("http://10.0.0.2:8080", "/cafe/board", "k9"), "http://10.0.0.2:8080/cafe/board?k=k9");
+        let img = crate::pairing::render_qr_slint_image(&url, SCREEN_QR_PX).expect("qr");
+        assert!(img.size().width >= SCREEN_QR_PX / 2);
+    }
 }

@@ -105,6 +105,9 @@ export global CafeState {
     in-out property <string> board-url: "";
     in-out property <string> screens-key-kds: "";
     in-out property <string> screens-key-board: "";
+    // QR of the full address (kalit bilan): planshet / televizor kamerasi bilan skanerlanadi.
+    in-out property <image> kds-qr;
+    in-out property <image> board-qr;
     callback regen-screen-keys();
 
     // Biznes turi va modullar

@@ -448,31 +448,77 @@ export component CafeSetup inherits Rectangle {
                             spacing: 6px;
                             Text { text: "EKRAN MANZILLARI (BRAUZERDA OCHING)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
                             if CafeState.screens-kds: Rectangle {
-                                height: 76px;
+                                height: 220px;
                                 border-radius: 12px;
                                 background: Theme.k-field-bg;
                                 VerticalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 12px;
-                                    alignment: center;
+                                    padding: 12px;
                                     spacing: 2px;
                                     Text { text: "Oshxona ekrani (planshet)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; overflow: elide; }
                                     Text { text: CafeState.kds-url; font-size: 14px; font-weight: 800; color: Theme.k-text; overflow: elide; }
                                     Text { text: "?k=" + CafeState.screens-key-kds; font-size: 14px; font-weight: 800; color: #F97316; overflow: elide; }
+                                    HorizontalLayout {
+                                        padding-top: 6px;
+                                        spacing: 10px;
+                                        // oq fon: QR qorong'i rejimda ham o'qiladi
+                                        Rectangle {
+                                            width: 132px;
+                                            height: 132px;
+                                            background: #FFFFFF;
+                                            border-radius: 6px;
+                                            Image {
+                                                width: 132px;
+                                                height: 132px;
+                                                source: CafeState.kds-qr;
+                                                image-fit: contain;
+                                                image-rendering: pixelated;
+                                            }
+                                        }
+                                        Text {
+                                            vertical-alignment: center;
+                                            text: "Kamera bilan skanerlang: manzil o'zi ochiladi";
+                                            font-size: 11px;
+                                            color: Theme.k-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
                                 }
                             }
                             if CafeState.screens-board: Rectangle {
-                                height: 76px;
+                                height: 220px;
                                 border-radius: 12px;
                                 background: Theme.k-field-bg;
                                 VerticalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 12px;
-                                    alignment: center;
+                                    padding: 12px;
                                     spacing: 2px;
                                     Text { text: "Buyurtma tayyor (televizor)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; overflow: elide; }
                                     Text { text: CafeState.board-url; font-size: 14px; font-weight: 800; color: Theme.k-text; overflow: elide; }
                                     Text { text: "?k=" + CafeState.screens-key-board; font-size: 14px; font-weight: 800; color: #F97316; overflow: elide; }
+                                    HorizontalLayout {
+                                        padding-top: 6px;
+                                        spacing: 10px;
+                                        // oq fon: QR qorong'i rejimda ham o'qiladi
+                                        Rectangle {
+                                            width: 132px;
+                                            height: 132px;
+                                            background: #FFFFFF;
+                                            border-radius: 6px;
+                                            Image {
+                                                width: 132px;
+                                                height: 132px;
+                                                source: CafeState.board-qr;
+                                                image-fit: contain;
+                                                image-rendering: pixelated;
+                                            }
+                                        }
+                                        Text {
+                                            vertical-alignment: center;
+                                            text: "Kamera bilan skanerlang: manzil o'zi ochiladi";
+                                            font-size: 11px;
+                                            color: Theme.k-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
                                 }
                             }
                             Text {
