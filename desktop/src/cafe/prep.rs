@@ -113,6 +113,24 @@ pub struct PrepLine {
     /// An option of a modifier group: shown as `+ Pishloq x1` under the dish above it.
     #[serde(default)]
     pub modifier: bool,
+    /// Combo: what goes into it, pieces for the whole line (like the paper ticket's `- Cola x2`). Empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<PrepComponent>,
+}
+
+/// One combo component under a ticket line: `qty` = pieces for the whole line (per-combo pieces x combos).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrepComponent {
+    pub name: String,
+    pub qty: i64,
+}
+
+/// The components of a combo line as the kitchen paper ticket counts them ([`super::combos::kitchen_component_line`]).
+fn prep_components(components: &[super::combos::ComboComponentLine], kitchen_qty: i64) -> Vec<PrepComponent> {
+    components
+        .iter()
+        .map(|c| PrepComponent { name: c.name.trim().to_string(), qty: c.qty.max(1).saturating_mul(kitchen_qty.max(0)) })
+        .collect()
 }
 
 /// Ticket lines of a kitchen record: only lines with something for the kitchen, quantities = what the paper prints.
@@ -126,6 +144,7 @@ pub fn ticket_lines(order: &CafeOrderRecord, modifiers: &HashSet<String>) -> Vec
             qty: l.kitchen_qty(),
             note: l.note.trim().to_string(),
             modifier: modifiers.contains(&l.product_id),
+            components: prep_components(&l.components, l.kitchen_qty()),
         })
         .collect()
 }
@@ -274,6 +293,9 @@ pub struct KdsLine {
     pub note: String,
     pub modifier: bool,
     pub struck: bool,
+    /// Combo components (shown smaller under the combo line); omitted from the JSON when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<PrepComponent>,
 }
 
 /// A ready ticket in the kitchen screen's "Tayyor" strip.
@@ -388,7 +410,15 @@ impl Database {
                     lines: lines
                         .into_iter()
                         .enumerate()
-                        .map(|(i, l)| KdsLine { i, name: l.name, qty: l.qty, note: l.note, modifier: l.modifier, struck: struck.contains(&i) })
+                        .map(|(i, l)| KdsLine {
+                            i,
+                            name: l.name,
+                            qty: l.qty,
+                            note: l.note,
+                            modifier: l.modifier,
+                            struck: struck.contains(&i),
+                            components: l.components,
+                        })
                         .collect(),
                 });
             }
@@ -633,6 +663,49 @@ mod tests {
         let mods: HashSet<String> = HashSet::from(["p-Pishloq".to_string()]);
         let lines = ticket_lines(&o, &mods);
         assert_eq!(lines.iter().map(|l| l.modifier).collect::<Vec<_>>(), vec![false, true]);
+    }
+
+    #[test]
+    fn combo_components_follow_the_line_like_the_paper_ticket() {
+        use crate::cafe::combos::ComboComponentLine;
+        let comp = |name: &str, qty: i64| ComboComponentLine { product_id: format!("p-{name}"), name: name.into(), qty };
+        let mut combo = line("Kombo 1", 3, true, 1);
+        combo.components = vec![comp("Burger", 1), comp(" Cola ", 2)];
+        let o = record("o", 1, "2030-01-02T08:00:00Z", vec![combo, line("Lavash", 1, true, 0)]);
+        let lines = ticket_lines(&o, &HashSet::new());
+        // 2 combos still to cook: 2 burgers, 4 colas (same numbers as kitchen_component_line)
+        assert_eq!(
+            lines[0].components,
+            vec![PrepComponent { name: "Burger".into(), qty: 2 }, PrepComponent { name: "Cola".into(), qty: 4 }]
+        );
+        assert!(lines[1].components.is_empty());
+        // stored JSON of a plain line is unchanged (no `components` key)
+        let raw = serde_json::to_value(&lines[1]).unwrap();
+        assert!(raw.get("components").is_none());
+        let old: PrepLine = serde_json::from_str(r#"{"name":"Somsa","qty":1}"#).unwrap();
+        assert!(old.components.is_empty(), "tickets stored before combos still load");
+    }
+
+    #[test]
+    fn combo_components_reach_the_kitchen_screen_for_paid_orders_and_table_rounds() {
+        use crate::cafe::combos::ComboComponentLine;
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, true, true);
+        let now = now_iso();
+        let comps = vec![ComboComponentLine { product_id: "p-b".into(), name: "Burger".into(), qty: 1 }];
+        let mut combo = line("Kombo", 2, true, 0);
+        combo.components = comps.clone();
+        paid(&db, &record("o1", 5, &now, vec![combo.clone()]));
+        let mut round = record("open-1", 0, &now, vec![combo]);
+        round.table_label = "3".into();
+        db.cafe_prep_add_round(&round, false).unwrap().expect("round ticket");
+        let view = db.cafe_prep_kds(&now).unwrap();
+        assert_eq!(view.tickets.len(), 2);
+        for t in &view.tickets {
+            assert_eq!(t.lines[0].components, vec![PrepComponent { name: "Burger".into(), qty: 2 }], "{}", t.heading);
+            let json = serde_json::to_value(&t.lines[0]).unwrap();
+            assert_eq!(json["components"][0]["qty"], 2);
+        }
     }
 
     #[test]

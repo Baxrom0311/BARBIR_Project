@@ -212,6 +212,7 @@ html,body{margin:0;padding:0;background:#09090B;color:#F4F4F5;font-family:Arial,
 .ln .q{display:inline-block;min-width:44px;color:#F97316}
 .ln.mod{padding:6px 14px 6px 58px;font-size:19px;color:#D4D4D8}
 .ln .nt{display:block;font-size:18px;color:#FBBF24;margin-top:4px}
+.ln .cp{display:block;font-size:19px;color:#D4D4D8;padding-left:44px;margin-top:2px}
 .ln.st{text-decoration:line-through;opacity:.35}
 .on{padding:10px 14px;font-size:18px;color:#FBBF24;font-weight:bold}
 .btn{display:block;margin:10px;height:64px;line-height:64px;text-align:center;border-radius:10px;background:#10B981;color:#fff;font-size:26px;font-weight:bold;cursor:pointer}
@@ -251,7 +252,7 @@ function fmt(sec){sec=Math.max(0,Math.floor(sec));var m=Math.floor(sec/60),s=sec
 function cls(sec){return sec>=RED?'red':(sec>=AMBER?'amber':'');}
 function msg(t){var e=$('msg');if(t){e.innerHTML=esc(t);e.style.display='block';}else{e.style.display='none';}}
 function render(d){
-  var h=[],i,j,t,l;
+  var h=[],i,j,k,t,l;
   for(i=0;i<d.tickets.length;i++){
     t=d.tickets[i];
     h.push('<div class="card '+cls(t.age_sec)+'" id="c_'+esc(t.id)+'"><div class="hd"><span class="tm" id="t_'+esc(t.id)+'">'+fmt(t.age_sec)+'</span>');
@@ -262,6 +263,7 @@ function render(d){
       h.push('<div class="ln'+(l.modifier?' mod':'')+(l.struck?' st':'')+'" data-act="strike" data-t="'+esc(t.id)+'" data-i="'+l.i+'">');
       if(l.modifier){h.push('+ '+esc(l.name)+' x'+l.qty);}else{h.push('<span class="q">'+l.qty+'&times;</span> '+esc(l.name));}
       if(l.note){h.push('<span class="nt">! '+esc(l.note)+'</span>');}
+      if(l.components){for(k=0;k<l.components.length;k++){h.push('<span class="cp">- '+esc(l.components[k].name)+' x'+l.components[k].qty+'</span>');}}
       h.push('</div>');
     }
     if(t.note){h.push('<div class="on">Izoh: '+esc(t.note)+'</div>');}
