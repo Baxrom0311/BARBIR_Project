@@ -125,7 +125,16 @@ func TestLicenseLifecycle(t *testing.T) {
 		t.Fatalf("claims: %+v %v", claims, err)
 	}
 	// tampered token fails
-	if _, err := Verify(pub, res.Token[:len(res.Token)-3]+"AAA"); err == nil {
+	// Flip one character in the middle of the signature (its last 2 chars may only carry padding bits, so
+	// replacing the tail with a fixed string could leave the decoded signature unchanged and the test flaky).
+	tampered := []byte(res.Token)
+	mid := len(tampered) - 20
+	if tampered[mid] == 'A' {
+		tampered[mid] = 'B'
+	} else {
+		tampered[mid] = 'A'
+	}
+	if _, err := Verify(pub, string(tampered)); err == nil {
 		t.Fatal("tampered signature accepted")
 	}
 	otherPub, _, _ := ed25519.GenerateKey(nil)
