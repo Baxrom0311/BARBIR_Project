@@ -190,7 +190,9 @@ Cashback by customer phone (module switch `loyalty` in the cafe feature profile;
 - Bonus paid is a DISCOUNT of the sale: it is inside `sales.discount_uzs` (the sale payload has no loyalty field), so revenue,
   shift money and fiscal totals only contain money really received.
 - Read: `GET /api/v1/loyalty/{phone}` (Bearer, any phone spelling) -> `{phone, balance, entries[20 newest]}`; Telegram
-  `/bonus <telefon>`. In the tenant backup (`loyalty_entries`), not in `restore/snapshot` sections.
+  `/bonus <telefon>`. In the tenant backup (`loyalty_entries`) and in the `loyalty` restore snapshot section. A kassa
+  finishing own-event recovery also imports that section once (`INSERT OR IGNORE`, never queued; old servers answer 400 and
+  are skipped), so a restored kassa gets every phone's balance back even when ledger events are gone from the log.
 
 ## Applying remote events on a kassa (desktop)
 Idempotent by `event_id` (table of applied ids, shared with events that came from phones over LAN so
@@ -311,7 +313,7 @@ Events accepted before migration 007 are projected once at start-up from
   database does not respond.
 
 ## Restore snapshot: `GET /api/v1/restore/snapshot`
-Auth: shop Bearer + `X-Device-ID` (licence / device rules as for pull). Query: `section` = `products|customers|suppliers|sales|shifts|cash_ops|cafe_config`,
+Auth: shop Bearer + `X-Device-ID` (licence / device rules as for pull). Query: `section` = `products|customers|suppliers|sales|shifts|cash_ops|cafe_config|loyalty`,
 `kassa_no` (required for `sales` and `shifts`; their rows carry the kassa that issued them), `cursor` (opaque, from the previous
 page), `limit` (default 200, max 500). Reply `{"section","items":[...],"next_cursor":"","more":bool,"server_time"}`; call again
 with `next_cursor` while `more` is true. Keyset pagination: stable while new events arrive. Item shapes mirror the event
@@ -319,6 +321,7 @@ payloads (see `SnapshotPage` in `backend/api/openapi.yaml`): `sales` = the `sale
 `shift_close` payload + `kassa_no`, `products` = `product_upsert` payload + current `stock_qty`, `customers`/`suppliers` = party
 objects (`record: customer|supplier`, balance in `debt_uzs`) followed by their ledger lines (`record: customer_debt_tx|supplier_tx`),
 `cafe_config` = `cafe_config` event payloads (current state per entity, deletions as `data: null`, dependency ordered).
+`loyalty` = `loyalty_entry` payloads of the whole shop (ordered by id, empty when loyalty was never used).
 A restoring kassa should apply `customers`/`suppliers` as authoritative balances (set, do not replay on top of existing data).
 
 ## Daily per-tenant backup and `tenantrestore`

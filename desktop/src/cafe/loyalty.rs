@@ -244,6 +244,12 @@ pub(crate) fn refund_tx(conn: &Connection, sale_id: &str, now: &str) -> DbResult
 /// Pulled `loyalty_entry` (another kassa of the shop): stored once (`INSERT OR IGNORE` on the id and on
 /// (sale_id, kind, phone)), never queued again. Stored whatever the local switch says, so balances converge.
 pub(crate) fn apply_remote(conn: &Connection, payload: &serde_json::Value) -> DbResult<RemoteOutcome> {
+    insert_remote(conn, payload)?;
+    Ok(RemoteOutcome::Applied { catalog_changed: false, warnings: Vec::new() })
+}
+
+/// Validates and `INSERT OR IGNORE`s one remote ledger line; true when it was new locally.
+fn insert_remote(conn: &Connection, payload: &serde_json::Value) -> DbResult<bool> {
     let e: LoyaltyEntry = serde_json::from_value(payload.clone())
         .map_err(|err| DbError::Validation(format!("loyalty_entry: {err}")))?;
     let id = e.id.trim();
@@ -261,12 +267,12 @@ pub(crate) fn apply_remote(conn: &Connection, payload: &serde_json::Value) -> Db
     }
     let phone = normalize_phone(&e.phone).map_err(|err| DbError::Validation(format!("loyalty_entry: {err}")))?;
     let created = crate::db::remote::clamp_remote_timestamp(&e.created_at, &now_iso());
-    conn.execute(
+    let n = conn.execute(
         "INSERT OR IGNORE INTO cafe_loyalty_entries (id, phone, delta, sale_id, kind, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![id, phone, e.delta, e.sale_id.trim(), e.kind, created],
     )?;
-    Ok(RemoteOutcome::Applied { catalog_changed: false, warnings: Vec::new() })
+    Ok(n > 0)
 }
 
 /// Receipt lines of `sale_id` (reprint): spent / earned of that sale and the phone's balance as of that sale.
@@ -307,7 +313,42 @@ pub(crate) fn receipt_for_sale_conn(conn: &Connection, sale_id: &str) -> rusqlit
     Ok(Some(out))
 }
 
+/// Outcome of importing one page of the `loyalty` restore-snapshot section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotImport {
+    /// Lines that were new locally.
+    pub inserted: usize,
+    /// Lines already present (same id, or the same sale/kind/phone).
+    pub known: usize,
+    /// Malformed lines skipped (bad phone, kind/sign mismatch, ...).
+    pub skipped: usize,
+}
+
 impl Database {
+    /// Imports one page of `GET /api/v1/restore/snapshot?section=loyalty` (items = `loyalty_entry` payloads) in ONE
+    /// transaction: `INSERT OR IGNORE` through the same validation as a pulled entry, never queued to the outbox.
+    /// Idempotent (a second import of the same page inserts nothing). Runs whatever the local switch says, so the
+    /// balances of a restored kassa match the cloud; an empty page (loyalty never used) changes nothing.
+    pub fn import_loyalty_snapshot(&self, items: &[serde_json::Value]) -> DbResult<SnapshotImport> {
+        if items.is_empty() {
+            return Ok(SnapshotImport::default());
+        }
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let mut out = SnapshotImport::default();
+            for item in items {
+                match insert_remote(&tx, item) {
+                    Ok(true) => out.inserted += 1,
+                    Ok(false) => out.known += 1,
+                    Err(DbError::Validation(_)) => out.skipped += 1,
+                    Err(e) => return Err(e),
+                }
+            }
+            tx.commit()?;
+            Ok(out)
+        })
+    }
+
     /// Balance of a phone (any format `validate_uz_phone` accepts). Invalid phone = error (Uzbek message).
     pub fn loyalty_balance(&self, raw_phone: &str) -> DbResult<i64> {
         let phone = normalize_phone(raw_phone)?;

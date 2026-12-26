@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -114,5 +115,41 @@ func TestPostgresLoyaltyLedger(t *testing.T) {
 	// Another shop never sees this shop's ledger.
 	if bal, _ := st.LoyaltyBalance(WithShop(ctx, "other-shop"), loyaltyPhone, 20); bal.Balance != 0 {
 		t.Fatalf("shop isolation: %+v", bal)
+	}
+
+	// Restore snapshot: every stored line once, in id order, shaped like the loyalty_entry payload, paged by keyset.
+	var got []map[string]any
+	cursor2 := ""
+	for i := 0; i < 10; i++ {
+		page, err := st.Snapshot(ctx, SectionLoyalty, 0, cursor2, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range page.Items {
+			var m map[string]any
+			if err := json.Unmarshal(raw, &m); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, m)
+		}
+		if !page.More {
+			break
+		}
+		cursor2 = page.NextCursor
+	}
+	var ids []string
+	var sum float64
+	for _, m := range got {
+		ids = append(ids, m["id"].(string))
+		sum += m["delta"].(float64)
+		if m["phone"] != loyaltyPhone || m["kind"] == "" || m["created_at"] == "" {
+			t.Fatalf("snapshot item shape: %v", m)
+		}
+	}
+	if strings.Join(ids, ",") != "l1,l2,l3,l4" || sum != 5000 {
+		t.Fatalf("snapshot ids = %v sum = %v", ids, sum)
+	}
+	if other, err := st.Snapshot(WithShop(ctx, "other-shop"), SectionLoyalty, 0, "", 50); err != nil || len(other.Items) != 0 {
+		t.Fatalf("snapshot shop isolation: %v %+v", err, other)
 	}
 }

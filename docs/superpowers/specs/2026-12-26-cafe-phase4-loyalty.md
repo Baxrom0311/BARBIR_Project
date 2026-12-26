@@ -59,6 +59,9 @@ Yangi hodisa `loyalty_entry` (payload = ledger qatori). Backend: migratsiya `022
 PK `(shop_id,id)`, unique `(shop_id,sale_id,kind,phone)`), JSON store `loyalty` map; `ON CONFLICT DO NOTHING`, takrorlar
 relay qilinmaydi. Boshqa kassalar pull'da `INSERT OR IGNORE` qiladi (o'z switchidan qat'i nazar). `docs/SYNC_PROTOCOL.md`
 "Cafe loyalty". Tenant backup'ga kiritildi.
+Tiklash: `GET /api/v1/restore/snapshot?section=loyalty` (butun do'kon ledger'i, `loyalty_entry` shaklida). Kassa o'z
+hodisalarini tiklash (own-event recovery) tugaganda shu bo'limni bir marta `INSERT OR IGNORE` bilan oladi
+(`Database::import_loyalty_snapshot`); eski server 400 qaytaradi — o'tkazib yuboriladi.
 
 API: `GET /api/v1/loyalty/{phone}` → `{phone, balance, entries}` (20 ta oxirgisi). Telegram: `/bonus 90 123 45 67`.
 

@@ -21,6 +21,9 @@ const (
 	// SectionCafeConfig: the shop's cafe configuration (menu tiles, modifier groups, dish links, recipes, tables),
 	// items shaped exactly like the cafe_config event payload, deletions included (data null).
 	SectionCafeConfig = "cafe_config"
+	// SectionLoyalty: the shop's loyalty ledger (cafe bonus / cashback), items shaped exactly like the loyalty_entry
+	// event payload. Empty for shops that never used loyalty; a kassa INSERT-OR-IGNOREs them (balances = SUM(delta)).
+	SectionLoyalty = "loyalty"
 )
 
 const (
@@ -174,6 +177,13 @@ var snapshotSQL = map[string]string{
 					'updated_at', to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))::text AS j
 			FROM cafe_config WHERE shop_id = $1 AND $2::int >= 0
 		) u WHERE (0, sk) > ($3::int, $4::text COLLATE "C") ORDER BY sk LIMIT $5`,
+
+	// Loyalty ledger lines (append-only, every kassa of the shop), ordered by id. Items = loyalty_entry payloads.
+	SectionLoyalty: `
+		SELECT 0 AS ord, id, jsonb_build_object(
+			'id', id, 'phone', phone, 'delta', delta, 'sale_id', sale_id, 'kind', kind, 'created_at', created_at)::text
+		FROM loyalty_entries WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
+		ORDER BY id LIMIT $5`,
 
 	SectionSuppliers: `
 		SELECT ord, id, j FROM (

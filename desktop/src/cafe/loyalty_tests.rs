@@ -392,3 +392,39 @@ fn receipt_shows_bonus_discount_earned_and_balance_and_shop_receipt_is_unchanged
     assert!(!shop.contains("Bonus"), "{shop}");
     assert!(shop.contains("-4 500 so'm"), "without loyalty info the whole discount is one line: {shop}");
 }
+
+// ---- restore snapshot ----
+
+#[test]
+fn restore_snapshot_brings_balances_back_idempotently_and_is_never_queued() {
+    let db = Database::open_in_memory().unwrap();
+    let items = vec![
+        serde_json::json!({"id": "l1", "phone": "+998 90 123 45 67", "delta": 5_000, "sale_id": "sA", "kind": "earn",
+            "created_at": "2026-12-26T10:00:00Z"}),
+        serde_json::json!({"id": "l2", "phone": PHONE, "delta": -4_000, "sale_id": "sB", "kind": "spend",
+            "created_at": "2026-12-26T11:00:00Z"}),
+        serde_json::json!({"id": "l3", "phone": PHONE, "delta": 200, "sale_id": "sB", "kind": "earn",
+            "created_at": "2026-12-26T11:00:00Z"}),
+        // malformed: kind/sign mismatch and a bad phone are skipped, the rest still lands
+        serde_json::json!({"id": "l4", "phone": PHONE, "delta": 9, "sale_id": "sC", "kind": "spend", "created_at": ""}),
+        serde_json::json!({"id": "l5", "phone": "123", "delta": 9, "sale_id": "sD", "kind": "earn", "created_at": ""}),
+    ];
+    let first = db.import_loyalty_snapshot(&items).unwrap();
+    assert_eq!(first, SnapshotImport { inserted: 3, known: 0, skipped: 2 });
+    assert_eq!(db.loyalty_balance(PHONE).unwrap(), 1_200);
+    // Second import (retry / second recovery) changes nothing.
+    let again = db.import_loyalty_snapshot(&items).unwrap();
+    assert_eq!(again, SnapshotImport { inserted: 0, known: 3, skipped: 2 });
+    assert_eq!(db.loyalty_balance(PHONE).unwrap(), 1_200);
+    // The same line pulled later as an event (other id spelling impossible: same sale/kind/phone) is not doubled.
+    db.apply_remote_event(
+        &remote("ev-late", serde_json::json!({"id": "l1-relay", "phone": PHONE, "delta": 5_000, "sale_id": "sA",
+            "kind": "earn", "created_at": "2026-12-26T10:00:00Z"})),
+        "kassa-a",
+    )
+    .unwrap();
+    assert_eq!(db.loyalty_balance(PHONE).unwrap(), 1_200);
+    assert!(loyalty_events(&db).is_empty(), "imported lines are never pushed back");
+    // Empty section (loyalty never used): inert.
+    assert_eq!(db.import_loyalty_snapshot(&[]).unwrap(), SnapshotImport::default());
+}
