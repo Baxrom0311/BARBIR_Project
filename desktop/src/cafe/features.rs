@@ -60,6 +60,13 @@ pub struct CafeFeatures {
     pub combos: bool,
     /// Kitchen stations: each dish category goes to its own printer (grill, bar...).
     pub kitchen_stations: bool,
+    /// Stop-list: the owner switched OFF the automatic "xomashyo tugadi" stop of recipe dishes (default false = auto
+    /// stop on). Left out of the JSON while false, so older payloads stay byte-identical.
+    #[serde(skip_serializing_if = "is_false")]
+    pub stop_auto_off: bool,
+    /// Stop-list: manual stops are kept overnight (default false = a stop is for today, cleared the next day).
+    #[serde(skip_serializing_if = "is_false")]
+    pub stop_keep_overnight: bool,
     /// When this profile was saved (RFC3339, set by [`CafeFeatures::save`]). Pulled profiles older than (or as old
     /// as) the stored one are ignored, so the kassas converge on the newest save. "" = unstamped (older client).
     pub updated_at: String,
@@ -90,9 +97,15 @@ impl Default for CafeFeatures {
             stop_list: false,
             combos: false,
             kitchen_stations: false,
+            stop_auto_off: false,
+            stop_keep_overnight: false,
             updated_at: String::new(),
         }
     }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn known_business_type(kind: &str) -> bool {

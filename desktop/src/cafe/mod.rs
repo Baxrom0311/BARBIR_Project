@@ -14,6 +14,7 @@ pub mod open_orders;
 pub mod orders;
 pub mod recipes;
 pub mod schema;
+pub mod stop_list;
 pub mod waiter;
 
 #[allow(unused_imports)]
