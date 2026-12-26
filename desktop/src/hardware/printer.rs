@@ -114,6 +114,12 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
             let short: String = code.chars().take(24).collect();
             push_ascii_line(&mut buf, &format!("   [Asl Belgisi: {short}]"));
         }
+        // Cafe combo: its components under the one priced line, indented and unpriced (none for other lines).
+        if let Some(line) = sale.cafe.as_ref().and_then(|o| o.lines.get(idx)).filter(|l| l.product_id == item.product_id) {
+            for c in &line.components {
+                push_ascii_line(&mut buf, &crate::cafe::combos::receipt_component_line(c));
+            }
+        }
     }
 
     push_ascii_line(&mut buf, &dash);

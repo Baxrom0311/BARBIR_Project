@@ -137,6 +137,10 @@ fn build_ticket(
         if !line.note.trim().is_empty() {
             push_line(&mut buf, &format!("      ! {}", line.note.trim()));
         }
+        // Combo: what to put in the bag / on the tray.
+        for c in &line.components {
+            push_line(&mut buf, &super::combos::kitchen_component_line(c, line.kitchen_qty()));
+        }
     }
     push_line(&mut buf, &dash);
     if !order.note.trim().is_empty() {
