@@ -171,6 +171,73 @@ pub fn migrate_prep(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_cafe_prep_status ON cafe_prep_tickets(status, created_at);
         CREATE INDEX IF NOT EXISTS idx_cafe_prep_ref ON cafe_prep_tickets(order_ref);",
+    )?;
+    // Every start: forgotten tickets are closed and old ones deleted (the table must not grow forever). Never fails
+    // the start.
+    if let Err(err) = purge_old_tickets(conn, &now_iso()) {
+        tracing::warn!(error = %err, "Eski oshxona ekrani chiptalarini tozalab bo'lmadi");
+    }
+    Ok(())
+}
+
+/// Tickets are deleted this long after they were created (today's orders list only needs today's).
+pub const PREP_KEEP_SECS: i64 = 7 * 24 * 3600;
+
+/// RFC3339 (UTC, like `now_iso`) of `now` minus `secs`; `created_at` values compare as text in the same format.
+fn cutoff(now: &DateTime<Utc>, secs: i64) -> String {
+    (*now - chrono::Duration::seconds(secs)).to_rfc3339()
+}
+
+/// Housekeeping at `now`: tickets still `cooking` / `ready` after [`KDS_MAX_AGE_SECS`] are marked `served` (nobody
+/// will tap them any more), tickets older than [`PREP_KEEP_SECS`] are deleted. Runs at start and once per day from
+/// the screen reads. Returns (closed, deleted).
+pub fn purge_old_tickets(conn: &Connection, now: &str) -> rusqlite::Result<(usize, usize)> {
+    let now_t = parse_ts(now).unwrap_or_else(Utc::now);
+    let closed = conn.execute(
+        "UPDATE cafe_prep_tickets SET status = 'served', served_at = ?1
+         WHERE status IN ('cooking', 'ready') AND created_at < ?2",
+        params![now_t.to_rfc3339(), cutoff(&now_t, KDS_MAX_AGE_SECS)],
+    )?;
+    let deleted =
+        conn.execute("DELETE FROM cafe_prep_tickets WHERE created_at < ?1", params![cutoff(&now_t, PREP_KEEP_SECS)])?;
+    Ok((closed, deleted))
+}
+
+/// Day (`YYYY-MM-DD`, Tashkent) of the last housekeeping run from a screen read in this process.
+static PURGED_DAY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// [`purge_old_tickets`] at most once per day per process (the screens poll every 2 s), by the kassa's real clock
+/// (not the `now` a caller passes for display). Errors are only logged.
+fn purge_daily(conn: &Connection) {
+    let now_t = Utc::now();
+    let day = order_day_of(&now_t.to_rfc3339());
+    {
+        let mut last = PURGED_DAY.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == day {
+            return;
+        }
+        *last = day;
+    }
+    if let Err(err) = purge_old_tickets(conn, &now_t.to_rfc3339()) {
+        tracing::warn!(error = %err, "Eski oshxona ekrani chiptalarini tozalab bo'lmadi");
+    }
+}
+
+/// Open table order cancelled ("Bekor qilish"): its round cards leave the kitchen screen (marked `served`), so the
+/// cooks do not keep cooking a cancelled table for hours. Inert when no tickets exist (screens off).
+pub(crate) fn on_open_order_cancelled_tx(conn: &Connection, open_order_id: &str, now: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE cafe_prep_tickets SET status = 'served', served_at = ?1
+         WHERE order_ref = ?2 AND status IN ('cooking', 'ready')",
+        params![now, open_order_id],
+    )
+}
+
+/// Open table order moved to another table: its cards show the new table (`STOL 6`).
+pub(crate) fn on_open_order_moved_tx(conn: &Connection, open_order_id: &str, table_label: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE cafe_prep_tickets SET table_label = ?1 WHERE order_ref = ?2",
+        params![table_label.trim(), open_order_id],
     )
 }
 
@@ -357,15 +424,17 @@ impl Database {
     pub fn cafe_prep_kds(&self, now: &str) -> DbResult<KdsView> {
         let now_t = parse_ts(now).unwrap_or_else(Utc::now);
         self.with_conn(|conn| {
+            purge_daily(conn);
+            // Only the last 12 hours are read (index on status, created_at): old rows are never scanned.
             let mut stmt = conn.prepare(
                 "SELECT id, order_no, order_type, table_label, extra_round, note, lines_json, struck_json, status,
                         created_at, COALESCE(ready_at, '')
-                 FROM cafe_prep_tickets WHERE status IN ('cooking', 'ready')
+                 FROM cafe_prep_tickets WHERE status IN ('cooking', 'ready') AND created_at >= ?1
                  ORDER BY created_at, rowid",
             )?;
             #[allow(clippy::type_complexity)]
             let rows: Vec<(String, i64, String, String, i64, String, String, String, String, String, String)> = stmt
-                .query_map([], |r| {
+                .query_map(params![cutoff(&now_t, KDS_MAX_AGE_SECS)], |r| {
                     Ok((
                         r.get(0)?,
                         r.get(1)?,
@@ -433,14 +502,16 @@ impl Database {
         let now_t = parse_ts(now).unwrap_or_else(Utc::now);
         let day = order_day_of(&now_t.to_rfc3339());
         self.with_conn(|conn| {
+            purge_daily(conn);
             let mut stmt = conn.prepare(
                 "SELECT order_ref, order_no, status, COALESCE(ready_at, '')
                  FROM cafe_prep_tickets
                  WHERE on_board = 1 AND order_no > 0 AND order_day = ?1 AND status IN ('cooking', 'ready')
+                       AND created_at >= ?2
                  ORDER BY rowid",
             )?;
             let rows: Vec<(String, i64, String, String)> = stmt
-                .query_map(params![day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .query_map(params![day, cutoff(&now_t, KDS_MAX_AGE_SECS)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
             // order_ref -> (order_no, any cooking, newest ready age)
             let mut orders: Vec<(String, i64, bool, Option<i64>)> = Vec::new();
@@ -835,11 +906,59 @@ mod tests {
     fn old_tickets_drop_off_the_kitchen_screen() {
         let db = Database::open_in_memory().unwrap();
         enable(&db, true, false);
-        let then = Utc::now() - chrono::Duration::seconds(KDS_MAX_AGE_SECS + 10);
+        let now = Utc::now();
+        let then = now - chrono::Duration::seconds(KDS_MAX_AGE_SECS + 10);
         paid(&db, &record("o-old", 1, &then.to_rfc3339(), vec![line("Somsa", 1, true, 0)]));
-        assert!(db.cafe_prep_kds(&now_iso()).unwrap().tickets.is_empty());
-        let view = db.cafe_prep_kds(&(then + chrono::Duration::seconds(125)).to_rfc3339()).unwrap();
+        assert!(db.cafe_prep_kds(&now.to_rfc3339()).unwrap().tickets.is_empty());
+        let recent = now - chrono::Duration::seconds(125);
+        paid(&db, &record("o-new", 2, &recent.to_rfc3339(), vec![line("Somsa", 1, true, 0)]));
+        let view = db.cafe_prep_kds(&now.to_rfc3339()).unwrap();
+        assert_eq!(view.tickets.len(), 1);
         assert_eq!(view.tickets[0].age_sec, 125, "age is computed by the kassa, not the tablet clock");
+    }
+
+    #[test]
+    fn forgotten_tickets_are_closed_and_old_ones_deleted() {
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, true, true);
+        let now = Utc::now();
+        let ago = |secs: i64| (now - chrono::Duration::seconds(secs)).to_rfc3339();
+        paid(&db, &record("fresh", 1, &ago(60), vec![line("Somsa", 1, true, 0)]));
+        paid(&db, &record("stale", 2, &ago(KDS_MAX_AGE_SECS + 60), vec![line("Somsa", 1, true, 0)]));
+        paid(&db, &record("ancient", 3, &ago(PREP_KEEP_SECS + 60), vec![line("Somsa", 1, true, 0)]));
+        let run = || db.with_conn(|c| Ok(purge_old_tickets(c, &now.to_rfc3339())?)).unwrap();
+        assert_eq!(run(), (2, 1), "stale + ancient closed, ancient deleted");
+        assert_eq!(db.cafe_prep_order_status("fresh").unwrap(), PrepStatus::Cooking);
+        assert_eq!(db.cafe_prep_order_status("stale").unwrap(), PrepStatus::Served);
+        assert_eq!(db.cafe_prep_order_status("ancient").unwrap(), PrepStatus::New, "row gone");
+        assert_eq!(run(), (0, 0), "idempotent");
+        let view = db.cafe_prep_kds(&now.to_rfc3339()).unwrap();
+        assert_eq!(view.tickets.len(), 1);
+        assert_eq!(view.tickets[0].order_no, 1);
+    }
+
+    #[test]
+    fn cancelled_table_rounds_leave_the_screen_and_moved_ones_show_the_new_table() {
+        use crate::cafe::open_orders::CafeTableInput;
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, true, false);
+        let t5 = db.cafe_table_upsert(&CafeTableInput { label: "5".into(), seats: 4, ..Default::default() }).unwrap();
+        let t6 = db.cafe_table_upsert(&CafeTableInput { label: "6".into(), seats: 4, ..Default::default() }).unwrap();
+        let o = db.cafe_open_order_create(&t5.id, "").unwrap();
+        let now = now_iso();
+        let mut round = record(&o.id, 0, &now, vec![line("Shashlik", 2, true, 0)]);
+        round.table_label = "5".into();
+        round.order_type = "dine_in".into();
+        db.cafe_prep_add_round(&round, false).unwrap().expect("ticket");
+        assert_eq!(db.cafe_prep_kds(&now).unwrap().tickets[0].heading, "STOL 5");
+
+        db.cafe_open_order_move(&o.id, &t6.id).unwrap();
+        let view = db.cafe_prep_kds(&now).unwrap();
+        assert_eq!((view.tickets[0].heading.as_str(), view.tickets[0].table.as_str()), ("STOL 6", "6"));
+
+        db.cafe_open_order_cancel(&o.id, "mijoz ketdi").unwrap();
+        assert!(db.cafe_prep_kds(&now).unwrap().tickets.is_empty(), "a cancelled table is not cooked");
+        assert_eq!(db.cafe_prep_order_status(&o.id).unwrap(), PrepStatus::Served);
     }
 
     #[test]

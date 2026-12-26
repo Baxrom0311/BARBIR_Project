@@ -601,6 +601,8 @@ impl Database {
                 "UPDATE cafe_open_orders SET table_id = ?1, table_label = ?2, updated_at = ?3 WHERE id = ?4",
                 params![table.id, table.label, now, order_id],
             )?;
+            // Kitchen screen cards of earlier rounds show the new table.
+            super::prep::on_open_order_moved_tx(&tx, order_id, &table.label)?;
             let order = order_by_id(&tx, order_id)?.ok_or_else(|| DbError::NotFound("Ochiq buyurtma topilmadi".into()))?;
             tx.commit()?;
             Ok(order)
@@ -613,7 +615,19 @@ impl Database {
         if reason.is_empty() {
             return Err(DbError::Validation("Bekor qilish sababini yozing".into()));
         }
-        self.set_open_order_status(order_id, STATUS_CANCELLED, &reason)
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            require_open(&tx, order_id)?;
+            tx.execute(
+                "UPDATE cafe_open_orders SET status = ?1, cancel_reason = ?2, updated_at = ?3 WHERE id = ?4",
+                params![STATUS_CANCELLED, reason, now, order_id],
+            )?;
+            // Its round cards leave the kitchen screen: nobody cooks a cancelled table.
+            super::prep::on_open_order_cancelled_tx(&tx, order_id, &now)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Paid outside the normal checkout hook (the checkout itself marks it paid in its transaction).
