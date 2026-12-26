@@ -1,6 +1,6 @@
 # Ops notes: per-shop backup
 
-The server script itself (for example `baribiz-backup.sh`) is not in this repository. This page describes what the Go server does by itself and what an external backup routine should expect. It contains no secrets.
+A reference template of the server script is in [`baribiz-backup.sh`](./baribiz-backup.sh). It is a template written from the description below, not a copy of the live script, and it has not been run. It contains no secrets: the age public key, database URL and paths come from the environment. This page also describes what the Go server does by itself and what an external backup routine should expect.
 
 ## Built-in daily export (internal/tenantbackup)
 
@@ -29,3 +29,7 @@ Restore: `backend/cmd/tenantrestore`.
 5. Test a restore into an empty database from time to time.
 
 Other server state worth copying: `server.env` and the data directory (license store `licenses.json`, `server_sync_data.json` for single-shop mode, the `updates` directory).
+
+## Reference script
+
+`baribiz-backup.sh` does `pg_dump` (custom format), copies `licenses.json`, `server_sync_data.json`, `updates/`, the built-in export directory and the env file, packs them with `tar` and encrypts with `age` to `BACKUP_AGE_RECIPIENT`, then keeps the newest `BACKUP_KEEP` archives. Needs `pg_dump`, `age`, `tar`. Run it as root (the env file is root-only) from cron or a systemd timer, and copy the result off the host. Adjust to match the live server before relying on it.
