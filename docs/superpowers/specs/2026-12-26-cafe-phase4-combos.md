@@ -46,7 +46,11 @@ qatorida ixtiyoriy `combo_picks: [{slot_no, product_id}]`: server ta'rifga qarsh
 mahsulot shu slot tanlovi, faol, almashtirish tugamagan, stop-listda emas; kombo bo'lmagan taomga tanlov — 422) va to'liq
 kanonik tanlov (har slot, tanlanmaganida standart) sifatida saqlaydi. Maydon yo'q = standart tarkib: eski telefonlar
 avvalgidek ishlaydi. Buyurtma javobida tanlovli qatorda `combo_items` va `combo_picks`; narx qo'shimcha narx bilan.
-Flutter ilovasida tanlov UI hali yo'q (API tayyor, ilova standart tarkib bilan buyurtma beradi).
+Flutter ilovasi: almashtiriladigan bo'limli kombo bosilganda pastki oyna (har bo'limda standart oldindan tanlangan,
+almashtirishlar "+3 000 so'm" bilan, tugaganlari o'chiq) → "Qo'shish"; faqat almashtiriladigan bo'limlar `combo_picks`da
+yuboriladi (qolganini server standart bilan to'ldiradi). Savatda va "Buyurtma" bo'limida tanlangan tarkib qator ostida,
+narx server javobidan. Bir xil kombo boshqa tanlov bilan = alohida qator. 422 xabari snackbar'da. Bo'limsiz kombo — darhol
+qo'shiladi (avvalgidek); eski kassa `combo_slots` yubormasa ham shunday.
 
 ## Sinxronizatsiya
 `cafe_config` kind `combo`, key = kombo mahsulot id, data `{product_id, slots: [{name, qty, default_product_id,
