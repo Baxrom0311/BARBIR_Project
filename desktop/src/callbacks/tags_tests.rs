@@ -71,6 +71,8 @@ fn a_block_price_exists_only_for_multi_piece_products() {
         sku: String::new(),
         is_weighed: false,
         unit: "dona".into(),
+        min_qty: 0,
+        max_qty: 0,
     };
     assert_eq!(block_price(&p), Some((6, 72_000)));
     p.pack_sale_price = Some(70_000);
