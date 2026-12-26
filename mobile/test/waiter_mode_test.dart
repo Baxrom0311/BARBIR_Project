@@ -145,6 +145,28 @@ void main() {
       expect(groups.single.options.single.price, 3000);
     });
 
+    test('stop-list label from the kassa', () {
+      final stopped = CafeMenuItem.fromJson({
+        'product_id': 'p1',
+        'name': 'Lavash',
+        'price': 30000,
+        'available': false,
+        'stop_reason': 'auto',
+        'stop_label': 'xomashyo tugadi',
+      });
+      expect(stopped.available, isFalse);
+      expect(stopped.stopped, isTrue);
+      expect(stopped.unavailableLabel, 'xomashyo tugadi');
+      final soldOut = CafeMenuItem.fromJson({
+        'product_id': 'p2',
+        'name': 'Cola',
+        'price': 9000,
+        'available': false,
+      });
+      expect(soldOut.stopped, isFalse);
+      expect(soldOut.unavailableLabel, 'Tugagan');
+    });
+
     test('menu with missing / odd fields never throws', () {
       expect(CafeMenu.fromJson({}).isEmpty, isTrue);
       final m = CafeMenu.fromJson({

@@ -153,6 +153,7 @@ class CafeMenuItem {
     required this.price,
     required this.available,
     required this.modifierGroupIds,
+    this.stopLabel = '',
   });
 
   final String productId;
@@ -161,6 +162,15 @@ class CafeMenuItem {
   final bool available;
   final List<String> modifierGroupIds;
 
+  /// Stop-list label from the kassa ("TUGADI" = marked out by hand, "xomashyo tugadi" = recipe ingredients ran
+  /// out); '' = not stopped (or an older kassa without the stop-list).
+  final String stopLabel;
+
+  bool get stopped => stopLabel.isNotEmpty;
+
+  /// Tile text when the dish cannot be ordered.
+  String get unavailableLabel => stopped ? stopLabel : 'Tugagan';
+
   factory CafeMenuItem.fromJson(Map<String, dynamic> j) => CafeMenuItem(
     productId: _str(j['product_id']),
     name: _str(j['name']),
@@ -168,6 +178,7 @@ class CafeMenuItem {
     // Absent = available (an old kassa that does not send the flag still sells).
     available: _bool(j['available'], def: true),
     modifierGroupIds: _strings(j['modifier_group_ids']),
+    stopLabel: _str(j['stop_label']).trim(),
   );
 }
 
