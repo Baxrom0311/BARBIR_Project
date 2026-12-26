@@ -709,6 +709,7 @@ fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
         })
         .collect();
     g.set_modules(ModelRc::new(VecModel::from(rows)));
+    crate::callbacks::cafe_stations::set_module_on(ui, f.kitchen_stations);
 }
 
 /// Fiskal "Xizmat haqi" qatorining MXIK kodi saqlanadigan sozlama (`fiscal/queue.rs::SERVICE_MXIK_KEY` bilan bir xil).

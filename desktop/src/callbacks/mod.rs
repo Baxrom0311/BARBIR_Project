@@ -7,6 +7,7 @@ mod cafe_analytics;
 pub(crate) mod cafe_menu_admin;
 pub(crate) mod cafe_modifiers;
 mod cafe_recipes;
+mod cafe_stations;
 pub(crate) mod cafe_tables;
 mod checkout;
 mod devices;
@@ -41,6 +42,7 @@ pub(crate) fn register_all(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     cafe_menu_admin::register(ui, state);
     cafe_modifiers::register(ui, state);
     cafe_recipes::register(ui, state);
+    cafe_stations::register(ui, state);
     cafe_tables::register(ui, state);
     checkout::register(ui, state);
     devices::register(ui, state);
