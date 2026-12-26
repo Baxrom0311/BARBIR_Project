@@ -448,13 +448,17 @@ pub(crate) fn refresh_products_only(ui: &MainWindow, state: &AppState, query: &s
             };
             // Line 1 = status / blok text, line 2 = total. Weighed goods: "Tarozi" + `12,5 kg`.
             let stock_packs_text = if p.is_weighed {
-                if p.is_out_of_stock() {
+                if p.stock_qty < 0 {
+                    "Tarozi (Minus!)".to_string()
+                } else if p.is_out_of_stock() {
                     "Tarozi (Tugagan!)".to_string()
                 } else if p.is_low_stock() {
                     "Tarozi (Kam!)".to_string()
                 } else {
                     "Tarozi".to_string()
                 }
+            } else if let Some(minus) = crate::db::negative_stock_text(p.stock_qty) {
+                minus
             } else if p.is_out_of_stock() {
                 "0 dona (Tugagan!)".to_string()
             } else if p.is_low_stock() {
@@ -534,6 +538,8 @@ pub(crate) fn refresh_products_only(ui: &MainWindow, state: &AppState, query: &s
                 total_plain: if p.is_weighed || p.pack_qty <= 1 || p.stock_qty < p.pack_qty { String::new() } else { format!("jami {} dona", p.stock_qty) }.into(),
                 stock_plain: if p.is_weighed {
                     crate::weight::format_qty_stock(p.stock_qty, unit_name)
+                } else if let Some(minus) = crate::db::negative_stock_text(p.stock_qty) {
+                    minus
                 } else if p.stock_qty <= 0 {
                     "0 dona".to_string()
                 } else {

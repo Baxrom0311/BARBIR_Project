@@ -58,6 +58,7 @@ pub(crate) fn sign_out(ui: &MainWindow, st: &mut AppState) {
     st.pending_refund = None;
     st.pending_oversell = false;
     st.oversell_approved = false;
+    st.oversell_approver = None;
     st.pending_cashop_owner = false;
     st.cashop_approver = None;
     st.pin_buffer.clear();
