@@ -622,10 +622,50 @@ mod tests {
         assert!(!aggregate(&[]).sent_to_hardware);
     }
 
+    /// A real paid fast-food order with one "Taomlar" dish (lines come from the sale items).
+    fn sold_order(db: &Database) -> CafeOrderRecord {
+        use crate::cafe::orders::CafeOrderMeta;
+        use crate::db::products::UpsertProductInput;
+        use crate::db::sales::{CheckoutInput, CheckoutItemInput, PaymentMethod};
+        let pid = db
+            .upsert_product(UpsertProductInput {
+                id: None,
+                name: "Lavash".into(),
+                barcode: "4780000002001".into(),
+                pack_barcode: None,
+                category: "Taomlar".into(),
+                pack_qty: 1,
+                stock_qty: 10,
+                min_stock_qty: 0,
+                cost_price: 12_000,
+                sale_price: 28_000,
+                pack_sale_price: None,
+                is_marked: false,
+            })
+            .expect("product")
+            .id;
+        let shift = db.ensure_open_shift("Ali", 0).expect("shift");
+        let sale = db
+            .complete_sale(CheckoutInput {
+                split: None,
+                shift_id: shift.id,
+                cashier_name: "Ali".into(),
+                payment_method: PaymentMethod::Cash,
+                customer_name: String::new(),
+                customer_phone: String::new(),
+                discount_uzs: 0,
+                paid_uzs: 0,
+                items: vec![CheckoutItemInput { product_id: pid, sold_as_pack: false, input_qty: 2, marking_code: None }],
+                cafe: Some(CafeOrderMeta { order_type: "takeaway".into(), ..CafeOrderMeta::default() }),
+            })
+            .expect("sale");
+        sale.cafe.expect("cafe order")
+    }
+
     #[test]
     fn paid_order_status_is_failed_when_one_station_fails_and_printed_when_all_print() {
         let db = Database::open_in_memory().unwrap();
-        let sold = crate::cafe::tests_support_order(&db);
+        let sold = sold_order(&db);
         let mut features = CafeFeatures::preset("fastfood");
         features.kitchen_printer_name = "XP-Oshxona".into();
         features.kitchen_stations = true;
