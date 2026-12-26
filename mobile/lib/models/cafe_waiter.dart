@@ -146,6 +146,159 @@ class ModifierGroup {
   );
 }
 
+// ---------------------------------------------------------------- combos
+
+/// One possible component of a combo slot (`combo_slots[].choices[]`). The default has surcharge 0.
+class ComboChoice {
+  const ComboChoice({
+    required this.productId,
+    required this.name,
+    this.surcharge = 0,
+    this.isDefault = false,
+    this.available = true,
+    this.stopLabel = '',
+  });
+
+  final String productId;
+  final String name;
+
+  /// Extra price per combo (so'm) when this swap is chosen; never negative.
+  final int surcharge;
+  final bool isDefault;
+  final bool available;
+
+  /// Stop-list label ("TUGADI") when the swap is stopped, '' otherwise.
+  final String stopLabel;
+
+  factory ComboChoice.fromJson(Map<String, dynamic> j) {
+    final s = _int(j['surcharge']);
+    return ComboChoice(
+      productId: _str(j['product_id']).trim(),
+      name: _str(j['name']).trim(),
+      surcharge: s < 0 ? 0 : s,
+      isDefault: _bool(j['is_default']),
+      available: _bool(j['available'], def: true),
+      stopLabel: _str(j['stop_label']).trim(),
+    );
+  }
+}
+
+/// A combo slot the waiter may swap (`combo_slots[]`): "Ichimlik" with Cola (default) / Fanta / Katta Cola (+3 000).
+class ComboSlot {
+  const ComboSlot({
+    required this.slotNo,
+    required this.name,
+    required this.qty,
+    required this.choices,
+  });
+
+  final int slotNo;
+  final String name;
+  final int qty;
+
+  /// Index of the default is [defaultChoice]; the kassa sends it first.
+  final List<ComboChoice> choices;
+
+  /// More than one choice: the waiter can swap it.
+  bool get swappable => choices.length > 1;
+
+  ComboChoice? get defaultChoice {
+    if (choices.isEmpty) return null;
+    for (final c in choices) {
+      if (c.isDefault) return c;
+    }
+    return choices.first;
+  }
+
+  /// Preselected in the sheet: the default when it can be sold, else the first sellable swap, else the default
+  /// (the kassa then explains why it cannot be sold).
+  ComboChoice? get initialChoice {
+    final d = defaultChoice;
+    if (d == null || d.available) return d;
+    for (final c in choices) {
+      if (c.available) return c;
+    }
+    return d;
+  }
+
+  ComboChoice? choiceById(String productId) {
+    for (final c in choices) {
+      if (c.productId == productId) return c;
+    }
+    return null;
+  }
+
+  factory ComboSlot.fromJson(Map<String, dynamic> j) {
+    final q = _int(j['qty']);
+    return ComboSlot(
+      slotNo: _int(j['slot_no']),
+      name: _str(j['name']).trim(),
+      qty: q < 1 ? 1 : q,
+      choices: _maps(j['choices'])
+          .map(ComboChoice.fromJson)
+          .where((c) => c.productId.isNotEmpty)
+          .toList(),
+    );
+  }
+}
+
+/// The waiter's choice for one combo slot (kept on the draft line; `{slot_no, product_id}` goes to the kassa).
+class ComboPick {
+  const ComboPick({
+    required this.slotNo,
+    required this.productId,
+    required this.name,
+    this.surcharge = 0,
+  });
+
+  final int slotNo;
+  final String productId;
+  final String name;
+  final int surcharge;
+
+  factory ComboPick.of(ComboSlot slot, ComboChoice c) => ComboPick(
+    slotNo: slot.slotNo,
+    productId: c.productId,
+    name: c.name,
+    surcharge: c.surcharge,
+  );
+
+  /// The `combo_picks[]` entry of `POST /api/v1/cafe/orders`.
+  Map<String, dynamic> toRequest() => {'slot_no': slotNo, 'product_id': productId};
+
+  Map<String, dynamic> toJson() => {
+    'slot_no': slotNo,
+    'product_id': productId,
+    'name': name,
+    'surcharge': surcharge,
+  };
+
+  factory ComboPick.fromJson(Map<String, dynamic> j) {
+    final s = _int(j['surcharge']);
+    return ComboPick(
+      slotNo: _int(j['slot_no']),
+      productId: _str(j['product_id']),
+      name: _str(j['name']),
+      surcharge: s < 0 ? 0 : s,
+    );
+  }
+}
+
+/// Picks for the swappable [slots] from the sheet's selection (slot_no -> product id), sorted by slot. A slot
+/// without a valid selection falls back to its [ComboSlot.initialChoice]; slots that cannot be swapped are left
+/// out (the kassa fills them with the default).
+List<ComboPick> comboPicksFor(List<ComboSlot> slots, Map<int, String> selected) {
+  final out = <ComboPick>[];
+  for (final slot in slots) {
+    if (!slot.swappable) continue;
+    final id = selected[slot.slotNo];
+    final c = (id == null ? null : slot.choiceById(id)) ?? slot.initialChoice;
+    if (c != null) out.add(ComboPick.of(slot, c));
+  }
+  out.sort((a, b) => a.slotNo.compareTo(b.slotNo));
+  return out;
+}
+
 class CafeMenuItem {
   const CafeMenuItem({
     required this.productId,
@@ -154,6 +307,8 @@ class CafeMenuItem {
     required this.available,
     required this.modifierGroupIds,
     this.stopLabel = '',
+    this.comboItems = const [],
+    this.comboSlots = const [],
   });
 
   final String productId;
@@ -168,6 +323,20 @@ class CafeMenuItem {
 
   bool get stopped => stopLabel.isNotEmpty;
 
+  /// Combo: default component names ("Burger", "Fri x2"); empty for a plain dish or an older kassa.
+  final List<String> comboItems;
+
+  /// Combo slots as sent by the kassa (only when some slot is swappable; older kassas never send it).
+  final List<ComboSlot> comboSlots;
+
+  /// The slots the waiter can choose in (more than one option).
+  List<ComboSlot> get swappableSlots => [
+    for (final s in comboSlots)
+      if (s.swappable) s,
+  ];
+
+  bool get hasComboChoices => comboSlots.any((s) => s.swappable);
+
   /// Tile text when the dish cannot be ordered.
   String get unavailableLabel => stopped ? stopLabel : 'Tugagan';
 
@@ -179,6 +348,11 @@ class CafeMenuItem {
     available: _bool(j['available'], def: true),
     modifierGroupIds: _strings(j['modifier_group_ids']),
     stopLabel: _str(j['stop_label']).trim(),
+    comboItems: _strings(j['combo_items']),
+    comboSlots: _maps(j['combo_slots'])
+        .map(ComboSlot.fromJson)
+        .where((s) => s.choices.isNotEmpty)
+        .toList(),
   );
 }
 
@@ -306,6 +480,7 @@ class OrderLine {
     required this.note,
     required this.kitchenSentQty,
     required this.isModifier,
+    this.comboItems = const [],
   });
 
   final String id;
@@ -319,6 +494,9 @@ class OrderLine {
   /// A modifier line shown indented under its dish.
   final bool isModifier;
 
+  /// Combo line with chosen parts: their names ("Burger", "Fanta x2"); empty otherwise / older kassa.
+  final List<String> comboItems;
+
   bool get sentToKitchen => qty > 0 && kitchenSentQty >= qty;
   int get lineTotal => qty * price;
 
@@ -331,6 +509,7 @@ class OrderLine {
     note: _str(j['note']).trim(),
     kitchenSentQty: _int(j['kitchen_sent_qty']),
     isModifier: _bool(j['is_modifier']),
+    comboItems: _strings(j['combo_items']),
   );
 }
 
@@ -398,6 +577,7 @@ class DraftLine {
     required this.qty,
     this.note = '',
     this.modifiers = const [],
+    this.comboPicks = const [],
   });
 
   /// Local id (to edit / remove this line).
@@ -409,16 +589,26 @@ class DraftLine {
   final String note;
   final List<ModifierOption> modifiers;
 
-  int get unitPrice => basePrice + modifiers.fold<int>(0, (s, m) => s + m.price);
+  /// Combo swaps the waiter chose (empty = default components / not a combo).
+  final List<ComboPick> comboPicks;
+
+  int get unitPrice =>
+      basePrice +
+      modifiers.fold<int>(0, (s, m) => s + m.price) +
+      comboPicks.fold<int>(0, (s, p) => s + p.surcharge);
   int get lineTotal => unitPrice * qty;
 
-  /// Same dish, same modifiers and same note: adding it again only raises the quantity.
+  /// Same dish, same modifiers, same combo picks and same note: adding it again only raises the quantity.
   bool sameDishAs(DraftLine o) {
     if (productId != o.productId || note.trim() != o.note.trim()) return false;
     final a = modifiers.map((m) => m.productId).toList()..sort();
     final b = o.modifiers.map((m) => m.productId).toList()..sort();
-    return a.join('|') == b.join('|');
+    if (a.join('|') != b.join('|')) return false;
+    return _picksKey(comboPicks) == _picksKey(o.comboPicks);
   }
+
+  static String _picksKey(List<ComboPick> picks) =>
+      (picks.map((p) => '${p.slotNo}:${p.productId}').toList()..sort()).join('|');
 
   DraftLine copyWith({int? qty, String? note}) => DraftLine(
     key: key,
@@ -428,6 +618,7 @@ class DraftLine {
     qty: qty ?? this.qty,
     note: note ?? this.note,
     modifiers: modifiers,
+    comboPicks: comboPicks,
   );
 
   /// The `lines[]` entry of `POST /api/v1/cafe/orders`.
@@ -436,6 +627,8 @@ class DraftLine {
     'qty': qty,
     'note': note.trim(),
     'modifier_product_ids': [for (final m in modifiers) m.productId],
+    // Only when chosen: a plain dish keeps the old shape (older kassas ignore unknown fields anyway).
+    if (comboPicks.isNotEmpty) 'combo_picks': [for (final p in comboPicks) p.toRequest()],
   };
 
   Map<String, dynamic> toJson() => {
@@ -446,6 +639,7 @@ class DraftLine {
     'qty': qty,
     'note': note,
     'modifiers': [for (final m in modifiers) m.toJson()],
+    if (comboPicks.isNotEmpty) 'combo_picks': [for (final p in comboPicks) p.toJson()],
   };
 
   factory DraftLine.fromJson(Map<String, dynamic> j) => DraftLine(
@@ -456,6 +650,10 @@ class DraftLine {
     qty: _int(j['qty']),
     note: _str(j['note']),
     modifiers: _maps(j['modifiers']).map(ModifierOption.fromJson).toList(),
+    comboPicks: _maps(j['combo_picks'])
+        .map(ComboPick.fromJson)
+        .where((p) => p.productId.isNotEmpty)
+        .toList(),
   );
 }
 

@@ -334,10 +334,11 @@ class WaiterController extends ChangeNotifier {
 
   int _keySeq = 0;
 
-  /// Adds a dish (merging with an identical line). False when the cart is locked or [qty] < 1.
+  /// Adds a dish (merging with an identical line: same modifiers, combo picks and note). False when the cart is locked or [qty] < 1.
   bool addToDraft(
     CafeMenuItem item, {
     List<ModifierOption> modifiers = const [],
+    List<ComboPick> comboPicks = const [],
     String note = '',
     int qty = 1,
     String? tableId,
@@ -357,6 +358,7 @@ class WaiterController extends ChangeNotifier {
       qty: qty,
       note: note.trim(),
       modifiers: modifiers,
+      comboPicks: comboPicks,
     );
     final i = draft.indexWhere((l) => l.sameDishAs(line));
     if (i >= 0) {
