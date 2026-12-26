@@ -7,6 +7,9 @@ import '../../models/sync_event.dart';
 import '../../models/warehouse_movement.dart';
 import 'sync_logic.dart';
 
+/// Shown when `/health` answers 503 with `db_status: down`.
+const String kServerDbDownMessage = 'server baza ishlamayapti';
+
 class HealthInfo {
   const HealthInfo({
     required this.ok,
@@ -159,6 +162,27 @@ class BariBizApiClient {
           serverVersion: rawVer.isEmpty ? null : rawVer,
         );
       }
+      if (resp.statusCode == 503) {
+        // The server is up but its database is not: say so instead of a generic failure.
+        var dbStatus = 'down';
+        try {
+          final data = jsonDecode(resp.body);
+          if (data is Map && data['db_status'] != null) {
+            dbStatus = data['db_status'].toString();
+          }
+        } on Object {
+          // not JSON: still a 503 from the health endpoint
+        }
+        return HealthInfo(
+          ok: false,
+          storage: '-',
+          dbStatus: dbStatus,
+          uptimeSec: 0,
+          error: dbStatus == 'down'
+              ? kServerDbDownMessage
+              : 'Server vaqtincha ishlamayapti (HTTP 503)',
+        );
+      }
       return HealthInfo(
         ok: false,
         storage: '-',
@@ -192,11 +216,20 @@ class BariBizApiClient {
     }
   }
 
-  Future<List<Product>> fetchProducts({String query = '', int limit = 2000}) async {
+  Future<List<Product>> fetchProducts({String query = '', int limit = 2000}) async =>
+      (await fetchProductsPage(query: query, limit: limit)).products;
+
+  /// One `GET /products` page with the response header `X-Next-Cursor` (null when absent = last page).
+  Future<ProductsPage> fetchProductsPage({
+    String query = '',
+    int limit = 2000,
+    String? after,
+  }) async {
     final uri = Uri.parse('$_cleanBase/api/v1/products').replace(
       queryParameters: {
         if (query.trim().isNotEmpty) 'q': query.trim(),
         'limit': limit.toString(),
+        if (after != null && after.isNotEmpty) 'after': after,
       },
     );
     return _guard(() async {
@@ -215,10 +248,13 @@ class BariBizApiClient {
       if (decoded is! List) {
         throw const FormatException('products');
       }
-      return decoded
-          .whereType<Map<String, dynamic>>()
-          .map(Product.fromJson)
-          .toList();
+      return ProductsPage(
+        decoded
+            .whereType<Map<String, dynamic>>()
+            .map(Product.fromJson)
+            .toList(),
+        nextCursor: headerValue(resp.headers, 'x-next-cursor'),
+      );
     });
   }
 
@@ -227,7 +263,16 @@ class BariBizApiClient {
   /// per page). [CatalogPull.complete] is false when the list may still be cut short, so the caller can
   /// keep what it already has instead of dropping products.
   Future<CatalogPull> fetchCatalog() async {
-    final first = await fetchProducts(limit: 2000);
+    final firstPage = await fetchProductsPage(limit: 2000);
+    final first = firstPage.products;
+    if (firstPage.nextCursor != null) {
+      final paged = await _followCursor(firstPage);
+      if (paged != null) return CatalogPull(paged, complete: true);
+      // Paging broke half way (error, repeated cursor, too many pages): try the snapshot, else keep partial.
+      final snap = await _fetchProductSnapshot();
+      if (snap != null) return CatalogPull(snap, complete: true);
+      return CatalogPull(first, complete: false);
+    }
     if (first.length < kCatalogPageCap) {
       return CatalogPull(first, complete: true);
     }
@@ -240,6 +285,31 @@ class BariBizApiClient {
     // Snapshot unavailable (LAN POS / old server). A list that stops exactly at a known cap may be cut.
     final maybeCut = first.length == kCatalogPageCap || first.length >= 2000;
     return CatalogPull(first, complete: !maybeCut);
+  }
+
+  /// Follows `X-Next-Cursor` from [firstPage] until it is absent. Rows are de-duplicated by id. Null when
+  /// a page fails, a cursor repeats or 200 pages pass (the caller then falls back).
+  Future<List<Product>?> _followCursor(ProductsPage firstPage) async {
+    final byId = <String, Product>{};
+    for (final p in firstPage.products) {
+      byId[p.id] = p;
+    }
+    final seen = <String>{};
+    var cursor = firstPage.nextCursor;
+    for (var page = 1; page < 200; page++) {
+      if (cursor == null) return byId.values.toList();
+      if (!seen.add(cursor)) return null;
+      try {
+        final next = await fetchProductsPage(limit: 2000, after: cursor);
+        for (final p in next.products) {
+          byId[p.id] = p;
+        }
+        cursor = next.nextCursor;
+      } on Object {
+        return null;
+      }
+    }
+    return cursor == null ? byId.values.toList() : null;
   }
 
   /// Every product through the restore snapshot, or null when it is unavailable or fails half way.
@@ -347,6 +417,25 @@ class BariBizApiClient {
       return const PushResult();
     }
   }
+}
+
+/// One page of `GET /products`: the rows plus the `X-Next-Cursor` response header (null on the last page).
+class ProductsPage {
+  const ProductsPage(this.products, {this.nextCursor});
+  final List<Product> products;
+  final String? nextCursor;
+}
+
+/// Case-insensitive response header lookup (null when absent or empty).
+String? headerValue(Map<String, String> headers, String name) {
+  final want = name.toLowerCase();
+  for (final e in headers.entries) {
+    if (e.key.toLowerCase() == want) {
+      final v = e.value.trim();
+      return v.isEmpty ? null : v;
+    }
+  }
+  return null;
 }
 
 /// The catalog the server answered with. [complete] = nothing is known to be missing, so the caller may

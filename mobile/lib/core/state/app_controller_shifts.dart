@@ -35,6 +35,16 @@ extension AppControllerShifts on AppController {
     ),
   );
 
+  /// `GET /reports/today`; a failure means "use the shifts-based approximation".
+  Future<ShiftsResult<TodayReport>> fetchTodayReport() => _shWatch(
+    fetchTodayReportRequest(
+      client: _httpClient,
+      baseUrl: _aiBase,
+      token: syncToken,
+      deviceId: deviceId,
+    ),
+  );
+
   Future<ShiftsResult<ShiftView>> fetchShiftDetail(String id) => _shWatch(
     fetchShiftDetailRequest(
       client: _httpClient,
