@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod analytics;
+pub mod combos;
 pub mod config_sync;
 pub mod features;
 pub mod kitchen;

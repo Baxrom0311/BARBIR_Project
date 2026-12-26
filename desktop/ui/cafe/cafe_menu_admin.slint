@@ -6,6 +6,7 @@ import { Icon } from "../components/icons.slint";
 import { Th, ChipBtn, FieldInput } from "../components/ombor_form.slint";
 import { CafeModifierState } from "cafe_modifiers.slint";
 import { CafeRecipe } from "cafe_recipe_editor.slint";
+import { CafeCombo } from "cafe_combos.slint";
 
 // "Menyu tartibi" qatori. first / last = kategoriya ichida birinchi / oxirgi (strelka o'chiq).
 export struct CafeMenuOrderRow {
@@ -116,6 +117,11 @@ export component CafeMenuFields inherits VerticalLayout {
             label: CafeRecipe.product-id == "" ? "Texnik karta · avval saqlang" : "Texnik karta";
             disabled: CafeRecipe.product-id == "";
             clicked => { CafeRecipe.open-editor(); }
+        }
+        if CafeCombo.enabled: ChipBtn {
+            label: CafeCombo.product-id == "" ? "Kombo · avval saqlang" : "Kombo tarkibi";
+            disabled: CafeCombo.product-id == "";
+            clicked => { CafeCombo.open-editor(); }
         }
     }
     // Fiskal chek: menyuda MXIK kodi yo'q taomlar (ogohlantirish, bloklamaydi) + yordamchi.

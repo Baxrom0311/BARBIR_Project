@@ -3,7 +3,7 @@
 //! gets the same setup through the ordinary pull. Open (unpaid) orders are NOT part of it (they stay per kassa).
 //!
 //! Payload (`docs/SYNC_PROTOCOL.md`, "Cafe configuration"):
-//! `{"kind": "menu_item"|"modifier_group"|"dish_modifiers"|"recipe"|"table"|"stop", "key": "<id>",
+//! `{"kind": "menu_item"|"modifier_group"|"dish_modifiers"|"recipe"|"table"|"stop"|"combo", "key": "<id>",
 //!   "data": {...full current state of that entity...} | null, "updated_at": "<rfc3339>"}`
 //! `data = null` means deleted. Last writer wins per `(kind, key)` by `updated_at`: every kassa keeps the newest
 //! timestamp it has stored for an entity in `cafe_config_versions` (local edits AND applied remote events), an older
@@ -30,6 +30,8 @@ pub const KIND_RECIPE: &str = "recipe";
 pub const KIND_TABLE: &str = "table";
 /// Stop-list entry of a dish ([`super::stop_list`]); `data = null` = not stopped.
 pub const KIND_STOP: &str = "stop";
+/// Combo set definition (key = combo product id), see [`super::combos`].
+pub const KIND_COMBO: &str = "combo";
 /// Same limit as the server.
 pub const MAX_KEY_CHARS: usize = 100;
 
@@ -46,7 +48,7 @@ pub fn migrate_config_sync(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn known_kind(kind: &str) -> bool {
-    matches!(kind, KIND_MENU_ITEM | KIND_MODIFIER_GROUP | KIND_DISH_MODIFIERS | KIND_RECIPE | KIND_TABLE | KIND_STOP)
+    matches!(kind, KIND_MENU_ITEM | KIND_MODIFIER_GROUP | KIND_DISH_MODIFIERS | KIND_RECIPE | KIND_TABLE | KIND_STOP | KIND_COMBO)
 }
 
 // ------------------------------------------------------------------ versions
@@ -110,6 +112,7 @@ pub(crate) fn enqueue_current_tx(tx: &Connection, kind: &str, key: &str) -> DbRe
         KIND_RECIPE => recipe_data(tx, key)?,
         KIND_TABLE => table_data(tx, key)?,
         KIND_STOP => super::stop_list::stop_data(tx, key)?,
+        KIND_COMBO => super::combos::combo_data(tx, key)?,
         _ => return Err(DbError::Validation(format!("cafe_config: noma'lum tur {kind}"))),
     };
     enqueue_tx(tx, kind, key, data)
@@ -298,6 +301,7 @@ pub(crate) fn apply_remote(conn: &Connection, payload: &Value, defer: &mut Vec<V
         KIND_RECIPE => apply_recipe(conn, env.key, env.data)?,
         KIND_TABLE => apply_table(conn, env.key, env.data)?,
         KIND_STOP => super::stop_list::apply_remote_stop(conn, env.key, env.data)?,
+        KIND_COMBO => super::combos::apply_remote_combo(conn, env.key, env.data)?,
         _ => return Err(bad(format!("noma'lum tur {:?}", env.kind))),
     };
     if !applied {

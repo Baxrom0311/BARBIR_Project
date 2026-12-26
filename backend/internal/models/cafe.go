@@ -293,6 +293,9 @@ const (
 	CafeConfigTable         = "table"
 	// CafeConfigStop is a dish's stop-list entry ("tugadi"): key = product id, data null = not stopped.
 	CafeConfigStop = "stop"
+	// CafeConfigCombo is a combo set definition (key = combo product id): {product_id, slots: [{name, qty,
+	// default_product_id, swaps: [{product_id, surcharge}]}]}.
+	CafeConfigCombo = "combo"
 )
 
 // Limits of one cafe_config entity.
@@ -320,7 +323,7 @@ func (c CafeConfig) Deleted() bool {
 func IsCafeConfigKind(kind string) bool {
 	switch kind {
 	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable,
-		CafeConfigStop:
+		CafeConfigStop, CafeConfigCombo:
 		return true
 	}
 	return false

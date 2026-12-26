@@ -658,6 +658,8 @@ impl Database {
                     note: l.note.clone(),
                     to_kitchen,
                     kitchen_sent_qty: kitchen_units(l.kitchen_sent_qty.clamp(0, l.qty.max(0)), l.sold_as_pack, pack_qty, weighed),
+                    // Kombo: stol / telefon savatida standart tarkib (modul o'chiq yoki kombo emas -> bo'sh).
+                    components: super::combos::default_components_conn(conn, &l.product_id),
                 });
             }
             Ok(CafeOrderRecord {

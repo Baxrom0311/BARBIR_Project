@@ -150,6 +150,15 @@ pub(crate) fn open_order_slot() -> Option<usize> {
     bound().filter(|b| b.order_id.is_some()).map(|b| b.slot)
 }
 
+/// Kombo: stolga bog'langan chek sloti (buyurtma hali ochilmagan bo'lsa ham). Stol savati kombo tanlovini saqlamaydi,
+/// shuning uchun u yerda kombo standart tarkib bilan qo'shiladi. Modul o'chiq -> `None`.
+pub(crate) fn bound_slot() -> Option<usize> {
+    if !enabled() {
+        return None;
+    }
+    bound().map(|b| b.slot)
+}
+
 /// `checkout_clicked` dan (to'lovdan OLDIN): stolga bog'langan chekni to'lash mumkinmi. `true` = rad etildi
 /// (sabab toast bilan aytildi). Oshxona bosqichi chop etilayotgan bo'lsa yoki telefon yangi taom qo'shgan bo'lsa
 /// (savat bazadagi holat bilan birlashtiriladi) to'lov qilinmaydi.
@@ -653,6 +662,7 @@ fn cart_from_tuples(db: &Database, lines: &[LineT]) -> (Vec<CartLine>, usize) {
                     qty: (*qty).max(1),
                     marking_code: marking.clone(),
                     note: note.clone(),
+                    combo: None,
                 });
             }
             _ => skipped += 1,
@@ -820,7 +830,7 @@ fn order_total(db: &Database, order: &OpenOrder) -> (i64, i64) {
         if let Ok(p) = db.get_product_by_id(&l.product_id) {
             let as_pack = l.sold_as_pack && !p.is_weighed && p.pack_qty > 1;
             let weighed = p.is_weighed;
-            let line = CartLine { product: p, sold_as_pack: as_pack, qty: l.qty, marking_code: None, note: String::new() };
+            let line = CartLine { product: p, sold_as_pack: as_pack, qty: l.qty, marking_code: None, note: String::new(), combo: None };
             total = total.saturating_add(line.line_total());
             count += if weighed { 1 } else { l.qty.max(0) };
         }
@@ -1379,7 +1389,7 @@ mod tests {
     }
 
     fn cl(p: &crate::db::products::Product, qty: i64) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new() }
+        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None }
     }
 
     fn table(db: &Database, label: &str) -> crate::cafe::open_orders::CafeTable {

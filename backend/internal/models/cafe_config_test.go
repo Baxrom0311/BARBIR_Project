@@ -21,7 +21,7 @@ func TestParseCafeConfig(t *testing.T) {
 	if err != nil || del.Data != nil || !del.Deleted() || c.Deleted() {
 		t.Fatalf("delete = %+v %v", del, err)
 	}
-	for _, kind := range []string{"menu_item", "modifier_group", "dish_modifiers", "recipe", "table", "stop"} {
+	for _, kind := range []string{"menu_item", "modifier_group", "dish_modifiers", "recipe", "table", "stop", "combo"} {
 		if _, err := ParseCafeConfig([]byte(`{"kind":"` + kind + `","key":"k","updated_at":"2026-12-26T10:00:00Z","data":{}}`)); err != nil {
 			t.Errorf("%s: %v", kind, err)
 		}

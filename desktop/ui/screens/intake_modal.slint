@@ -5,6 +5,7 @@ import { Th, FieldInput, ChipBtn, BoardBtn, BoardCard } from "../components/ombo
 import { CafeMenuForm, CafeMenuFields, CafeMenuOrderPanel, CafeMxikPanel } from "../cafe/cafe_menu_admin.slint";
 import { CafeModifierState, CafeModifierAdminPanel } from "../cafe/cafe_modifiers.slint";
 import { CafeRecipe, CafeRecipeEditor } from "../cafe/cafe_recipe_editor.slint";
+import { CafeCombo, CafeComboEditor } from "../cafe/cafe_combos.slint";
 
 // O3: Yangi mahsulot / Mahsulotni tahrirlash. A full page (the sidebar stays on "Tovarlar"): 1 Asosiy, 2 Birlik va
 // qadoq, 3 Narx on the left; the computed result, a number keypad and the save buttons on the right.
@@ -449,6 +450,12 @@ export component ProductForm inherits Rectangle {
         height: root.height;
     }
     if CafeRecipe.enabled && CafeRecipe.editor-open: CafeRecipeEditor {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+    }
+    if CafeCombo.enabled && CafeCombo.editor-open: CafeComboEditor {
         x: 0px;
         y: 0px;
         width: root.width;

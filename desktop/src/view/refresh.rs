@@ -104,6 +104,7 @@ pub(crate) fn persist_carts(state: &AppState) {
                     marking_code: l.marking_code.clone(),
                     note: l.note.clone(),
                     order_type: if i == 0 { order_type.clone() } else { String::new() },
+                    combo: l.combo.as_ref().map(|c| c.slot_picks()).unwrap_or_default(),
                 })
                 .collect()
         })
@@ -127,7 +128,13 @@ pub(crate) fn restore_carts(state: &mut AppState) {
             .into_iter()
             .filter_map(|l| {
                 let product = state.db.get_product_by_id(&l.product_id).ok().filter(|p| p.is_active)?;
-                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code, note: l.note })
+                // Kombo: tanlangan tarkib joriy ta'rif bo'yicha qayta yig'iladi (narx / nomlar yangilanadi).
+                let combo = if l.combo.is_empty() {
+                    None
+                } else {
+                    state.db.cafe_combo(&product.id).ok().flatten().map(|d| crate::cafe::combos::resolve_pick(&d, &l.combo))
+                };
+                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code, note: l.note, combo })
             })
             .collect();
         if !restored.is_empty() {
@@ -168,7 +175,7 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
         .enumerate()
         .map(|(i, line)| CartItemRow {
             product_id: line.product.id.clone().into(),
-            name: line.product.name.clone().into(),
+            name: line.display_name().into(),
             barcode: line.product.barcode.clone().into(),
             pack_qty: line.product.pack_qty as i32,
             sold_as_pack: line.sold_as_pack,

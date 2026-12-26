@@ -2454,7 +2454,7 @@ components:
         - `inventory_audit`: InventoryAuditRecord with `items`.
         - `stock_adjust`: StockAdjustRecord, a signed correction `stock += delta_base`.
         - `customer_debt_tx`, `supplier_tx`: accepted and logged for pull, no server-side effect.
-        - `cafe_config`: {kind: menu_item|modifier_group|dish_modifiers|recipe|table|stop, key (1..100 chars), data: object (<= 64 KiB) | null (deleted), updated_at: RFC 3339}. Last writer wins per (shop, kind, key); a stale entity is accepted but not relayed.
+        - `cafe_config`: {kind: menu_item|modifier_group|dish_modifiers|recipe|table|stop|combo, key (1..100 chars), data: object (<= 64 KiB) | null (deleted), updated_at: RFC 3339}. Last writer wins per (shop, kind, key); a stale entity is accepted but not relayed.
         - `cafe_kitchen_status`: {order_id, sale_id (optional), kitchen_status: pending|printed|failed|skipped, updated_at: RFC 3339}. The kitchen ticket result of a cafe order, sent after its sale. Last writer wins per order; an unknown order or a stale status is accepted but changes nothing and is not relayed.
 
         Stock only moves through events and is never clamped (may go negative).
