@@ -20,6 +20,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 };
                 st.dead_only = fidx == 3;
                 st.expiry_only = fidx == 4;
+                // 5 = "Buyurtma" (order list); it has its own rows and needs no product filter
                 ui.set_ombor_filter(fidx);
                 refresh_products_and_kpis(&ui, &st, &ui.get_search_text());
             }
@@ -132,6 +133,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     ui.set_intake_sku(p.sku.clone().into());
                     ui.set_intake_is_weighed(p.is_weighed);
                     ui.set_intake_unit(p.unit_code().into());
+                    ui.set_intake_min_qty(crate::db::reorder::limit_edit_text(p.min_qty, p.is_weighed).into());
+                    ui.set_intake_max_qty(crate::db::reorder::limit_edit_text(p.max_qty, p.is_weighed).into());
                     load_tax_into_ui(&ui, &st.db, Some(&p.id));
                     crate::callbacks::cafe_menu_admin::load_form(&ui, &st.db, Some(&p.id));
                     ui.set_intake_error("".into());
@@ -383,6 +386,8 @@ pub(crate) fn begin_new_product(ui: &MainWindow, st: &AppState, barcode: &str) {
     ui.set_intake_sku("".into());
     ui.set_intake_is_weighed(false);
     ui.set_intake_unit("dona".into());
+    ui.set_intake_min_qty("".into());
+    ui.set_intake_max_qty("".into());
     load_tax_into_ui(ui, &st.db, None);
     crate::callbacks::cafe_menu_admin::load_form(ui, &st.db, None);
     ui.set_intake_error("".into());
@@ -493,6 +498,25 @@ fn save_product_impl(ui: &MainWindow, st_rc: &Rc<RefCell<AppState>>, then_kirim:
                 return;
             }
         };
+        // Order thresholds (optional; empty = not set), in the product's own unit.
+        let min_limit = match crate::db::reorder::parse_limit(&ui.get_intake_min_qty(), "Minimal qoldiq", form_weighed) {
+            Ok(v) => v,
+            Err(err) => {
+                ui.set_intake_error(err.to_string().into());
+                return;
+            }
+        };
+        let max_limit = match crate::db::reorder::parse_limit(&ui.get_intake_max_qty(), "Maksimal qoldiq", form_weighed) {
+            Ok(v) => v,
+            Err(err) => {
+                ui.set_intake_error(err.to_string().into());
+                return;
+            }
+        };
+        if max_limit > 0 && min_limit > 0 && max_limit < min_limit {
+            ui.set_intake_error("Maksimal qoldiq minimaldan kam bo'lishi mumkin emas".into());
+            return;
+        }
         let is_new_product = pid.is_empty();
         let link_supplier_intake = is_new_product && !supplier_name.is_empty() && stock_qty > 0;
         let initial_value = crate::weight::line_amount(form_weighed, cost_price, stock_qty).unwrap_or(i64::MAX);
@@ -555,6 +579,10 @@ fn save_product_impl(ui: &MainWindow, st_rc: &Rc<RefCell<AppState>>, then_kirim:
                     }
                 }
                 let mut toast_msg = format!("Mahsulot saqlandi: {} (SKU {})", p.name, p.sku);
+                if let Err(e) = st.db.set_product_order_limits(&p.id, min_limit, max_limit) {
+                    tracing::warn!(error = %e, "buyurtma chegarasini saqlab bo'lmadi");
+                    toast_msg = format!("{} saqlandi, LEKIN minimal/maksimal qoldiq saqlanmadi", p.name);
+                }
                 // Kind of pack and the usual supplier stay on this kassa (not part of the synced product).
                 let kind = if form_weighed { "Qadoqsiz".to_string() } else { ui.get_intake_pack_kind().to_string() };
                 let _ = st.db.set_product_form_meta(&p.id, &kind, &supplier_name);
@@ -606,6 +634,8 @@ fn save_product_impl(ui: &MainWindow, st_rc: &Rc<RefCell<AppState>>, then_kirim:
                 ui.set_intake_cost_price("".into());
                 ui.set_intake_sale_price("".into());
                 ui.set_intake_pack_sale_price("".into());
+                ui.set_intake_min_qty("".into());
+                ui.set_intake_max_qty("".into());
                 ui.set_intake_error("".into());
                 // Never carry this product's MXIK/VAT into the next form.
                 load_tax_into_ui(&ui, &st.db, None);

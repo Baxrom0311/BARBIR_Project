@@ -55,7 +55,7 @@ tiklanadi): "Chegirma:" faqat qo'lda qismi, keyin "Bonus: -X so'm"; JAMI va "Qay
 Do'kon cheki o'zgarmagan.
 
 ## Sinxronizatsiya
-Yangi hodisa `loyalty_entry` (payload = ledger qatori). Backend: migratsiya `021_loyalty.sql` (`loyalty_entries`,
+Yangi hodisa `loyalty_entry` (payload = ledger qatori). Backend: migratsiya `022_loyalty.sql` (`loyalty_entries`,
 PK `(shop_id,id)`, unique `(shop_id,sale_id,kind,phone)`), JSON store `loyalty` map; `ON CONFLICT DO NOTHING`, takrorlar
 relay qilinmaydi. Boshqa kassalar pull'da `INSERT OR IGNORE` qiladi (o'z switchidan qat'i nazar). `docs/SYNC_PROTOCOL.md`
 "Cafe loyalty". Tenant backup'ga kiritildi.

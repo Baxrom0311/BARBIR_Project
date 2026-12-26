@@ -333,6 +333,46 @@ pub(crate) fn refresh_kpis_only(ui: &MainWindow, state: &AppState) {
         .count();
     ui.set_count_dead(dead as i32);
     ui.set_count_expiring(state.db.expiring_count(crate::db::intake::EXPIRY_SOON_DAYS).unwrap_or(0) as i32);
+    refresh_order_rows(ui, state);
+}
+
+/// Fills the Ombor "Buyurtma" list: products at or below their minimum stock, grouped by supplier.
+pub(crate) fn refresh_order_rows(ui: &MainWindow, state: &AppState) {
+    use crate::db::reorder::{format_need, group_by_supplier, NO_SUPPLIER};
+    let items = state.db.order_list().unwrap_or_default();
+    ui.set_count_order(items.len() as i32);
+    let mut rows: Vec<OrderRow> = Vec::new();
+    for g in group_by_supplier(items) {
+        let title = if g.supplier.is_empty() { NO_SUPPLIER.to_string() } else { g.supplier.clone() };
+        rows.push(OrderRow {
+            id: "".into(),
+            is_header: true,
+            title: title.into(),
+            sub: format!("{} ta tovar", g.items.len()).into(),
+            need: "".into(),
+        });
+        for it in g.items {
+            let measured = crate::weight::is_measured_unit(&it.unit);
+            let stock = match crate::db::negative_stock_text(it.stock_qty) {
+                Some(minus) if !measured => minus,
+                _ => crate::weight::stock_label_unit(&it.unit, it.stock_qty, it.pack_qty),
+            };
+            let min = crate::weight::stock_label_unit(&it.unit, it.min_qty, it.pack_qty);
+            let max_part = if it.max_qty > 0 {
+                format!(" · max {}", crate::weight::stock_label_unit(&it.unit, it.max_qty, it.pack_qty))
+            } else {
+                String::new()
+            };
+            rows.push(OrderRow {
+                id: it.product_id.clone().into(),
+                is_header: false,
+                title: it.name.clone().into(),
+                sub: format!("Qoldiq: {stock} · min {min}{max_part}").into(),
+                need: format_need(it.need, it.pack_qty, &it.unit).into(),
+            });
+        }
+    }
+    ui.set_order_rows(ModelRc::new(VecModel::from(rows)));
 }
 
 /// Opens the refund split dialog for a receipt (prefilled with how it was paid). Nothing is refunded yet.

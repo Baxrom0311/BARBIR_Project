@@ -214,6 +214,9 @@ type productUpsertFlags struct {
 	unitSet bool
 	// trackSet: the payload carried track_stock; otherwise a new product tracks stock and an existing one keeps its value.
 	trackSet bool
+	// minQtySet / maxQtySet: the payload carried min_qty / max_qty; otherwise the stored value is kept.
+	minQtySet bool
+	maxQtySet bool
 }
 
 // ClampDiscountPct limits a staff member's maximum discount to 0..100 (percent).
@@ -240,11 +243,14 @@ func parseProductUpsert(raw []byte) (models.Product, productUpsertFlags, error) 
 		SKU       *string `json:"sku"`
 		IsWeighed *bool   `json:"is_weighed"`
 		Unit      *string `json:"unit"`
+		MinQty    *int64  `json:"min_qty"`
+		MaxQty    *int64  `json:"max_qty"`
 	}
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return p, productUpsertFlags{}, err
 	}
 	flags := productUpsertFlags{costSet: probe.CostPrice != nil, activeSet: probe.IsActive != nil, skuSet: probe.SKU != nil, weighedSet: probe.IsWeighed != nil, trackSet: p.TrackStock != nil}
+	flags.minQtySet, flags.maxQtySet = probe.MinQty != nil, probe.MaxQty != nil
 	flags.unitSet = flags.weighedSet || (probe.Unit != nil && strings.TrimSpace(*probe.Unit) != "")
 	// A known unit decides (measured units always mean is_weighed); an old client sends only is_weighed.
 	p.Unit = models.NormalizeUnit(p.Unit, p.IsWeighed)
@@ -488,6 +494,12 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				}
 				if !item.productFlags.weighedSet {
 					p.IsWeighed = old.IsWeighed
+				}
+				if !item.productFlags.minQtySet {
+					p.MinQty = old.MinQty
+				}
+				if !item.productFlags.maxQtySet {
+					p.MaxQty = old.MaxQty
 				}
 				if !item.productFlags.unitSet {
 					p.Unit = models.NormalizeUnit(old.Unit, old.IsWeighed)

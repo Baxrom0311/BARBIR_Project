@@ -1212,6 +1212,8 @@ mod tests {
                 sku: "1".into(),
                 is_weighed: false,
                 unit: "dona".into(),
+                min_qty: 0,
+                max_qty: 0,
             },
             sold_as_pack: false,
             qty: 1,

@@ -45,6 +45,8 @@ class Product {
     this.expiryDate,
     this.expiryDays,
     this.trackStock = true,
+    this.minQty = 0,
+    this.maxQty = 0,
   }) : _unit = unit;
 
   final String id;
@@ -70,6 +72,12 @@ class Product {
   final bool isWeighed;
 
   final String? _unit;
+
+  /// Reorder threshold in base units (0 = unset): at or below it the product goes on the order list.
+  final int minQty;
+
+  /// Target stock in base units (0 = unset) used to size the suggested order.
+  final int maxQty;
 
   /// `dona`, `kg`, `litr` or `metr`. Absent (old server) means `dona`, or `kg` for a weighed product.
   String get unit => normalizeUnit(_unit, isWeighed: isWeighed);
@@ -168,6 +176,8 @@ class Product {
     String? updatedAt,
     String? expiryDate,
     bool? trackStock,
+    int? minQty,
+    int? maxQty,
   }) {
     return Product(
       id: id,
@@ -191,6 +201,8 @@ class Product {
       expiryDate: expiryDate ?? this.expiryDate,
       expiryDays: expiryDate != null ? null : expiryDays,
       trackStock: trackStock ?? this.trackStock,
+      minQty: minQty ?? this.minQty,
+      maxQty: maxQty ?? this.maxQty,
     );
   }
 
@@ -227,6 +239,8 @@ class Product {
       expiryDate: _cleanDate(json['expiry_date']),
       expiryDays: (json['expiry_days'] as num?)?.toInt(),
       trackStock: json['track_stock'] != false && json['track_stock'] != 0,
+      minQty: (json['min_qty'] as num?)?.toInt() ?? 0,
+      maxQty: (json['max_qty'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -254,6 +268,8 @@ class Product {
       if (expiryDays != null) 'expiry_days': expiryDays,
       // Only dishes carry it, so a shop product serializes exactly as before (absent = true).
       if (!trackStock) 'track_stock': false,
+      'min_qty': minQty,
+      'max_qty': maxQty,
     };
   }
 }

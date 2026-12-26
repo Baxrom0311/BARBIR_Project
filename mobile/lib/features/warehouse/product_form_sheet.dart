@@ -24,6 +24,8 @@ class ProductFormResult {
     this.unit = 'dona',
     this.trackStock,
     this.baseStockQty,
+    this.minQty = 0,
+    this.maxQty = 0,
   });
 
   /// Stock of the existing product when the form was opened (null for a new product). The stock edit is
@@ -42,6 +44,10 @@ class ProductFormResult {
   final int salePrice;
   final int? packSalePrice;
   final bool isMarked;
+
+  /// Reorder threshold and target stock in base units (0 = unset).
+  final int minQty;
+  final int maxQty;
 
   /// `dona`, `kg`, `litr` or `metr` (measured units keep stock in thousandths).
   final String unit;
@@ -98,6 +104,8 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
   late final TextEditingController _stockPacksCtrl;
   late final TextEditingController _stockUnitsCtrl;
   late final TextEditingController _minStockCtrl;
+  late final TextEditingController _minQtyCtrl;
+  late final TextEditingController _maxQtyCtrl;
   late final TextEditingController _costCtrl;
   late final TextEditingController _saleCtrl;
   late final TextEditingController _packSaleCtrl;
@@ -177,6 +185,12 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
       text: p == null ? '' : (initUnits > 0 ? initUnits.toString() : ''),
     );
 
+    _minQtyCtrl = TextEditingController(
+      text: (p?.minQty ?? 0) > 0 ? p!.minQty.toString() : '',
+    );
+    _maxQtyCtrl = TextEditingController(
+      text: (p?.maxQty ?? 0) > 0 ? p!.maxQty.toString() : '',
+    );
     _minStockCtrl = TextEditingController(
       text: p != null && p.isWeighed
           ? formatKgNumber(p.minStockQty)
@@ -202,6 +216,8 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     _stockPacksCtrl.dispose();
     _stockUnitsCtrl.dispose();
     _minStockCtrl.dispose();
+    _minQtyCtrl.dispose();
+    _maxQtyCtrl.dispose();
     _costCtrl.dispose();
     _saleCtrl.dispose();
     _packSaleCtrl.dispose();
@@ -310,6 +326,8 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
       unit: _unit,
       trackStock: widget.showTrackStock ? !_isDish : null,
       baseStockQty: widget.existing?.stockQty,
+      minQty: _weighed ? (widget.existing?.minQty ?? 0) : _parseInt(_minQtyCtrl.text),
+      maxQty: _weighed ? (widget.existing?.maxQty ?? 0) : _parseInt(_maxQtyCtrl.text),
     );
   }
 
@@ -335,6 +353,8 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
         _packBarcodeCtrl.clear();
         _stockPacksCtrl.clear();
         _stockUnitsCtrl.clear();
+        _minQtyCtrl.clear();
+        _maxQtyCtrl.clear();
         _costCtrl.clear();
         _saleCtrl.clear();
         _packSaleCtrl.clear();
@@ -859,6 +879,34 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                 ),
               ],
             ),
+            if (!_weighed) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _minQtyCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Minimal qoldiq (dona)',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _maxQtyCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Maksimal qoldiq (dona)',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             if (_packQty > 1 && _totalStockUnits > 0) ...[
               const SizedBox(height: 4),
               Text(

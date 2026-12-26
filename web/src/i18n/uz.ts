@@ -21,11 +21,17 @@ export const uz = {
     skip: 'Asosiy qismga o‘tish',
   },
   hero: {
+    eyebrow: 'Mayda do‘konlar uchun kassa va ombor',
     title: 'Internet uzilsa ham, savdo to‘xtamaydi.',
     lead: 'Shtrix-kod bilan tez ishlaydigan kassa, aniq ombor hisobi va telefondagi nazorat — hammasi bitta tizimda. Do‘kon egasi uchun.',
     primary: 'Bepul boshlash',
     secondary: 'Imkoniyatlar',
     note: 'Windows kassa dasturi + Android ilova (iOS tez orada). Karta talab qilinmaydi.',
+    proofs: [
+      { title: 'Internetsiz ishlaydi', text: 'Savdo qurilmaning o‘zida bajariladi' },
+      { title: 'Telefonda hisobot', text: 'Bugungi savdo va qoldiq cho‘ntagingizda' },
+      { title: 'Kassir PIN va smena', text: 'Har kassir o‘z PIN kodi bilan' },
+    ],
   },
   mock: {
     pos: {
@@ -61,6 +67,82 @@ export const uz = {
       { problem: 'Kompyuter buzilsa-chi?', solution: 'Hammasi serverda saqlanadi', text: 'Ma’lumotlar serverga nusxalanadi va har kuni zaxira nusxasi olinadi. Yangi qurilmaga ulansangiz, mahsulot, qoldiq va qarzlar qaytadi.' },
     ],
   },
+  audience: {
+    title: 'Kim uchun',
+    lead: 'Bir-ikki kassali do‘kon uchun yaratilgan: murakkab sozlash va katta jamoa kerak emas.',
+    items: [
+      { title: 'Ichimlik do‘konlari', text: 'Blok va dona hisobi: 6 blok + 2 dona ko‘rinishida. Kirimda blok narxini kiritsangiz, dona tannarxi o‘zi hisoblanadi.' },
+      { title: 'Oziq-ovqat do‘konlari', text: 'Kilogramm, litr va metr bilan sotiladigan tovarlar, tarozi, minimal qoldiq va buyurtma ro‘yxati.' },
+      { title: 'Mayda do‘kon va kioskalar', text: 'Bitta kompyuter, skaner va printer yetarli. Nasiya daftari va smena hisoboti bilan.' },
+    ],
+  },
+  offline: {
+    title: 'Oflayn birinchi',
+    lead: 'Kassa serverni kutmaydi. Avval qurilmaning o‘zida saqlaydi, keyin fonda yuboradi.',
+    steps: [
+      { title: 'Kassa', text: 'Savdo va kirim shu qurilmada darrov yoziladi. Internet kerak emas.' },
+      { title: 'Sinxronlash', text: 'Internet bor paytda ma’lumot navbat bilan serverga yuboriladi. Uzilsa, navbat saqlanadi.' },
+      { title: 'Telefon', text: 'Server orqali telefonda bugungi savdo, qoldiq va qarzlarni ko‘rasiz.' },
+    ],
+    note: 'Internet uzilgan paytda telefon oxirgi sinxronlangan ma’lumotni ko‘rsatadi.',
+  },
+  compare: {
+    title: 'Oddiy bulutli kassa bilan farqi',
+    lead: 'Hamma narsa serverga bog‘liq bo‘lsa, internet uzilganda savdo ham to‘xtaydi.',
+    colA: 'Oddiy bulutli kassa',
+    colB: 'Bari Biz!',
+    rows: [
+      { what: 'Internet uzilsa', a: 'Savdo to‘xtashi mumkin', b: 'Savdo davom etadi' },
+      { what: 'Ma’lumot qayerda', a: 'Faqat serverda', b: 'Qurilmada va serverda nusxa' },
+      { what: 'Chek va ombor', a: 'Aloqa kerak', b: 'Qurilmaning o‘zida' },
+      { what: 'Aloqa qaytganda', a: 'Qo‘lda tuzatish kerak bo‘lishi mumkin', b: 'Navbat o‘zi yuboriladi' },
+    ],
+  },
+  groups: {
+    title: 'Haqiqatan mavjud imkoniyatlar',
+    lead: 'Faqat hozir ishlaydigan narsalar. Tayyor bo‘lmaganlari pastda “Tez orada” deb belgilangan.',
+    items: [
+      {
+        title: 'Kassa va smena',
+        points: [
+          'Shtrix-kod bilan tez savdo, offline ishlaydi',
+          'Har kassirga alohida PIN',
+          'Smena ochish va yopish, X va Z hisobot',
+          'Nasiya (qarzga sotish) va qarz daftari',
+          'Bir nechta kassa, bitta ombor',
+        ],
+      },
+      {
+        title: 'Ombor va kirim',
+        points: [
+          'Blok va dona hisobi, har tovarga o‘z qadog‘i',
+          'Kilogramm, litr va metr bilan sotiladigan tovarlar',
+          'Kirim va ta’minotchi qarzi',
+          'Minimal qoldiq va Buyurtma ro‘yxati',
+          'AI yordamchi: chekdan kirim qoralamasi',
+        ],
+      },
+      {
+        title: 'Telefon ilova',
+        points: [
+          '“Bugun” sahifasi: savdo va kam qolgan tovarlar',
+          'Ombor va qoldiqni ko‘rish',
+          'Kamera bilan inventarizatsiya',
+          'QR kod bilan bir daqiqada ulanish',
+          'Qurilmalarni boshqarish va uzish',
+        ],
+      },
+      {
+        title: 'Chop etish va xavfsizlik',
+        points: [
+          'USB chek printeri, TSPL teg va chek chop etish',
+          'Kassir sotib olish narxi va foydani ko‘rmaydi',
+          'Zaxira nusxa olish',
+          'Dasturni yangilash imkoniyati',
+        ],
+      },
+    ],
+  },
   features: {
     title: 'Bugun ishlaydigan imkoniyatlar',
     lead: 'Faqat hozir mavjud narsalar. Qolganlari alohida, “Tez orada” deb belgilangan.',
@@ -84,7 +166,9 @@ export const uz = {
       'AI foyda va aksiya tavsiyalari',
       'Yaroqlilik xavfi bahosi',
       'Telegram hisobotlar (har bir do‘kon uchun)',
-      'Soliq (fiskal) integratsiyasi',
+      'Fiskal chek (soliq integratsiyasi)',
+      'UzQR bilan to‘lov',
+      'Mijoz displeyi',
     ],
   },
   how: {
@@ -129,15 +213,16 @@ export const uz = {
   faq: {
     title: 'Ko‘p so‘raladigan savollar',
     items: [
-      { q: 'Internet bo‘lmasa nima bo‘ladi?', a: 'Kassa ishlashda davom etadi: savdo, chek chiqarish va ombor hisobi qurilmaning o‘zida bajariladi. Internet qaytganda ma’lumotlar o‘zi serverga yuboriladi.' },
-      { q: 'Qaysi qurilmalarda ishlaydi?', a: 'Kassa dasturi Windows 10 kompyuter yoki monoblokda ishlaydi, sensorli ekran qulay. Telefon ilova Android uchun, iOS tez orada. Shtrix-kod skaneri va USB chek printeri ulanadi.' },
-      { q: 'Ma’lumotlarim xavfsizmi?', a: 'Ma’lumotlar serverga shifrlangan ulanish orqali yuboriladi va zaxira nusxada saqlanadi. Har bir qurilma alohida ulanadi, keraklisini istalgan vaqt o‘chirib qo‘yishingiz mumkin. Kassir sotib olish narxi va foydani ko‘rmaydi.' },
-      { q: 'Soliq (fiskal) integratsiyasi bormi?', a: 'Hozircha yo‘q. Soliq idorasi bilan integratsiya ustida ishlayapmiz va tayyor bo‘lganda e’lon qilamiz. Talablar o‘zgarishi mumkin, shuning uchun muddat va’da qilmaymiz.' },
       { q: 'Narxi qancha?', a: 'Hozirgi to‘liq POS bepul. Pullik tariflar (Biznes, AI) uchun narxlar hali belgilanmagan va tayyor bo‘lganda shu yerda e’lon qilinadi.' },
+      { q: 'Internet bo‘lmasa nima bo‘ladi?', a: 'Kassa ishlashda davom etadi: savdo, chek chiqarish va ombor hisobi qurilmaning o‘zida bajariladi. Internet qaytganda ma’lumotlar o‘zi serverga yuboriladi. Telefon ilovada yangi ma’lumot internet qaytgandan keyin ko‘rinadi.' },
+      { q: 'Ma’lumotlarim xavfsizmi?', a: 'Ma’lumotlar serverga shifrlangan ulanish orqali yuboriladi, qurilmada zaxira nusxa olinadi. Har bir qurilma alohida ulanadi, keraklisini istalgan vaqt uzib qo‘yishingiz mumkin. Kassir sotib olish narxi va foydani ko‘rmaydi. Batafsil: maxfiylik siyosati.' },
+      { q: 'Soliq (fiskal) holati qanday?', a: 'Fiskal integratsiya hali rejada, hozir mavjud emas. Shuning uchun dastur soliq talablariga to‘liq mos deb da’vo qilinmaydi. Tayyor bo‘lganda shu yerda e’lon qilamiz, muddat va’da qilmaymiz. Soliq bo‘yicha o‘z mutaxassisingiz bilan maslahatlashing.' },
+      { q: 'Qaysi qurilmalarda ishlaydi?', a: 'Kassa dasturi Windows 10 kompyuter yoki monoblokda ishlaydi, sensorli ekran qulay. Telefon ilova Android uchun, iOS tez orada. Shtrix-kod skaneri va USB chek printeri ulanadi.' },
       { q: 'Qanday boshlayman?', a: '“Bepul boshlash” tugmasini bosing, hisob oching, kassa dasturini o‘rnating va telefoningizni QR kod bilan ulang. Boshlash bir necha daqiqa oladi.' },
     ],
   },
   cta: {
+    sticky: 'Bepul boshlash',
     title: 'Bugunoq kassangizni sinab ko‘ring',
     text: 'Hisob oching va birinchi savdoni qiling.',
     button: 'Bepul boshlash',

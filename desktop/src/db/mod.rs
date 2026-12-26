@@ -3,6 +3,7 @@ pub mod customers;
 pub mod intake;
 pub mod product_tax;
 pub mod products;
+pub mod reorder;
 pub mod sales;
 pub mod shift_report;
 
@@ -178,6 +179,13 @@ impl Database {
         }
         if !product_cols.iter().any(|c| c == "default_supplier") {
             conn.execute("ALTER TABLE products ADD COLUMN default_supplier TEXT NOT NULL DEFAULT ''", [])?;
+        }
+        // Order thresholds in base units (0 = not set): "Buyurtma ro'yxati" lists products at or below `min_qty`.
+        if !product_cols.iter().any(|c| c == "min_qty") {
+            conn.execute("ALTER TABLE products ADD COLUMN min_qty INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        if !product_cols.iter().any(|c| c == "max_qty") {
+            conn.execute("ALTER TABLE products ADD COLUMN max_qty INTEGER NOT NULL DEFAULT 0", [])?;
         }
         // Weighed sale lines (quantity in grams, prices per kg) are flagged so receipts/lists show kg.
         if !column_names("sale_items")?.iter().any(|c| c == "is_weighed") {

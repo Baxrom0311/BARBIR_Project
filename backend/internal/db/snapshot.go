@@ -85,7 +85,7 @@ var snapshotSQL = map[string]string{
 	SectionProducts: `
 		SELECT 0 AS ord, id, jsonb_build_object(
 			'id', id, 'name', name, 'barcode', barcode, 'pack_barcode', pack_barcode, 'category', category,
-			'pack_qty', pack_qty, 'stock_qty', stock_qty, 'min_stock_qty', min_stock_qty, 'cost_price', cost_price,
+			'pack_qty', pack_qty, 'stock_qty', stock_qty, 'min_stock_qty', min_stock_qty, 'min_qty', min_qty, 'max_qty', max_qty, 'cost_price', cost_price,
 			'sale_price', sale_price, 'pack_sale_price', pack_sale_price, 'is_marked', is_marked, 'is_active', is_active,
 			'sku', sku, 'is_weighed', is_weighed, 'unit', unit, 'track_stock', track_stock,
 			'created_at', created_at, 'updated_at', updated_at)::text

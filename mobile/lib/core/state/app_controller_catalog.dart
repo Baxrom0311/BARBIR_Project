@@ -63,6 +63,8 @@ extension AppControllerCatalog on AppController {
     // the product keeps what it had, so a shop's payload stays exactly as before.
     bool? trackStock,
     int? baseStockQty,
+    int? minQty,
+    int? maxQty,
   }) async {
     final cleanName = name.trim().replaceAll(RegExp(r'\s+'), ' ');
     if (cleanName.length < 2) {
@@ -168,6 +170,9 @@ extension AppControllerCatalog on AppController {
       expiryDate: prev?.expiryDate,
       expiryDays: prev?.expiryDays,
       trackStock: tracksStock,
+      // Not given (old callers, quick price edit) keeps what the product has.
+      minQty: (minQty ?? prev?.minQty ?? 0) < 0 ? 0 : (minQty ?? prev?.minQty ?? 0),
+      maxQty: (maxQty ?? prev?.maxQty ?? 0) < 0 ? 0 : (maxQty ?? prev?.maxQty ?? 0),
     );
 
     final isNewProduct = existingIdx < 0;

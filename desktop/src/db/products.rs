@@ -35,6 +35,12 @@ pub struct Product {
     /// (quantity in thousandths of the unit, price per whole unit). Old payloads omit it: `is_weighed` then means kg.
     #[serde(default)]
     pub unit: String,
+    /// Reorder threshold in base units: at or below it the product goes to "Buyurtma ro'yxati". 0 = not set.
+    #[serde(default)]
+    pub min_qty: i64,
+    /// Wanted stock after an order, in base units. 0 = not set (the list then suggests `min_qty * 2`).
+    #[serde(default)]
+    pub max_qty: i64,
 }
 
 impl Product {
@@ -241,6 +247,8 @@ pub(crate) fn map_product_row(row: &Row<'_>) -> rusqlite::Result<Product> {
         sku: row.get(15)?,
         is_weighed: row.get::<_, i64>(16)? != 0,
         unit: row.get(17)?,
+        min_qty: row.get(18)?,
+        max_qty: row.get(19)?,
     })
 }
 
@@ -251,7 +259,7 @@ fn default_true() -> bool {
     true
 }
 
-pub(crate) const PRODUCT_SELECT_COLS: &str = "id, name, barcode, pack_barcode, category, pack_qty, stock_qty, min_stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_active, created_at, updated_at, sku, is_weighed, unit";
+pub(crate) const PRODUCT_SELECT_COLS: &str = "id, name, barcode, pack_barcode, category, pack_qty, stock_qty, min_stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_active, created_at, updated_at, sku, is_weighed, unit, min_qty, max_qty";
 
 impl Database {
     pub fn upsert_product(&self, input: UpsertProductInput) -> DbResult<Product> {
@@ -494,6 +502,13 @@ impl Database {
                 ],
             )?;
 
+            // A plain edit never changes the order thresholds (they have their own setter).
+            let (keep_min_qty, keep_max_qty): (i64, i64) = tx
+                .query_row("SELECT min_qty, max_qty FROM products WHERE id = ?1", params![id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?
+                .unwrap_or((0, 0));
             let product = Product {
                 id: id.clone(),
                 name,
@@ -513,6 +528,8 @@ impl Database {
                 sku,
                 is_weighed,
                 unit: wanted_unit.to_string(),
+                min_qty: keep_min_qty,
+                max_qty: keep_max_qty,
             };
 
             enqueue_product_upsert(&tx, None, &product)?;
@@ -867,7 +884,9 @@ impl Database {
                             updated_at = ?12,
                             sku = ?14,
                             is_weighed = ?15,
-                            unit = ?16
+                            unit = ?16,
+                            min_qty = ?17,
+                            max_qty = ?18
                          WHERE id = ?13",
                         params![
                             name,
@@ -886,6 +905,8 @@ impl Database {
                             new_sku,
                             if new_weighed { 1 } else { 0 },
                             new_unit,
+                            rp.min_qty.max(0),
+                            rp.max_qty.max(0),
                         ],
                     )?;
                     changed.push(local_id.clone());
@@ -922,8 +943,8 @@ impl Database {
                         "INSERT INTO products (
                             id, name, barcode, pack_barcode, category, pack_qty, stock_qty,
                             min_stock_qty, cost_price, sale_price, pack_sale_price, is_marked,
-                            is_active, created_at, updated_at, sku, is_weighed, unit
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                            is_active, created_at, updated_at, sku, is_weighed, unit, min_qty, max_qty
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                         params![
                             insert_id,
                             name,
@@ -943,6 +964,8 @@ impl Database {
                             new_sku,
                             if rp.is_weighed { 1 } else { 0 },
                             crate::weight::unit_of(rp.is_weighed, &rp.unit),
+                            rp.min_qty.max(0),
+                            rp.max_qty.max(0),
                         ],
                     )?;
                     changed.push(insert_id.clone());
@@ -1151,7 +1174,7 @@ impl Database {
                         "SELECT p.id, p.name, p.barcode, p.pack_barcode, p.category,
                                 p.pack_qty, p.stock_qty, p.min_stock_qty, p.cost_price,
                                 p.sale_price, p.pack_sale_price, p.is_marked, p.is_active,
-                                p.created_at, p.updated_at, p.sku, p.is_weighed, p.unit
+                                p.created_at, p.updated_at, p.sku, p.is_weighed, p.unit, p.min_qty, p.max_qty
                          FROM products p
                          JOIN products_fts f ON p.rowid = f.rowid
                          WHERE p.is_active = 1 AND products_fts MATCH ?1",

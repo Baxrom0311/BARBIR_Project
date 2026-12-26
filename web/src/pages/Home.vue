@@ -26,8 +26,10 @@ useHead({
 <template>
   <!-- Hero -->
   <section class="relative overflow-hidden">
+    <div class="pointer-events-none absolute inset-x-0 top-0 h-72 bg-gradient-to-b from-brand-soft to-transparent opacity-70" aria-hidden="true"></div>
     <div class="wrap grid gap-10 pb-14 pt-10 lg:grid-cols-[1fr_1.1fr] lg:items-center lg:gap-12 lg:pb-20 lg:pt-16">
       <div>
+        <p class="mb-4 inline-flex items-center gap-2 rounded-full border border-line bg-card px-3 py-1 text-sm font-bold text-brand-ink"><span class="h-2 w-2 rounded-full bg-brand" aria-hidden="true"></span>{{ t.hero.eyebrow }}</p>
         <h1 class="text-[2.35rem] font-extrabold leading-[1.02] tracking-[-0.035em] sm:text-6xl">{{ t.hero.title }}</h1>
         <p class="mt-5 max-w-xl text-lg leading-relaxed text-mute">{{ t.hero.lead }}</p>
         <div class="mt-8 flex flex-col gap-3 sm:flex-row">
@@ -35,6 +37,12 @@ useHead({
           <RouterLink to="/#imkoniyatlar" class="btn btn-ghost">{{ t.hero.secondary }}</RouterLink>
         </div>
         <p class="mt-4 text-sm text-mute">{{ t.hero.note }}</p>
+        <ul class="mt-8 grid gap-3 sm:grid-cols-3">
+          <li v-for="c in t.hero.proofs" :key="c.title" class="rounded-xl border border-line bg-card p-3.5">
+            <p class="flex items-center gap-2 text-[15px] font-extrabold"><svg class="shrink-0" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgb(var(--c-brand-ink))" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>{{ c.title }}</p>
+            <p class="mt-1 text-sm leading-snug text-mute">{{ c.text }}</p>
+          </li>
+        </ul>
       </div>
       <figure class="flex flex-col">
         <PosMock />
@@ -58,19 +66,77 @@ useHead({
     </div>
   </section>
 
-  <!-- Features -->
-  <section id="imkoniyatlar" class="wrap py-16 sm:py-24" aria-labelledby="imk">
-    <h2 id="imk" class="h2 max-w-2xl">{{ t.features.title }}</h2>
-    <p class="mt-3 max-w-xl text-mute">{{ t.features.lead }}</p>
-    <ul class="mt-10 grid gap-x-8 gap-y-0 border-t border-line sm:grid-cols-2 lg:grid-cols-3">
-      <li v-for="f in t.features.items" :key="f.title" class="border-b border-line py-6">
-        <h3 class="flex items-center gap-2 text-lg font-extrabold">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="rgb(var(--c-brand-ink))" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
-          {{ f.title }}
-        </h3>
-        <p class="mt-2 leading-relaxed text-mute">{{ f.text }}</p>
+  <!-- Audience -->
+  <section class="wrap py-16 sm:py-24" aria-labelledby="kim">
+    <h2 id="kim" class="h2 max-w-2xl">{{ t.audience.title }}</h2>
+    <p class="mt-3 max-w-xl text-mute">{{ t.audience.lead }}</p>
+    <ul class="mt-10 grid gap-5 md:grid-cols-3">
+      <li v-for="a in t.audience.items" :key="a.title" class="rounded-2xl border border-line bg-card p-6">
+        <h3 class="text-xl font-extrabold">{{ a.title }}</h3>
+        <p class="mt-2 leading-relaxed text-mute">{{ a.text }}</p>
       </li>
     </ul>
+  </section>
+
+  <!-- Offline first -->
+  <section class="bg-night text-[#F4F4F5]" aria-labelledby="oflayn">
+    <div class="wrap py-14 sm:py-20">
+      <h2 id="oflayn" class="h2 max-w-2xl">{{ t.offline.title }}</h2>
+      <p class="mt-3 max-w-xl text-[#D4D4D8]">{{ t.offline.lead }}</p>
+      <ol class="mt-10 grid items-stretch gap-3 md:grid-cols-[1fr_auto_1fr_auto_1fr]">
+        <template v-for="(s, i) in t.offline.steps" :key="s.title">
+          <li class="rounded-2xl border border-white/10 bg-[#121215] p-6">
+            <span class="num font-mono text-sm font-bold text-[#34D399]">{{ i + 1 }}</span>
+            <h3 class="mt-1 text-xl font-extrabold">{{ s.title }}</h3>
+            <p class="mt-2 leading-relaxed text-[#D4D4D8]">{{ s.text }}</p>
+          </li>
+          <li v-if="i < t.offline.steps.length - 1" class="grid place-items-center text-[#34D399]" aria-hidden="true">
+            <svg class="rotate-90 md:rotate-0" width="40" height="24" viewBox="0 0 40 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h34M28 4l8 8-8 8"/></svg>
+          </li>
+        </template>
+      </ol>
+      <p class="mt-6 text-sm text-[#A1A1AA]">{{ t.offline.note }}</p>
+    </div>
+  </section>
+
+  <!-- Comparison -->
+  <section class="wrap py-16 sm:py-24" aria-labelledby="farq">
+    <h2 id="farq" class="h2 max-w-2xl">{{ t.compare.title }}</h2>
+    <p class="mt-3 max-w-xl text-mute">{{ t.compare.lead }}</p>
+    <div class="mt-8 overflow-x-auto rounded-2xl border border-line bg-card">
+      <table class="w-full min-w-[520px] border-collapse text-left">
+        <thead>
+          <tr class="border-b border-line">
+            <th scope="col" class="p-4"><span class="sr-only">&nbsp;</span></th>
+            <th scope="col" class="p-4 text-sm font-bold text-mute">{{ t.compare.colA }}</th>
+            <th scope="col" class="bg-brand-soft p-4 text-sm font-extrabold text-brand-ink">{{ t.compare.colB }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in t.compare.rows" :key="r.what" class="border-b border-line last:border-0">
+            <th scope="row" class="p-4 font-bold">{{ r.what }}</th>
+            <td class="p-4 text-mute">{{ r.a }}</td>
+            <td class="bg-brand-soft p-4 font-semibold">{{ r.b }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section id="imkoniyatlar" class="wrap pb-16 sm:pb-24" aria-labelledby="imk">
+    <h2 id="imk" class="h2 max-w-2xl">{{ t.groups.title }}</h2>
+    <p class="mt-3 max-w-xl text-mute">{{ t.groups.lead }}</p>
+    <div class="mt-10 grid gap-5 md:grid-cols-2">
+      <article v-for="g in t.groups.items" :key="g.title" class="rounded-2xl border border-line bg-card p-6 sm:p-7">
+        <h3 class="text-xl font-extrabold">{{ g.title }}</h3>
+        <ul class="mt-4 space-y-2.5">
+          <li v-for="pt in g.points" :key="pt" class="flex gap-2 leading-snug">
+            <svg class="mt-1 shrink-0" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgb(var(--c-brand-ink))" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>{{ pt }}
+          </li>
+        </ul>
+      </article>
+    </div>
 
     <div class="mt-12 rounded-2xl border border-dashed border-line bg-card p-6 sm:p-8">
       <h3 class="text-xl font-extrabold">{{ t.soon.title }}</h3>
@@ -146,4 +212,10 @@ useHead({
       <RouterLink to="/royxat" class="btn btn-primary shrink-0">{{ t.cta.button }}</RouterLink>
     </div>
   </section>
+
+  <!-- Sticky mobile CTA -->
+  <div class="h-20 md:hidden" aria-hidden="true"></div>
+  <div class="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card/95 px-4 py-3 backdrop-blur md:hidden" style="padding-bottom: max(0.75rem, env(safe-area-inset-bottom))">
+    <RouterLink to="/royxat" class="btn btn-primary w-full">{{ t.cta.sticky }}</RouterLink>
+  </div>
 </template>

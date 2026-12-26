@@ -64,3 +64,20 @@ func TestNegativeStockFormatsForWeighedAndPacked(t *testing.T) {
 		t.Fatalf("suffix: %q", got)
 	}
 }
+
+func TestFormatDigestNoPersonalData(t *testing.T) {
+	names := make([]string, 0, 12)
+	for i := 0; i < 12; i++ {
+		names = append(names, "Cola "+strings.Repeat("x", i))
+	}
+	out := FormatDigest(names, 12, 3)
+	if !strings.Contains(out, "12 ta") || !strings.Contains(out, "yana 2 ta") || !strings.Contains(out, "60 kun sotilmagan): 3 ta") {
+		t.Fatalf("digest: %q", out)
+	}
+	if strings.Count(out, "• ") != digestTopN {
+		t.Fatalf("want %d names: %q", digestTopN, out)
+	}
+	if got := FormatDigest(nil, 0, -1); !strings.Contains(got, "yo'q") || strings.Contains(got, "Harakatsiz") {
+		t.Fatalf("empty digest: %q", got)
+	}
+}
