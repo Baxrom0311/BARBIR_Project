@@ -16,6 +16,10 @@ pub struct CafeOrderMeta {
     pub service_charge_uzs: i64,
     /// Dish notes (product_id + qty + note).
     pub lines: Vec<CafeLineMeta>,
+    /// Phase 2 (tables): the open table order this sale pays. Marked `paid` in the SAME transaction as the sale.
+    /// Empty for fast-food sales.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub open_order_id: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -23,6 +27,10 @@ pub struct CafeLineMeta {
     pub product_id: String,
     pub qty: i64,
     pub note: String,
+    /// Phase 2 (tables): how much of `qty` (same unit) already went to the kitchen before payment ("Oshxonaga
+    /// yuborish"). The ticket after checkout prints only `qty - kitchen_sent_qty`. Fast-food: 0 (everything prints).
+    #[serde(default)]
+    pub kitchen_sent_qty: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -40,13 +48,32 @@ pub struct CafeOrderRecord {
     pub lines: Vec<CafeOrderLine>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct CafeOrderLine {
     pub product_id: String,
     pub name: String,
     pub qty: i64,
     pub note: String,
     pub to_kitchen: bool,
+    /// Already printed on an earlier (unpaid) kitchen round; the kitchen ticket prints `qty - kitchen_sent_qty`.
+    /// Omitted from the sync payload when 0, so fast-food payloads are unchanged.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kitchen_sent_qty: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+impl CafeOrderLine {
+    /// What the kitchen still has to cook from this line (0 for drinks and fully sent lines).
+    pub fn kitchen_qty(&self) -> i64 {
+        if self.to_kitchen {
+            (self.qty - self.kitchen_sent_qty.clamp(0, self.qty.max(0))).max(0)
+        } else {
+            0
+        }
+    }
 }
 
 pub const ORDER_TYPES: [&str; 3] = ["dine_in", "takeaway", "delivery"];
@@ -143,14 +170,14 @@ pub fn insert_order_tx(
         let pick = (0..meta.lines.len())
             .find(|&i| !used[i] && meta.lines[i].product_id == product_id && meta.lines[i].qty == qty)
             .or_else(|| (0..meta.lines.len()).find(|&i| !used[i] && meta.lines[i].product_id == product_id));
-        let line_note = match pick {
+        let (line_note, sent) = match pick {
             Some(i) => {
                 used[i] = true;
-                clip(&meta.lines[i].note, MAX_NOTE_CHARS)
+                (clip(&meta.lines[i].note, MAX_NOTE_CHARS), meta.lines[i].kitchen_sent_qty.clamp(0, qty.max(0)))
             }
-            None => String::new(),
+            None => (String::new(), 0),
         };
-        lines.push(CafeOrderLine { product_id, name, qty, note: line_note, to_kitchen });
+        lines.push(CafeOrderLine { product_id, name, qty, note: line_note, to_kitchen, kitchen_sent_qty: sent });
     }
 
     tx.execute(
@@ -162,9 +189,25 @@ pub fn insert_order_tx(
     )?;
     for line in &lines {
         tx.execute(
-            "INSERT INTO cafe_order_lines (id, order_id, product_id, name, qty, note, to_kitchen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![new_id(), id, line.product_id, line.name, line.qty, line.note, i64::from(line.to_kitchen)],
+            "INSERT INTO cafe_order_lines (id, order_id, product_id, name, qty, note, to_kitchen, kitchen_sent_qty)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                new_id(),
+                id,
+                line.product_id,
+                line.name,
+                line.qty,
+                line.note,
+                i64::from(line.to_kitchen),
+                line.kitchen_sent_qty
+            ],
+        )?;
+    }
+    if !meta.open_order_id.trim().is_empty() {
+        // The table is free the moment its order is paid (same transaction: no paid-but-still-open table).
+        tx.execute(
+            "UPDATE cafe_open_orders SET status = 'paid', updated_at = ?1 WHERE id = ?2 AND status = 'open'",
+            params![now, meta.open_order_id.trim()],
         )?;
     }
 
@@ -204,7 +247,7 @@ fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CafeOrderRecord> {
 
 fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<CafeOrderLine>> {
     let mut stmt = conn.prepare(
-        "SELECT product_id, name, qty, note, to_kitchen FROM cafe_order_lines
+        "SELECT product_id, name, qty, note, to_kitchen, kitchen_sent_qty FROM cafe_order_lines
          WHERE order_id = ?1 ORDER BY rowid",
     )?;
     let rows = stmt
@@ -215,6 +258,7 @@ fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<CafeOrd
                 qty: r.get(2)?,
                 note: r.get(3)?,
                 to_kitchen: r.get::<_, i64>(4)? != 0,
+                kitchen_sent_qty: r.get(5)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

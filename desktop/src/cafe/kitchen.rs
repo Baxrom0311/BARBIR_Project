@@ -31,10 +31,38 @@ fn local_time(iso: &str) -> String {
         .unwrap_or_default()
 }
 
-/// ESC/POS kitchen ticket. Only `to_kitchen` lines are printed. `store_name` is accepted for a future header but
-/// deliberately not printed (the kitchen needs the order, not the shop name).
+/// True when the ticket has something for the kitchen: a `to_kitchen` line with an unsent remainder
+/// (`qty - kitchen_sent_qty`). Drinks-only orders and fully sent table orders print nothing.
+pub fn has_kitchen_lines(order: &CafeOrderRecord) -> bool {
+    order.lines.iter().any(|l| l.kitchen_qty() > 0)
+}
+
+/// ESC/POS kitchen ticket. Only `to_kitchen` lines are printed, each with its unsent remainder
+/// (`qty - kitchen_sent_qty`; fast-food lines have 0 sent, so the whole quantity prints). `store_name` is accepted
+/// for a future header but deliberately not printed (the kitchen needs the order, not the shop name).
 pub fn build_kitchen_ticket_escpos(store_name: &str, order: &CafeOrderRecord, cashier: &str, cfg: &ReceiptConfig) -> Vec<u8> {
     let _ = store_name;
+    // A paid table order whose earlier rounds were already cooked: only the rest, marked as an extra round.
+    let extra = order.lines.iter().any(|l| l.to_kitchen && l.kitchen_sent_qty > 0);
+    build_ticket(&format!("BUYURTMA #{}", order.order_no), extra, true, order, cashier, cfg)
+}
+
+/// Kitchen ticket of an UNPAID table round ("Oshxonaga yuborish"): there is no order number yet, so the big
+/// heading is the table (`STOL 5`); rounds after the first are marked `QO'SHIMCHA`. Same lines rule as above.
+pub fn build_kitchen_round_escpos(order: &CafeOrderRecord, extra_round: bool, cashier: &str, cfg: &ReceiptConfig) -> Vec<u8> {
+    let table = order.table_label.trim();
+    let heading = if table.is_empty() { "STOL".to_string() } else { format!("STOL {table}") };
+    build_ticket(&heading, extra_round, false, order, cashier, cfg)
+}
+
+fn build_ticket(
+    heading: &str,
+    extra_round: bool,
+    table_line: bool,
+    order: &CafeOrderRecord,
+    cashier: &str,
+    cfg: &ReceiptConfig,
+) -> Vec<u8> {
     let _enc = EncGuard::set(cfg.encoding);
     let w = cfg.width_chars();
     let dash = "-".repeat(w);
@@ -47,12 +75,17 @@ pub fn build_kitchen_ticket_escpos(store_name: &str, order: &CafeOrderRecord, ca
     push_line(&mut buf, "OSHXONA");
     // double width + height
     buf.extend_from_slice(&[0x1D, 0x21, 0x11]);
-    push_line(&mut buf, &format!("BUYURTMA #{}", order.order_no));
+    push_line(&mut buf, heading);
     // double height, reversed (white on black)
     buf.extend_from_slice(&[0x1D, 0x21, 0x01, 0x1D, 0x42, 0x01]);
     push_line(&mut buf, &format!(" {} ", order_type_label(&order.order_type)));
     buf.extend_from_slice(&[0x1D, 0x42, 0x00, 0x1D, 0x21, 0x00]);
-    if !order.table_label.trim().is_empty() {
+    if extra_round {
+        buf.extend_from_slice(&[0x1D, 0x21, 0x01]);
+        push_line(&mut buf, "+ QO'SHIMCHA");
+        buf.extend_from_slice(&[0x1D, 0x21, 0x00]);
+    }
+    if table_line && !order.table_label.trim().is_empty() {
         push_line(&mut buf, &format!("Stol: {}", order.table_label.trim()));
     }
     buf.extend_from_slice(&[0x1B, 0x45, 0x00, 0x1B, 0x61, 0x00]);
@@ -60,10 +93,10 @@ pub fn build_kitchen_ticket_escpos(store_name: &str, order: &CafeOrderRecord, ca
     push_line(&mut buf, &pad_lr(&local_time(&order.created_at), &cashier_part, w));
     push_line(&mut buf, &dash);
 
-    for line in order.lines.iter().filter(|l| l.to_kitchen) {
+    for line in order.lines.iter().filter(|l| l.kitchen_qty() > 0) {
         // dishes in double height, bold: readable from a distance
         buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
-        push_line(&mut buf, &format!("{:>2} x  {}", line.qty, line.name));
+        push_line(&mut buf, &format!("{:>2} x  {}", line.kitchen_qty(), line.name));
         buf.extend_from_slice(&[0x1D, 0x21, 0x00, 0x1B, 0x45, 0x00]);
         if !line.note.trim().is_empty() {
             push_line(&mut buf, &format!("      ! {}", line.note.trim()));
@@ -114,7 +147,7 @@ pub fn print_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Cafe
         let _ = db.cafe_set_kitchen_status(&order.id, "skipped");
         PrintOutcome { sent_to_hardware: false, fallback_used: false, message: message.to_string() }
     };
-    if !order.lines.iter().any(|l| l.to_kitchen) {
+    if !has_kitchen_lines(order) {
         return skipped("Oshxonaga yuboriladigan taom yo'q");
     }
     let printer = features.kitchen_printer_name.trim();
@@ -131,4 +164,33 @@ pub fn print_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Cafe
         tracing::warn!(error = %err, order = %order.id, "Oshxona cheki holatini yozib bo'lmadi");
     }
     outcome
+}
+
+/// Prints an unpaid table round (see [`build_kitchen_round_escpos`]) on the kitchen printer. Nothing is recorded
+/// (there is no `cafe_orders` row yet): the caller marks the lines sent only when `sent_to_hardware` is true.
+/// Blocking (spooler I/O): call it from a background thread. Never panics.
+pub fn print_kitchen_round(db: &Database, features: &CafeFeatures, order: &CafeOrderRecord, extra_round: bool, cashier: &str) -> PrintOutcome {
+    let not_sent = |message: &str| PrintOutcome { sent_to_hardware: false, fallback_used: false, message: message.to_string() };
+    if !has_kitchen_lines(order) {
+        return not_sent("Oshxonaga yangi taom yo'q");
+    }
+    let printer = features.kitchen_printer_name.trim();
+    if !features.kitchen_printer || printer.is_empty() {
+        return not_sent("Oshxona printeri sozlanmagan");
+    }
+    let cfg = ReceiptConfig::load(db);
+    let one = build_kitchen_round_escpos(order, extra_round, cashier, &cfg);
+    let tspl = db.get_setting("printer_language").ok().flatten().as_deref().map(str::trim) == Some("tspl");
+    let copies = features.kitchen_copies.clamp(1, 3);
+    let bytes = if tspl {
+        let page = crate::hardware::tspl_receipt::escpos_to_tspl(&one);
+        let mut all = Vec::with_capacity(page.len() * copies as usize);
+        for _ in 0..copies {
+            all.extend_from_slice(&page);
+        }
+        all
+    } else {
+        repeat_copies(one, copies)
+    };
+    crate::hardware::printer::send_raw_to_named_printer(printer, &bytes)
 }

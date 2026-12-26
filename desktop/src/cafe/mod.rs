@@ -7,6 +7,7 @@
 pub mod features;
 pub mod kitchen;
 pub mod menu;
+pub mod open_orders;
 pub mod orders;
 pub mod schema;
 

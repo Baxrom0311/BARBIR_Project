@@ -5,6 +5,7 @@ import { Theme, CartItemRow, ProductRow } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
 import { CafeOrdersView } from "cafe_orders_view.slint";
+import { CafeTablesState, CafeTablesView } from "cafe_tables.slint";
 
 // "Shu yerda | Olib ketish | Yetkazish" segmenti.
 component Seg inherits Rectangle {
@@ -66,6 +67,7 @@ export component CafeMenuScreen inherits Rectangle {
     in property <string> done-amount: "";
     in property <string> done-info: "";
     in property <string> done-receipt: "";
+    in property <bool> done-print-failed: false;
     in property <string> pay-error: "";
     in property <bool> no-receipt: false;
     in-out property <int> quick-cash: 0;
@@ -86,6 +88,7 @@ export component CafeMenuScreen inherits Rectangle {
     callback add-from-catalog(string);
     callback catalog-dismissed();
     callback request-keyboard();
+    callback reprint-done-receipt();
 
     background: Theme.canvas-bg;
 
@@ -187,6 +190,27 @@ export component CafeMenuScreen inherits Rectangle {
                         overflow: elide;
                     }
                 }
+                // Stollar (2-bosqich): xarita; kassada stol ochiq bo'lsa "STOL 5".
+                if CafeTablesState.enabled: Rectangle {
+                    width: 116px;
+                    border-radius: 12px;
+                    background: CafeTablesState.bound-label != "" ? #F59E0B : Theme.k-key-bg;
+                    border-width: 1.5px;
+                    border-color: CafeTablesState.bound-label != "" ? #F59E0B : Theme.k-border;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeTablesState.open-map(); } }
+                    Text {
+                        x: 6px;
+                        width: parent.width - 12px;
+                        height: parent.height;
+                        text: CafeTablesState.bound-label != "" ? "STOL " + CafeTablesState.bound-label : "Stollar";
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: CafeTablesState.bound-label != "" ? #FFFFFF : Theme.k-text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
                 Rectangle {
                     width: 132px;
                     border-radius: 12px;
@@ -275,7 +299,7 @@ export component CafeMenuScreen inherits Rectangle {
                     HorizontalLayout {
                         padding-left: 14px;
                         padding-right: 14px;
-                        Text { horizontal-stretch: 1; text: "BUYURTMA"; font-size: 11px; font-weight: 800; color: Theme.k-muted; vertical-alignment: center; }
+                        Text { horizontal-stretch: 1; text: CafeTablesState.bound-label != "" ? "STOL " + CafeTablesState.bound-label : "BUYURTMA"; font-size: 11px; font-weight: 800; color: Theme.k-muted; vertical-alignment: center; }
                         Text { text: root.total-count-text; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; }
                     }
                     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
@@ -300,7 +324,34 @@ export component CafeMenuScreen inherits Rectangle {
                             Text { text: root.done-info; font-size: 12px; color: Theme.k-text2; wrap: word-wrap; }
                         }
                     }
-                    Text { text: root.done-receipt; font-size: 13px; font-weight: 700; color: Theme.k-text2; wrap: word-wrap; }
+                    Text {
+                        text: root.done-print-failed ? "Chek chop etilmadi" : root.done-receipt;
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: root.done-print-failed ? #B91C1C : Theme.k-text2;
+                        wrap: word-wrap;
+                    }
+                    // Qaytim kartasidan shu chekni qayta chop etish (KassaScreen dagi kabi).
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            width: 170px;
+                            height: 48px;
+                            border-radius: 12px;
+                            background: root.done-print-failed ? #B91C1C : Theme.k-key-bg;
+                            border-width: root.done-print-failed ? 0px : 1.5px;
+                            border-color: Theme.k-border;
+                            TouchArea { mouse-cursor: pointer; clicked => { root.reprint-done-receipt(); } }
+                            Text {
+                                text: root.done-print-failed ? "Qayta chop etish" : "Chop etish";
+                                font-size: 14px;
+                                font-weight: 800;
+                                color: root.done-print-failed ? #FFFFFF : Theme.k-text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
                 }
 
                 if root.cart-items.length == 0 && root.done-amount == "": Rectangle {
@@ -439,6 +490,30 @@ export component CafeMenuScreen inherits Rectangle {
                         font-weight: 700;
                         color: Theme.danger;
                         wrap: word-wrap;
+                    }
+                    // Stol ochiq: saqlab chiqish va to'lovsiz oshxonaga yuborish (faqat yuborilmagan qoldiq).
+                    if CafeTablesState.enabled && CafeTablesState.bound-label != "": HorizontalLayout {
+                        height: 48px;
+                        spacing: 6px;
+                        PillButton { horizontal-stretch: 1; label: "Saqlash"; clicked => { CafeTablesState.leave-table(); } }
+                        if CafeTablesState.kitchen-enabled: Rectangle {
+                            horizontal-stretch: 2;
+                            border-radius: 12px;
+                            background: (root.cart-items.length > 0 && !CafeTablesState.sending) ? #EA580C : Theme.k-off-bg;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                enabled: root.cart-items.length > 0 && !CafeTablesState.sending;
+                                clicked => { CafeTablesState.send-kitchen(); }
+                            }
+                            Text {
+                                text: CafeTablesState.sending ? "Yuborilmoqda..." : "Oshxonaga yuborish";
+                                font-size: 14px;
+                                font-weight: 800;
+                                color: (root.cart-items.length > 0 && !CafeTablesState.sending) ? #FFFFFF : Theme.k-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
                     HorizontalLayout {
                         height: 44px;
@@ -678,4 +753,9 @@ export component CafeMenuScreen inherits Rectangle {
     }
 
     if CafeState.orders-open: CafeOrdersView { }
+
+    if CafeTablesState.open: CafeTablesView {
+        keyboard-open: root.keyboard-open;
+        request-keyboard => { root.request-keyboard(); }
+    }
 }

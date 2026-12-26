@@ -124,15 +124,43 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
             product_id: l.product.id.clone(),
             qty: l.base_qty(),
             note: if f.item_notes { notes.get(&l.product.id).cloned().unwrap_or_default() } else { String::new() },
+            kitchen_sent_qty: 0,
         })
         .collect();
-    Some(CafeOrderMeta {
+    let mut meta = CafeOrderMeta {
         order_type: current_order_type(&f),
         table_label: String::new(),
         note: String::new(),
         service_charge_uzs: service_charge(&st.db, after_discount),
         lines,
-    })
+        open_order_id: String::new(),
+    };
+    // Stollar (2-bosqich): stol nomi, oshxonaga oldin yuborilgan miqdorlar, ochiq buyurtma id. Modul o'chiq -> o'zgarmaydi.
+    crate::callbacks::cafe_tables::fill_checkout_meta(st, &mut meta);
+    Some(meta)
+}
+
+/// Stollar (2-bosqich): chek slotining taom izohlari (mahsulot id -> izoh).
+pub(crate) fn slot_notes(slot: usize) -> HashMap<String, String> {
+    CART.with(|c| c.borrow().notes.get(&slot).cloned().unwrap_or_default())
+}
+
+/// Stollar (2-bosqich): stol buyurtmasi savatga yuklanganda uning izohlari.
+pub(crate) fn set_slot_notes(slot: usize, notes: HashMap<String, String>) {
+    CART.with(|c| {
+        let mut c = c.borrow_mut();
+        if notes.is_empty() {
+            c.notes.remove(&slot);
+        } else {
+            c.notes.insert(slot, notes);
+        }
+    });
+}
+
+/// Stollar (2-bosqich): stol buyurtmasi doim "Shu yerda" (xizmat haqi shunga qarab hisoblanadi).
+pub(crate) fn set_dine_in(ui: &MainWindow) {
+    CART.with(|c| c.borrow_mut().order_type = DINE_IN.to_string());
+    ui.global::<CafeState>().set_order_type(DINE_IN.into());
 }
 
 /// `refresh_cart_ui` oxirida: qatorlar izohlari, "Taomlar" / "Xizmat haqi" qatorlari. Do'konda hech narsa qilmaydi.
@@ -159,6 +187,8 @@ pub(crate) fn refresh_cart_side(ui: &MainWindow, st: &AppState, after_discount: 
     g.set_subtotal_text(format!("{} so'm", format_uzs(after_discount)).into());
     g.set_service_label(format!("Xizmat haqi {}%", f.service_charge_pct).into());
     g.set_service_text(if service > 0 { format!("{} so'm", format_uzs(service)) } else { String::new() }.into());
+    // Stollar (2-bosqich): stolga bog'langan savat bazaga saqlanadi. Modul o'chiq -> hech narsa.
+    crate::callbacks::cafe_tables::on_cart_refreshed(ui, st);
 }
 
 /// Chek sloti yopilganda izohlar xaritasini moslaydi: shu slot izohlari o'chadi. `slot_removed` bo'lsa (bir nechta
@@ -182,6 +212,7 @@ pub(crate) fn forget_slot_notes(slot: usize, carts_before: usize) {
         drop_slot_notes(&mut c.notes, slot, carts_before > 1);
         c.note_product = None;
     });
+    crate::callbacks::cafe_tables::on_slot_closed(slot, carts_before);
 }
 
 /// Hamma cheklar yangidan boshlanganda (`AppState::reset_carts`: kirish / smena): eski izohlar qolmaydi.
@@ -191,6 +222,7 @@ pub(crate) fn forget_all_notes() {
         c.notes.clear();
         c.note_product = None;
     });
+    crate::callbacks::cafe_tables::forget_all();
 }
 
 /// Ekrandagi chekning kafe qatorlari: [buyurtma, buyurtma turi, xizmat haqi nomi, xizmat haqi summasi] —
@@ -240,6 +272,7 @@ pub(crate) fn after_sale(ui: &MainWindow, st: &AppState, sale: &SaleRecord) {
     // Navbatdagi (kutayotgan) chek faol bo'lishi mumkin: uning izohlari va yangi buyurtma turi bo'yicha xizmat haqi.
     refresh_cart_ui(ui, st);
     refresh_menu(ui, st);
+    crate::callbacks::cafe_tables::after_sale(ui, st);
 
     let Some(order) = sale.cafe.clone() else { return };
     if f.order_numbers {
@@ -272,8 +305,8 @@ fn spawn_kitchen_print(ui: &MainWindow, db: Database, f: CafeFeatures, order: Ca
             } else {
                 Some((false, format!("Buyurtma #{} oshxonaga chop etildi", order.order_no)))
             }
-        } else if !order.lines.iter().any(|l| l.to_kitchen) {
-            // Faqat ichimliklar: oshxona cheki kerak emas.
+        } else if !crate::cafe::kitchen::has_kitchen_lines(&order) {
+            // Faqat ichimliklar (yoki stolda hammasi oldin yuborilgan): oshxona cheki kerak emas.
             if announce_ok { Some((false, "Bu buyurtmada oshxonaga taom yo'q".to_string())) } else { None }
         } else {
             Some((true, format!("Oshxona cheki chiqmadi (#{}): {}. Sotuv saqlandi.", order.order_no, res.message)))
@@ -439,6 +472,7 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
     if !cafe || !f.kitchen_printer {
         g.set_kitchen_error("".into());
     }
+    crate::callbacks::cafe_tables::apply_features(ui, f);
 }
 
 // ------------------------------------------------------------------ bugungi buyurtmalar
@@ -504,7 +538,7 @@ const MODULES: [ModuleDef; 11] = [
     ModuleDef { key: "kitchen_printer", title: "Oshxona printeri", detail: "Oshpazga narxsiz chek", soon: false },
     ModuleDef { key: "sell_without_stock", title: "Qoldiqsiz taomlar", detail: "Taomlar ombor qoldig'isiz sotiladi", soon: false },
     ModuleDef { key: "modifiers", title: "Modifikatorlar", detail: "Katta / kichik, qo'shimchalar", soon: true },
-    ModuleDef { key: "tables", title: "Stollar va zal", detail: "Stol bo'yicha buyurtma", soon: true },
+    ModuleDef { key: "tables", title: "Stollar va zal", detail: "Stol bo'yicha ochiq buyurtma, oshxonaga bosqichma-bosqich", soon: false },
     ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan", soon: true },
     ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: true },
 ];
@@ -591,8 +625,8 @@ fn sample_kitchen_order() -> CafeOrderRecord {
         kitchen_status: "pending".into(),
         created_at: now,
         lines: vec![
-            CafeOrderLine { product_id: "test-1".into(), name: "Lavash (test)".into(), qty: 2, note: "piyozsiz".into(), to_kitchen: true },
-            CafeOrderLine { product_id: "test-2".into(), name: "Hot-dog (test)".into(), qty: 1, note: String::new(), to_kitchen: true },
+            CafeOrderLine { product_id: "test-1".into(), name: "Lavash (test)".into(), qty: 2, note: "piyozsiz".into(), to_kitchen: true, kitchen_sent_qty: 0 },
+            CafeOrderLine { product_id: "test-2".into(), name: "Hot-dog (test)".into(), qty: 1, note: String::new(), to_kitchen: true, kitchen_sent_qty: 0 },
         ],
     }
 }
@@ -820,6 +854,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "item_notes" => f.item_notes = !f.item_notes,
             "kitchen_printer" => f.kitchen_printer = !f.kitchen_printer,
             "sell_without_stock" => f.sell_without_stock = !f.sell_without_stock,
+            "tables" => f.tables = !f.tables,
             _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
         }
         render_draft(&ui, &f);
