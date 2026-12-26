@@ -622,9 +622,6 @@ mod tests {
             min_qty: 0,
             max_qty: 0,
         }
-    n_qty: 0,
-            max_qty: 0,
-        }
     }
 
     fn pick(drink: &str, surcharge: i64) -> ComboPick {
