@@ -99,6 +99,23 @@ pub fn any_sent(order: &OpenOrder) -> bool {
     order.lines.iter().any(|l| l.kitchen_sent_qty > 0)
 }
 
+/// Fingerprint of an order's line set (product, pack, qty, note — in stored order). The till remembers it when it
+/// loads / saves a table, and compares before overwriting: a different value means a waiter phone added dishes in
+/// between. The kitchen-sent amounts are left out on purpose (a kitchen round does not change what is billed).
+/// Only compared within one running process.
+pub fn lines_fingerprint(lines: &[OpenOrderLine]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    lines.len().hash(&mut h);
+    for l in lines {
+        l.product_id.hash(&mut h);
+        l.sold_as_pack.hash(&mut h);
+        l.qty.hash(&mut h);
+        l.note.hash(&mut h);
+    }
+    h.finish()
+}
+
 fn clip(s: &str, max: usize) -> String {
     s.trim().chars().take(max).collect()
 }
@@ -201,7 +218,7 @@ fn require_open(conn: &Connection, order_id: &str) -> DbResult<()> {
 
 /// Quantity in the kitchen's unit (the same rule as `CartLine::base_qty`): packs become pieces, weighed goods stay
 /// in grams.
-fn kitchen_units(qty: i64, sold_as_pack: bool, pack_qty: i64, is_weighed: bool) -> i64 {
+pub(crate) fn kitchen_units(qty: i64, sold_as_pack: bool, pack_qty: i64, is_weighed: bool) -> i64 {
     if is_weighed {
         qty
     } else if sold_as_pack && pack_qty > 1 {
@@ -209,6 +226,111 @@ fn kitchen_units(qty: i64, sold_as_pack: bool, pack_qty: i64, is_weighed: bool) 
     } else {
         qty
     }
+}
+
+/// Replaces the stored lines of an open order (`old` = the lines stored now) with the till's cart; see
+/// [`Database::cafe_open_order_save_lines`] for the kitchen-sent carry-over rule.
+fn replace_lines_tx(
+    conn: &Connection,
+    order_id: &str,
+    old: &[OpenOrderLine],
+    lines: &[OpenOrderLineInput],
+    now: &str,
+) -> rusqlite::Result<()> {
+    let mut sent: HashMap<(String, bool), i64> = HashMap::new();
+    let mut added: HashMap<(String, bool), String> = HashMap::new();
+    for l in old {
+        let key = (l.product_id.clone(), l.sold_as_pack);
+        *sent.entry(key.clone()).or_insert(0) += l.kitchen_sent_qty.clamp(0, l.qty.max(0));
+        added.entry(key).or_insert_with(|| l.added_at.clone());
+    }
+    conn.execute("DELETE FROM cafe_open_order_lines WHERE order_id = ?1", params![order_id])?;
+    for l in lines.iter().filter(|l| l.qty > 0 && !l.product_id.trim().is_empty()) {
+        let key = (l.product_id.trim().to_string(), l.sold_as_pack);
+        let left = sent.get(&key).copied().unwrap_or(0);
+        let line_sent = left.min(l.qty).max(0);
+        sent.insert(key.clone(), left - line_sent);
+        let added_at = added.get(&key).cloned().unwrap_or_else(|| now.to_string());
+        conn.execute(
+            "INSERT INTO cafe_open_order_lines (id, order_id, product_id, sold_as_pack, qty, note,
+                                                kitchen_sent_qty, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                new_id(),
+                order_id,
+                key.0,
+                i64::from(l.sold_as_pack),
+                l.qty,
+                clip(&l.note, MAX_NOTE_CHARS),
+                line_sent,
+                added_at
+            ],
+        )?;
+    }
+    conn.execute("UPDATE cafe_open_orders SET updated_at = ?1 WHERE id = ?2", params![now, order_id])?;
+    Ok(())
+}
+
+/// Backstop INSIDE the checkout transaction (called by `insert_order_tx` before the open order is marked paid):
+/// every dish still stored on the open order must be covered by the sale's items (per product, in kitchen units).
+/// A dish a waiter phone added after the till last loaded the table would otherwise be marked paid without being
+/// billed. Products removed from the catalog are ignored (the till cannot sell them). Not open -> nothing to check.
+/// Returns the Uzbek message for the cashier when something is not covered.
+pub(crate) fn uncovered_open_order_tx(conn: &Connection, sale_id: &str, open_order_id: &str) -> rusqlite::Result<Option<String>> {
+    let status: Option<String> = conn
+        .query_row("SELECT status FROM cafe_open_orders WHERE id = ?1", params![open_order_id], |r| r.get(0))
+        .optional()?;
+    if status.as_deref() != Some(STATUS_OPEN) {
+        return Ok(None);
+    }
+    let mut sold: HashMap<String, i64> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT product_id, CASE WHEN is_weighed = 1 THEN input_qty ELSE base_qty END
+             FROM sale_items WHERE sale_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![sale_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (pid, q) = row?;
+            let e = sold.entry(pid).or_insert(0);
+            *e = e.saturating_add(q.max(0));
+        }
+    }
+    let mut needed: Vec<(String, String, i64)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT l.product_id, p.name, l.sold_as_pack, l.qty, p.pack_qty, p.is_weighed
+             FROM cafe_open_order_lines l JOIN products p ON p.id = l.product_id
+             WHERE l.order_id = ?1 AND p.is_active = 1
+             ORDER BY l.rowid",
+        )?;
+        let rows = stmt.query_map(params![open_order_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? != 0,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)? != 0,
+            ))
+        })?;
+        for row in rows {
+            let (pid, name, as_pack, qty, pack_qty, weighed) = row?;
+            let units = kitchen_units(qty.max(0), as_pack, pack_qty, weighed);
+            match needed.iter_mut().find(|(p, _, _)| p == &pid) {
+                Some(n) => n.2 = n.2.saturating_add(units),
+                None => needed.push((pid, name, units)),
+            }
+        }
+    }
+    for (pid, name, units) in needed {
+        if units > sold.get(&pid).copied().unwrap_or(0) {
+            return Ok(Some(format!(
+                "Stolga telefondan yangi taom qo'shilgan (\"{name}\"), u chekda yo'q. Stolni qayta oching, tekshirib qayta to'lang"
+            )));
+        }
+    }
+    Ok(None)
 }
 
 impl Database {
@@ -377,39 +499,34 @@ impl Database {
             let tx = conn.transaction()?;
             require_open(&tx, order_id)?;
             let old = load_lines(&tx, order_id)?;
-            let mut sent: HashMap<(String, bool), i64> = HashMap::new();
-            let mut added: HashMap<(String, bool), String> = HashMap::new();
-            for l in &old {
-                let key = (l.product_id.clone(), l.sold_as_pack);
-                *sent.entry(key.clone()).or_insert(0) += l.kitchen_sent_qty.clamp(0, l.qty.max(0));
-                added.entry(key).or_insert_with(|| l.added_at.clone());
-            }
-            tx.execute("DELETE FROM cafe_open_order_lines WHERE order_id = ?1", params![order_id])?;
-            for l in lines.iter().filter(|l| l.qty > 0 && !l.product_id.trim().is_empty()) {
-                let key = (l.product_id.trim().to_string(), l.sold_as_pack);
-                let left = sent.get(&key).copied().unwrap_or(0);
-                let line_sent = left.min(l.qty).max(0);
-                sent.insert(key.clone(), left - line_sent);
-                let added_at = added.get(&key).cloned().unwrap_or_else(|| now.clone());
-                tx.execute(
-                    "INSERT INTO cafe_open_order_lines (id, order_id, product_id, sold_as_pack, qty, note,
-                                                        kitchen_sent_qty, added_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
-                        new_id(),
-                        order_id,
-                        key.0,
-                        i64::from(l.sold_as_pack),
-                        l.qty,
-                        clip(&l.note, MAX_NOTE_CHARS),
-                        line_sent,
-                        added_at
-                    ],
-                )?;
-            }
-            tx.execute("UPDATE cafe_open_orders SET updated_at = ?1 WHERE id = ?2", params![now, order_id])?;
+            replace_lines_tx(&tx, order_id, &old, lines, &now)?;
             tx.commit()?;
             Ok(())
+        })
+    }
+
+    /// [`Self::cafe_open_order_save_lines`], but only while the stored lines still have the [`lines_fingerprint`]
+    /// `expected` (what the till last loaded / saved), checked in the same transaction: a waiter phone order that
+    /// arrived in between is never overwritten. `Ok(None)` = the lines changed meanwhile, nothing was written;
+    /// `Ok(Some(order))` = saved, the order as it is stored now.
+    pub fn cafe_open_order_save_lines_checked(
+        &self,
+        order_id: &str,
+        expected: u64,
+        lines: &[OpenOrderLineInput],
+    ) -> DbResult<Option<OpenOrder>> {
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            require_open(&tx, order_id)?;
+            let old = load_lines(&tx, order_id)?;
+            if lines_fingerprint(&old) != expected {
+                return Ok(None);
+            }
+            replace_lines_tx(&tx, order_id, &old, lines, &now)?;
+            let order = order_by_id(&tx, order_id)?.ok_or_else(|| DbError::NotFound("Ochiq buyurtma topilmadi".into()))?;
+            tx.commit()?;
+            Ok(Some(order))
         })
     }
 
@@ -754,6 +871,113 @@ mod tests {
         let mut all_sent = stored.clone();
         all_sent.lines[0].kitchen_sent_qty = 3;
         assert!(!crate::cafe::kitchen::has_kitchen_lines(&all_sent));
+    }
+
+    fn phone_adds(db: &Database, table_id: &str, request: &str, pid: &str, qty: i64) {
+        db.cafe_waiter_append(&crate::cafe::waiter::WaiterAppend {
+            client_request_id: request.into(),
+            table_id: table_id.into(),
+            lines: vec![crate::cafe::waiter::WaiterLineInput { product_id: pid.into(), qty, note: String::new() }],
+            ..Default::default()
+        })
+        .expect("phone order");
+    }
+
+    #[test]
+    fn checked_save_never_overwrites_lines_a_phone_added() {
+        let db = Database::open_in_memory().unwrap();
+        let t = table(&db, "8");
+        let lavash = product(&db, "Lavash", "4780000001011", 28_000);
+        let cola = product(&db, "Cola", "4780000001012", 9_000);
+        let o = db.cafe_open_order_create(&t.id, "").unwrap();
+        db.cafe_open_order_save_lines(&o.id, &[line(&lavash, 2)]).unwrap();
+        let seen = lines_fingerprint(&db.cafe_open_order(&o.id).unwrap().unwrap().lines);
+
+        phone_adds(&db, &t.id, "r-checked", &cola, 1);
+        assert!(db.cafe_open_order_save_lines_checked(&o.id, seen, &[line(&lavash, 3)]).unwrap().is_none(), "stale: refused");
+        let cur = db.cafe_open_order(&o.id).unwrap().unwrap();
+        assert_eq!(cur.lines.len(), 2, "the phone's cola is still there");
+
+        // a kitchen round does not change the fingerprint (nothing billed changed)
+        let fp = lines_fingerprint(&cur.lines);
+        db.cafe_open_order_add_sent(&o.id, &[(lavash.clone(), false, 1)]).unwrap();
+        assert_eq!(lines_fingerprint(&db.cafe_open_order(&o.id).unwrap().unwrap().lines), fp);
+
+        let saved = db.cafe_open_order_save_lines_checked(&o.id, fp, &[line(&lavash, 3), line(&cola, 1)]).unwrap().expect("saved");
+        assert_eq!(saved.lines.iter().map(|l| (l.qty, l.kitchen_sent_qty)).collect::<Vec<_>>(), vec![(3, 1), (1, 0)]);
+        assert_eq!(saved.id, o.id);
+        assert!(db.cafe_open_order_save_lines_checked(&o.id, fp, &[line(&lavash, 1)]).unwrap().is_none(), "fp moved on");
+    }
+
+    #[test]
+    fn paying_refuses_an_open_order_with_unbilled_phone_dishes() {
+        let db = Database::open_in_memory().unwrap();
+        let t = table(&db, "8");
+        let lavash = product(&db, "Lavash", "4780000001021", 28_000);
+        let cola = product(&db, "Cola", "4780000001022", 9_000);
+        let o = db.cafe_open_order_create(&t.id, "").unwrap();
+        db.cafe_open_order_save_lines(&o.id, &[line(&lavash, 2)]).unwrap();
+        // the till loaded the table, then a phone added a cola
+        phone_adds(&db, &t.id, "r-pay", &cola, 1);
+
+        let shift = db.ensure_open_shift("Ali", 0).unwrap();
+        let sell = |items: Vec<(String, i64)>| {
+            db.complete_sale(CheckoutInput {
+                split: None,
+                shift_id: shift.id.clone(),
+                cashier_name: "Ali".into(),
+                payment_method: PaymentMethod::Cash,
+                customer_name: String::new(),
+                customer_phone: String::new(),
+                discount_uzs: 0,
+                paid_uzs: 0,
+                items: items
+                    .into_iter()
+                    .map(|(product_id, qty)| CheckoutItemInput { product_id, sold_as_pack: false, input_qty: qty, marking_code: None })
+                    .collect(),
+                cafe: Some(CafeOrderMeta {
+                    order_type: "dine_in".into(),
+                    table_label: "8".into(),
+                    open_order_id: o.id.clone(),
+                    ..CafeOrderMeta::default()
+                }),
+            })
+        };
+        let err = sell(vec![(lavash.clone(), 2)]).expect_err("the cola is not on the receipt");
+        assert!(err.to_string().contains("telefondan"), "{err}");
+        assert_eq!(db.cafe_open_order(&o.id).unwrap().unwrap().status, "open", "the table stays open");
+        assert_eq!(db.get_product_by_id(&lavash).unwrap().stock_qty, 50, "the whole sale rolled back");
+
+        sell(vec![(lavash.clone(), 2), (cola.clone(), 1)]).expect("everything billed");
+        assert_eq!(db.cafe_open_order(&o.id).unwrap().unwrap().status, "paid");
+    }
+
+    #[test]
+    fn kitchen_rounds_share_one_lock_and_mark_the_order_in_flight() {
+        use crate::cafe::kitchen::{round_in_flight, send_open_order_round, RoundInFlight, RoundResult};
+        let db = Database::open_in_memory().unwrap();
+        let t = table(&db, "9");
+        let lavash = product(&db, "Lavash", "4780000001031", 28_000);
+        let o = db.cafe_open_order_create(&t.id, "").unwrap();
+        db.cafe_open_order_save_lines(&o.id, &[line(&lavash, 2)]).unwrap();
+
+        assert!(!round_in_flight(&o.id));
+        {
+            let _kassa = RoundInFlight::begin(&o.id);
+            let phone = RoundInFlight::begin(&o.id);
+            assert!(round_in_flight(&o.id));
+            drop(phone);
+            assert!(round_in_flight(&o.id), "the other sender is still printing");
+        }
+        assert!(!round_in_flight(&o.id));
+
+        let mut f = crate::cafe::features::CafeFeatures::preset("cafe");
+        f.kitchen_printer = false;
+        assert_eq!(send_open_order_round(&db, &f, &o.id, "Ali"), RoundResult::NotConfigured);
+        assert_eq!(unsent_lines(&db.cafe_open_order(&o.id).unwrap().unwrap()).len(), 1, "nothing recorded");
+        db.cafe_open_order_mark_sent(&o.id).unwrap();
+        assert_eq!(send_open_order_round(&db, &f, &o.id, "Ali"), RoundResult::Nothing, "the snapshot is read inside the lock");
+        assert!(!round_in_flight(&o.id), "released after the round");
     }
 
     #[test]

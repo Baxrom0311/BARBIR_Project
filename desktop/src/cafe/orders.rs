@@ -140,12 +140,25 @@ pub fn order_day_of(now: &str) -> String {
 /// The kitchen lines are the sale's own items (in cart order); dish notes from `meta.lines` are matched to them by
 /// product (and quantity when several lines have the same product). `to_kitchen` comes from `cafe_menu_items`
 /// (no menu row = goes to the kitchen, the column default).
+///
+/// Paying an open table order (`meta.open_order_id`): when the stored order still has dishes the sale does not
+/// cover (a waiter phone added them after the till loaded the table) the whole sale is refused and rolls back,
+/// instead of marking unbilled dishes paid.
 pub fn insert_order_tx(
     tx: &rusqlite::Transaction,
     sale_id: &str,
     meta: &CafeOrderMeta,
     now: &str,
 ) -> rusqlite::Result<CafeOrderRecord> {
+    let open_order_id = meta.open_order_id.trim();
+    if !open_order_id.is_empty() {
+        if let Some(message) = super::open_orders::uncovered_open_order_tx(tx, sale_id, open_order_id)? {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+                Some(message),
+            ));
+        }
+    }
     let order_day = order_day_of(now);
     let order_no: i64 = tx.query_row(
         "SELECT COALESCE(MAX(order_no), 0) + 1 FROM cafe_orders WHERE order_day = ?1",

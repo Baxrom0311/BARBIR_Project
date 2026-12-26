@@ -26,6 +26,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     set_toast(&ui, &mut st, "Savat bo'sh — avval tovar skanerlang!", true);
                     return;
                 }
+                // Kafe stollari: oshxona bosqichi chop etilayotgan yoki telefon stolga yangi taom qo'shgan bo'lsa
+                // to'lov rad etiladi (savat bazadagi buyurtma bilan birlashtiriladi). Do'kon / stolsiz chek: inert.
+                if crate::callbacks::cafe_tables::checkout_blocked(&ui, &mut st) {
+                    return;
+                }
 
                 // Another kassa or the phone changed stock / prices while this receipt was open: never sell blind and
                 // never rewrite the receipt silently. Bring the lines up to date, say so, and let the cashier confirm.
