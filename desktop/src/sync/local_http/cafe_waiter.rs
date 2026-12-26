@@ -189,13 +189,23 @@ fn menu_response(db: &Database) -> RouteResult {
                 groups.push(group_json(g));
             }
         }
-        let item = serde_json::json!({
+        let mut item = serde_json::json!({
             "product_id": t.product_id,
             "name": t.name,
             "price": t.sale_price,
             "available": !t.track_stock || t.stock_qty > 0,
             "modifier_group_ids": group_ids,
         });
+        // Kombo: telefonda oddiy taom (standart tarkib bilan sotiladi, almashtirish faqat kassada). Tarkib nomlari
+        // ma'lumot uchun; modul o'chiq / kombo emas -> maydon yo'q (javob avvalgidek).
+        let comps = db
+            .with_conn(|conn| Ok(crate::cafe::combos::default_components_conn(conn, &t.product_id)))
+            .unwrap_or_default();
+        if !comps.is_empty() {
+            let names: Vec<String> =
+                comps.iter().map(|c| if c.qty > 1 { format!("{} x{}", c.name, c.qty) } else { c.name.clone() }).collect();
+            item["combo_items"] = serde_json::json!(names);
+        }
         let category = if t.category.trim().is_empty() { "Boshqa".to_string() } else { t.category.trim().to_string() };
         match categories.iter_mut().find(|(name, _)| *name == category) {
             Some((_, items)) => items.push(item),
