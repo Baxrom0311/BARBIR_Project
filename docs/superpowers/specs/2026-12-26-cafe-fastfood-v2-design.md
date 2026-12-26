@@ -173,6 +173,22 @@ Ko'rinishi (narxsiz, katta shrift):
 Mijoz chekida (mavjud `build_receipt_escpos`) kafe sotuvida yuqorida katta `BUYURTMA #27` va tur, pastda `Xizmat haqi 10%` qatori — ilgak orqali,
 `sale.cafe.is_none()` bo'lsa chek baytma-bayt o'zgarmaydi.
 
+### Oshxona bo'limlari (modul `kitchen_stations`, `desktop/src/cafe/stations.rs`)
+- Sozlash: Biznes turi va modullar > "Oshxona bo'limlari" modulini yoqib SAQLASH, keyin "Oshxona bo'limlari (gril, bar...)"
+  tugmasi. Ko'pi bilan 4 bo'lim: nom, Windows printeri (mavjud printerlar ro'yxatidan), til (ESC/POS / TSPL), nusxa (1..3),
+  "Test" tugmasi; o'ngda kategoriyalar (`products.category`) — bosilgan kategoriya tanlangan bo'limga o'tadi, yana bosilsa
+  asosiy oshxona printeriga (`kitchen_printer_name`) qaytadi. Belgilanmagan kategoriyalar asosiy oshxona printeriga.
+- Saqlash: LOKAL sozlama `cafe_kitchen_stations` (JSON), sinxron qilinmaydi — printer nomlari shu kompyuterniki, ularsiz
+  kategoriya bog'lanishi boshqa kassada ma'nosiz. Sinxron `cafe_features` da faqat yoqish/o'chirish bayrog'i.
+- Chop: chek qatorlari bo'limlarga bo'linadi; har bo'lim bir xil sarlavha (raqam/stol, tur, vaqt, izoh) va faqat o'z taomlari,
+  `OSHXONA` o'rnida bo'lim nomi (`GRIL`). Modifikator qatori ("+ Pishloq") va taom izohi tepadagi taom bilan qoladi.
+  Taomi yo'q bo'lim chek olmaydi. `to_kitchen=false` (ichimlik) baribir chiqmaydi: bar cheki uchun ichimlikda "Oshxonaga" yoqiq bo'lsin.
+- Holat: `kitchen_status` = `printed` faqat HAMMA bo'lim chiqqanda, aks holda `failed` (xabarda chiqmagan bo'limlar).
+  "Qayta chop" hamma bo'limlarni qayta chiqaradi. Stol bosqichi: har bo'limga faqat yangi taomlari; bir bo'lim chiqmasa,
+  chiqqan bo'limlar (va ichimliklar) yuborilgan deb yoziladi, natija `Failed` — qayta yuborishda faqat chiqmagani chiqadi.
+  KITCHEN_LOCK / in-flight himoyasi o'zgarmagan (bo'limlar lock ichida chop etiladi).
+- Modul o'chiq: hamma narsa avvalgidek (bitta oshxona cheki, baytma-bayt bir xil).
+
 ## UI (Slint)
 - `desktop/ui/cafe/cafe_menu_screen.slint` — Kassa `kassa-tab == 0` va `cafe-menu-grid` true bo'lsa KassaScreen o'rniga.
   Chapda kategoriya tugmalari (vertikal), o'rtada plitkalar to'ri (nom + narx, 4 ustun, ≥ 96px), o'ngda mavjud savat/to'lov dock'i qayta ishlatiladi
