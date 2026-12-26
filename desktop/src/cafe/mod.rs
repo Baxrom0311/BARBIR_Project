@@ -13,6 +13,7 @@ pub mod open_orders;
 pub mod orders;
 pub mod recipes;
 pub mod schema;
+pub mod waiter;
 
 #[allow(unused_imports)]
 pub use features::CafeFeatures;

@@ -14,6 +14,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tracing::{debug, info, warn};
 
 mod auth;
+mod cafe_waiter;
 mod discovery;
 mod http_util;
 pub(crate) mod mobile_events;
@@ -23,6 +24,8 @@ mod tests;
 
 #[allow(unused_imports)]
 use auth::*;
+#[allow(unused_imports)]
+use cafe_waiter::*;
 #[allow(unused_imports)]
 use discovery::*;
 #[allow(unused_imports)]
@@ -277,8 +280,21 @@ async fn handle_http_connection(
     }
     auth_record_success(peer_ip);
 
-    let (status_code, status_text, resp_json) =
-        route_protected_request(method, path, query, &body, &db, &sync_state, started_at);
+    // Handlers are synchronous SQLite work (and the waiter API may print a kitchen ticket: blocking spooler I/O),
+    // so they run on tokio's blocking pool instead of stalling an async worker thread.
+    let (method_owned, path_owned, query_owned) = (method.to_string(), path.to_string(), query.to_string());
+    let (route_db, route_sync) = (db.clone(), sync_state.clone());
+    let routed = tokio::task::spawn_blocking(move || {
+        route_protected_request(&method_owned, &path_owned, &query_owned, &body, &route_db, &route_sync, started_at)
+    })
+    .await;
+    let (status_code, status_text, resp_json) = match routed {
+        Ok(r) => r,
+        Err(err) => {
+            warn!(error = %err, "Lokal HTTP so'rovini qayta ishlashda xato");
+            (500, "Internal Server Error", r#"{"error":"internal"}"#.to_string())
+        }
+    };
     let license_token = crate::license::stored_token(&db);
     write_json_response_licensed(&mut stream, status_code, status_text, &resp_json, &license_token).await
 }
@@ -293,6 +309,11 @@ fn route_protected_request(
     started_at: Instant,
 ) -> (u16, &'static str, String) {
     let qparams = parse_query_params(query);
+
+    // Waiter phone API (cafe phase 3): 404 for every path while the module is off.
+    if path.starts_with("/api/v1/cafe/") {
+        return route_cafe_request(method, path, body, db);
+    }
 
     match (method, path) {
         ("GET", "/api/v1/products") => {
