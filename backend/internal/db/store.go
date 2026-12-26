@@ -82,6 +82,9 @@ var cafeStatsLinksSQL string
 //go:embed migrations/022_loyalty.sql
 var loyaltySQL string
 
+//go:embed migrations/023_qr_menu.sql
+var qrMenuSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -878,6 +881,11 @@ ON CONFLICT (shop_id, id) DO NOTHING
 		cfg, err := models.ParseCafeConfig(ev.Payload)
 		if err != nil {
 			return reject("malformed payload: %v", err)
+		}
+		if taken, err := qrMenuTokenTaken(ctx, tx, shop, cfg); err != nil {
+			return err
+		} else if taken {
+			return reject("qr_menu token already used by another shop")
 		}
 		won, err := putCafeConfig(ctx, tx, shop, cfg)
 		if err != nil {

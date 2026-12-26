@@ -16,6 +16,7 @@ pub mod mxik;
 pub mod open_orders;
 pub mod orders;
 pub mod prep;
+pub mod qr_menu;
 pub mod recipes;
 pub mod schema;
 pub mod stations;

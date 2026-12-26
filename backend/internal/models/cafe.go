@@ -296,6 +296,7 @@ const (
 	// CafeConfigCombo is a combo set definition (key = combo product id): {product_id, slots: [{name, qty,
 	// default_product_id, swaps: [{product_id, surcharge}]}]}.
 	CafeConfigCombo = "combo"
+	// CafeConfigQRMenu ("qr_menu", key "menu"): the public QR menu settings {token, title}, see qrmenu.go.
 )
 
 // Limits of one cafe_config entity.
@@ -323,7 +324,7 @@ func (c CafeConfig) Deleted() bool {
 func IsCafeConfigKind(kind string) bool {
 	switch kind {
 	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable,
-		CafeConfigStop, CafeConfigCombo:
+		CafeConfigStop, CafeConfigCombo, CafeConfigQRMenu:
 		return true
 	}
 	return false
@@ -352,6 +353,9 @@ func ParseCafeConfig(raw []byte) (CafeConfig, error) {
 	if out.Key == "" || len([]rune(out.Key)) > MaxCafeConfigKeyChars {
 		return CafeConfig{}, errors.New("cafe_config key must be 1..100 characters")
 	}
+	if out.Kind == CafeConfigQRMenu && out.Key != QRMenuKey {
+		return CafeConfig{}, fmt.Errorf("cafe_config qr_menu key must be %q", QRMenuKey)
+	}
 	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(probe.UpdatedAt))
 	if err != nil {
 		return CafeConfig{}, errors.New("cafe_config updated_at must be RFC 3339")
@@ -371,6 +375,11 @@ func ParseCafeConfig(raw []byte) (CafeConfig, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
 		return CafeConfig{}, errors.New("cafe_config data must be a JSON object or null")
+	}
+	if out.Kind == CafeConfigQRMenu {
+		if _, err := ParseQRMenuSettings(data); err != nil {
+			return CafeConfig{}, err
+		}
 	}
 	compact, err := json.Marshal(obj)
 	if err != nil {

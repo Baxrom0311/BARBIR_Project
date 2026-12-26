@@ -89,6 +89,10 @@ pub struct CafeFeatures {
     /// Highest share of a receipt (percent, 0..=100, default 50) that may be paid with bonus.
     #[serde(skip_serializing_if = "is_default_loyalty_share")]
     pub loyalty_max_share_pct: u32,
+    /// Public QR menu: guests scan a QR on the table and see the menu on the cloud server (`/menu/<token>`, see
+    /// [`super::qr_menu`]). Left out of the JSON while false, so older payloads stay byte-identical.
+    #[serde(skip_serializing_if = "is_false")]
+    pub qr_menu: bool,
     /// When this profile was saved (RFC3339, set by [`CafeFeatures::save`]). Pulled profiles older than (or as old
     /// as) the stored one are ignored, so the kassas converge on the newest save. "" = unstamped (older client).
     pub updated_at: String,
@@ -125,6 +129,7 @@ impl Default for CafeFeatures {
             loyalty_pct: DEFAULT_LOYALTY_PCT,
             loyalty_min_sale: 0,
             loyalty_max_share_pct: DEFAULT_LOYALTY_MAX_SHARE_PCT,
+            qr_menu: false,
             updated_at: String::new(),
         }
     }
@@ -276,6 +281,11 @@ impl CafeFeatures {
     /// True when the loyalty module is active (cafe / fast-food AND the `loyalty` switch).
     pub fn loyalty_on(&self) -> bool {
         self.is_cafe() && self.loyalty
+    }
+
+    /// True when the public QR menu is active (cafe / fast-food AND the `qr_menu` switch).
+    pub fn qr_menu_on(&self) -> bool {
+        self.is_cafe() && self.qr_menu
     }
 }
 

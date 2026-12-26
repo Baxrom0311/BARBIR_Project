@@ -674,7 +674,7 @@ struct ModuleDef {
     soon: bool,
 }
 
-const MODULES: [ModuleDef; 19] = [
+const MODULES: [ModuleDef; 20] = [
     ModuleDef { key: "menu_grid", title: "Menyu tugmalari", detail: "Kassada taomlar plitka ko'rinishida", soon: false },
     ModuleDef { key: "order_numbers", title: "Buyurtma raqami", detail: "Har kuni 1 dan, chekda katta", soon: false },
     ModuleDef { key: "order_types", title: "Shu yerda / Olib ketish", detail: "Buyurtma turi tanlovi", soon: false },
@@ -694,6 +694,7 @@ const MODULES: [ModuleDef; 19] = [
     ModuleDef { key: "kds", title: "Oshxona ekrani", detail: "Planshetda buyurtmalar, oshpaz \"Tayyor\" bosadi", soon: false },
     ModuleDef { key: "order_board", title: "\"Buyurtma tayyor\" ekrani", detail: "Televizorda tayyor buyurtma raqamlari", soon: false },
     ModuleDef { key: "loyalty", title: "Bonus (keshbek)", detail: "Telefon raqami bo'yicha bonus yig'ish va to'lash", soon: false },
+    ModuleDef { key: "qr_menu", title: "QR menyu", detail: "Mehmon stoldagi QR orqali menyuni telefonda ko'radi", soon: false },
 ];
 
 fn module_on(f: &CafeFeatures, key: &str) -> bool {
@@ -717,6 +718,7 @@ fn module_on(f: &CafeFeatures, key: &str) -> bool {
         "kds" => f.kds,
         "order_board" => f.order_board,
         "loyalty" => f.loyalty,
+        "qr_menu" => f.qr_menu,
         _ => false,
     }
 }
@@ -738,6 +740,7 @@ fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
     crate::callbacks::cafe_stations::set_module_on(ui, f.kitchen_stations);
     crate::callbacks::cafe_screens::render_draft(ui, f);
     crate::callbacks::cafe_loyalty::render_draft(ui, f);
+    crate::callbacks::cafe_qr_menu::render_draft(ui, f);
 }
 
 /// Fiskal "Xizmat haqi" qatorining MXIK kodi saqlanadigan sozlama (`fiscal/queue.rs::SERVICE_MXIK_KEY` bilan bir xil).
@@ -765,6 +768,7 @@ fn load_setup(ui: &MainWindow, db: &Database) {
     g.set_setup_status_error(false);
     render_draft(ui, &f);
     crate::callbacks::cafe_screens::load_urls(ui, db);
+    crate::callbacks::cafe_qr_menu::load(ui, db, &f);
     DRAFT.with(|d| *d.borrow_mut() = Some(f));
 }
 
@@ -1056,6 +1060,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "kds" => f.kds = !f.kds,
             "order_board" => f.order_board = !f.order_board,
             "loyalty" => f.loyalty = !f.loyalty,
+            "qr_menu" => {
+                f.qr_menu = !f.qr_menu;
+                crate::callbacks::cafe_qr_menu::on_module_toggled(&ui, &st.db, &f);
+            }
             _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
         }
         render_draft(&ui, &f);
