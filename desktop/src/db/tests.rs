@@ -242,6 +242,8 @@ fn test_bidirectional_remote_catalog_merge() {
             sku: String::new(),
             is_weighed: false,
             unit: String::new(),
+            min_qty: 0,
+            max_qty: 0,
         },
         products::Product {
             id: "mob-chortoq-1".into(),
@@ -262,6 +264,8 @@ fn test_bidirectional_remote_catalog_merge() {
             sku: String::new(),
             is_weighed: false,
             unit: String::new(),
+            min_qty: 0,
+            max_qty: 0,
         },
     ];
 

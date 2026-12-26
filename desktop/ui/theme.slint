@@ -46,6 +46,15 @@ export struct ProductRow {
     margin-tone: int,
 }
 
+// "Buyurtma ro'yxati" line: a supplier header (is-header) or a product below its minimum stock.
+export struct OrderRow {
+    id: string,
+    is-header: bool,
+    title: string,
+    sub: string,
+    need: string,
+}
+
 export struct ReceiptRow {
     id: string,
     receipt-number: string,

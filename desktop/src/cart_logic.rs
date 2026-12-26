@@ -476,6 +476,8 @@ mod tests {
             sku: "1".into(),
             is_weighed: weighed,
             unit: if weighed { "kg" } else { "dona" }.into(),
+            min_qty: 0,
+            max_qty: 0,
         }
     }
 

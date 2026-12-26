@@ -6,6 +6,7 @@ import {
     ProductTax,
     CartItemRow,
     ProductRow,
+    OrderRow,
     ReceiptRow,
     DailyBarRow,
     TopProductRow,
@@ -83,6 +84,7 @@ export {
     ProductTax,
     CartItemRow,
     ProductRow,
+    OrderRow,
     ReceiptRow,
     DailyBarRow,
     TopProductRow,
@@ -656,6 +658,9 @@ export component MainWindow inherits Window {
     in-out property <int> count-dead: 0;
     in-out property <int> count-expiring: 0;
     in-out property <[ProductRow]> products: [];
+    // Ombor "Buyurtma" chip: products at or below their minimum stock, grouped by supplier
+    in-out property <[OrderRow]> order-rows: [];
+    in-out property <int> count-order: 0;
 
     // Intake / Product Modal state
     in-out property <bool> catalog-open: false;
@@ -675,6 +680,8 @@ export component MainWindow inherits Window {
     in-out property <string> intake-cost-price: "";
     in-out property <string> intake-sale-price: "";
     in-out property <string> intake-pack-sale-price: "";
+    in-out property <string> intake-min-qty: "";
+    in-out property <string> intake-max-qty: "";
     in-out property <string> intake-paid: "";
     in-out property <bool> intake-is-marked: false;
     in-out property <string> intake-sku: "";
@@ -1291,6 +1298,8 @@ export component MainWindow inherits Window {
                     count-out: root.count-out;
                     count-dead: root.count-dead;
                     count-expiring: root.count-expiring;
+                    count-order: root.count-order;
+                    order-rows: root.order-rows;
                     products: root.products;
                     empty-shop: root.count-all == 0 && root.ombor-filter == 0 && root.search-text == "";
                     query: root.search-text;
@@ -1324,6 +1333,8 @@ export component MainWindow inherits Window {
                     cost <=> root.intake-cost-price;
                     sale <=> root.intake-sale-price;
                     pack-sale <=> root.intake-pack-sale-price;
+                    min-qty <=> root.intake-min-qty;
+                    max-qty <=> root.intake-max-qty;
                     supplier-name <=> root.intake-supplier-name;
                     active <=> root.pf-active;
                     cat-chips: root.pf-cat-chips;

@@ -592,6 +592,9 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
     let has_sku = payload.get("sku").is_some_and(|v| v.is_string());
     let sku_conflict = has_sku && payload.get("sku_conflict").and_then(Value::as_bool).unwrap_or(false);
     let has_weighed = payload.get("is_weighed").is_some_and(Value::is_boolean);
+    // Order thresholds: an event that omits them (a phone catalog edit) must not wipe the local values.
+    let want_min_qty: Option<i64> = payload.get("min_qty").is_some_and(Value::is_number).then(|| p.min_qty.max(0));
+    let want_max_qty: Option<i64> = payload.get("max_qty").is_some_and(Value::is_number).then(|| p.max_qty.max(0));
     let has_unit = payload.get("unit").is_some_and(|v| v.as_str().is_some_and(crate::weight::is_measured_unit));
     let mut warnings: Vec<String> = Vec::new();
     // Remote SKU: valid + unique among ACTIVE products (case-insensitive, never this product itself); on any problem
@@ -681,12 +684,14 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
                 conn.execute(
                     "UPDATE products SET name = ?1, barcode = ?2, pack_barcode = ?3, category = ?4, pack_qty = ?5,
                         min_stock_qty = ?6, cost_price = ?7, sale_price = ?8, pack_sale_price = ?9,
-                        is_marked = ?10, is_active = 1, updated_at = ?11, sku = ?13, is_weighed = ?14, unit = ?15
+                        is_marked = ?10, is_active = 1, updated_at = ?11, sku = ?13, is_weighed = ?14, unit = ?15,
+                        min_qty = COALESCE(?16, min_qty), max_qty = COALESCE(?17, max_qty)
                      WHERE id = ?12",
                     params![
                         name, bc, pack_bc_v, category, pack_qty_v, p.min_stock_qty.max(0),
                         p.cost_price.max(0), p.sale_price.max(0), pack_price_v,
-                        i64::from(p.is_marked), p.updated_at, id, new_sku, i64::from(new_weighed), new_unit
+                        i64::from(p.is_marked), p.updated_at, id, new_sku, i64::from(new_weighed), new_unit,
+                        want_min_qty, want_max_qty
                     ],
                 )?;
             }
@@ -715,12 +720,14 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
             };
             conn.execute(
                 "INSERT INTO products (id, name, barcode, pack_barcode, category, pack_qty, stock_qty, min_stock_qty,
-                    cost_price, sale_price, pack_sale_price, is_marked, is_active, created_at, updated_at, sku, is_weighed, unit)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14, ?15, ?16)",
+                    cost_price, sale_price, pack_sale_price, is_marked, is_active, created_at, updated_at, sku, is_weighed, unit,
+                    min_qty, max_qty)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     id, name, bc, pack_bc_v, category, pack_qty_v, p.min_stock_qty.max(0),
                     p.cost_price.max(0), p.sale_price.max(0), pack_price_v,
-                    i64::from(p.is_marked), created, updated, new_sku, i64::from(weighed_new), unit_new
+                    i64::from(p.is_marked), created, updated, new_sku, i64::from(weighed_new), unit_new,
+                    want_min_qty.unwrap_or(0), want_max_qty.unwrap_or(0)
                 ],
             )?;
             Ok(RemoteOutcome::Applied { catalog_changed: true, warnings })

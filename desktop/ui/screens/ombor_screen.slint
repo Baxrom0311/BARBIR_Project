@@ -1,4 +1,4 @@
-import { Theme, ProductRow } from "../theme.slint";
+import { Theme, ProductRow, OrderRow } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 
 // O2: product list. Chips (all / low / out / not selling) with a one-line money summary, six columns, "+ Kirim" and "⋯".
@@ -17,6 +17,9 @@ export component OmborScreen inherits Rectangle {
     in property <int> count-out: 0;
     in property <int> count-dead: 0;
     in property <int> count-expiring: 0;
+    // filter 5 = "Buyurtma": products at or below their minimum stock, grouped by supplier
+    in property <int> count-order: 0;
+    in property <[OrderRow]> order-rows: [];
 
     in property <[ProductRow]> products: [];
     // no product exists yet (a new shop) / the text the search box holds
@@ -47,7 +50,7 @@ export component OmborScreen inherits Rectangle {
         HorizontalLayout {
             height: 40px;
             spacing: 8px;
-            for pill[pi] in ["Barchasi " + root.count-all, "Kam " + root.count-low, "Tugagan " + root.count-out, "Muddati " + root.count-expiring, "Sotilmayapti " + root.count-dead]: Rectangle {
+            for pill[pi] in ["Barchasi " + root.count-all, "Kam " + root.count-low, "Tugagan " + root.count-out, "Muddati " + root.count-expiring, "Sotilmayapti " + root.count-dead, "Buyurtma " + root.count-order]: Rectangle {
                 property <int> fidx: pi == 3 ? 4 : (pi == 4 ? 3 : pi);
                 width: pill-text.preferred-width + 32px;
                 height: 40px;
@@ -78,7 +81,7 @@ export component OmborScreen inherits Rectangle {
             clip: true;
 
             VerticalLayout {
-                Rectangle {
+                if root.active-filter != 5: Rectangle {
                     height: 36px;
                     background: Theme.k-field-bg;
                     HorizontalLayout {
@@ -95,7 +98,7 @@ export component OmborScreen inherits Rectangle {
                 }
 
                 // a shop with no products yet: a start card (not an error)
-                if root.products.length == 0 && root.empty-shop: Rectangle {
+                if root.active-filter != 5 && root.products.length == 0 && root.empty-shop: Rectangle {
                     vertical-stretch: 1;
                     VerticalLayout {
                         alignment: center;
@@ -125,7 +128,7 @@ export component OmborScreen inherits Rectangle {
                 }
 
                 // the search or a filter found nothing: say what was searched
-                if root.products.length == 0 && !root.empty-shop: Rectangle {
+                if root.active-filter != 5 && root.products.length == 0 && !root.empty-shop: Rectangle {
                     vertical-stretch: 1;
                     VerticalLayout {
                         alignment: center;
@@ -139,7 +142,48 @@ export component OmborScreen inherits Rectangle {
                     }
                 }
 
-                if root.products.length > 0: Flickable {
+                // "Buyurtma ro'yxati": what to order, grouped by supplier
+                if root.active-filter == 5 && root.order-rows.length == 0: Rectangle {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text { text: "Buyurtma kerak emas"; font-size: 16px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; }
+                        Text { text: "Tovar tahrirlash oynasida «Minimal qoldiq» belgilang: qoldiq shu sondan oshmasa, tovar shu yerga tushadi."; font-size: 12px; color: Theme.k-muted; horizontal-alignment: center; wrap: word-wrap; }
+                    }
+                }
+
+                if root.active-filter == 5 && root.order-rows.length > 0: Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: root.order-rows.length * 56px + 8px;
+                    VerticalLayout {
+                        alignment: start;
+                        for orow in root.order-rows: Rectangle {
+                            height: 56px;
+                            background: orow.is-header ? Theme.k-field-bg : transparent;
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                            if !orow.is-header: TouchArea { mouse-cursor: pointer; clicked => { root.edit-product(orow.id); } }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 10px;
+                                if orow.is-header: Text { text: orow.title; horizontal-stretch: 1; font-size: 14px; font-weight: 800; color: #C2410C; vertical-alignment: center; overflow: elide; }
+                                if orow.is-header: Text { text: orow.sub; font-size: 12px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                                if !orow.is-header: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 80px;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: orow.title; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                    Text { text: orow.sub; font-size: 11px; color: Theme.k-muted; overflow: elide; }
+                                }
+                                if !orow.is-header: Text { text: orow.need; width: 250px; font-size: 14px; font-weight: 800; color: Theme.dark-mode ? #FCD34D : #92400E; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+
+                if root.active-filter != 5 && root.products.length > 0: Flickable {
                     vertical-stretch: 1;
                     viewport-height: root.products.length * 56px + 8px;
                     VerticalLayout {

@@ -532,6 +532,7 @@ fn k_weighed_products_arriving_without_a_sku_get_the_next_number_in_every_merge_
         id: id.into(), name: format!("W {id}"), barcode: bc.into(), pack_barcode: None, category: "Mevalar".into(),
         pack_qty: 1, stock_qty: 0, min_stock_qty: 0, cost_price: 1, sale_price: 2, pack_sale_price: None, is_marked: false,
         is_active: true, created_at: now_iso(), updated_at: now_iso(), sku: String::new(), is_weighed: true, unit: String::new(),
+        min_qty: 0, max_qty: 0,
     };
     // snapshot merge (insert)
     db.merge_remote_products(&[base("m1", "2000000000028")]).unwrap();

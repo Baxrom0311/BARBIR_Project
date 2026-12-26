@@ -26,6 +26,9 @@ export component ProductForm inherits Rectangle {
     in-out property <string> cost;
     in-out property <string> sale;
     in-out property <string> pack-sale;
+    // order thresholds ("Buyurtma ro'yxati"), typed in the product's own unit; empty = not set
+    in-out property <string> min-qty;
+    in-out property <string> max-qty;
     in-out property <string> supplier-name;
     in-out property <int> active: 0; // keypad target: 1 kelish, 2 sotuv, 3 qadoq sotuv, 4 qadoq soni
     // the first keypad key after focusing a money field replaces its old value
@@ -361,6 +364,39 @@ export component ProductForm inherits Rectangle {
                                 }
                             }
                         }
+
+                        Th { text: "4 · BUYURTMA CHEGARASI (ixtiyoriy)"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: stretch;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Th { text: root.is-weighed ? "Minimal qoldiq (" + root.unit + ")" : "Minimal qoldiq (dona)"; overflow: elide; }
+                                FieldInput {
+                                    text <=> root.min-qty;
+                                    placeholder: "0";
+                                    suffix: root.is-weighed ? root.unit : "dona";
+                                    input-type: root.is-weighed ? InputType.text : InputType.number;
+                                    select-on-focus: true;
+                                    kb-numeric: true;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Th { text: root.is-weighed ? "Maksimal qoldiq (" + root.unit + ")" : "Maksimal qoldiq (dona)"; overflow: elide; }
+                                FieldInput {
+                                    text <=> root.max-qty;
+                                    placeholder: "0";
+                                    suffix: root.is-weighed ? root.unit : "dona";
+                                    input-type: root.is-weighed ? InputType.text : InputType.number;
+                                    select-on-focus: true;
+                                    kb-numeric: true;
+                                }
+                            }
+                        }
+                        Text { text: "Qoldiq minimaldan oshmasa, tovar «Buyurtma» ro'yxatiga tushadi. Maksimal bo'sh bo'lsa, minimalning ikki baravarigacha buyurtma taklif qilinadi."; font-size: 11px; color: Theme.k-muted; wrap: word-wrap; }
 
                         if ProductTax.enabled: TaxFields { }
                     }
