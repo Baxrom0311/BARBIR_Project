@@ -4,6 +4,9 @@ name: APK
 # over an APK built on another machine: uninstall the old app first (the phone must then be paired again).
 on:
   workflow_dispatch:
+  push:
+    branches: [v2-cafe]
+    paths: ['mobile/**', '.github/workflows/apk.yml']
 
 jobs:
   apk:
