@@ -19,6 +19,8 @@ pub(crate) fn load_form(ui: &MainWindow, db: &Database, product_id: Option<&str>
     if !f.is_cafe() {
         return;
     }
+    g.set_mxik_open(false);
+    refresh_mxik_warning(ui, db);
     match product_id {
         Some(id) => {
             let item = match db.cafe_menu_item(id) {
@@ -139,7 +141,134 @@ fn load_order_rows(ui: &MainWindow, db: &Database) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------------------------------ umumiy ovqatlanish MXIK
+
+fn fiscal_on(db: &Database) -> bool {
+    crate::profile::ShopProfile::load(db).fiscal.provider != "off"
+}
+
+/// Kodsiz taomlar ro'yxati qisqa matnda: "Lavash, Cola, Somsa va yana 4 ta".
+fn names_preview(names: &[String], max: usize) -> String {
+    let mut text = names.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > max {
+        text.push_str(&format!(" va yana {} ta", names.len() - max));
+    }
+    text
+}
+
+/// Formadagi ogohlantirish: fiskal chek yoqilgan va menyuda MXIK kodi yo'q taom bor bo'lsa (bloklamaydi).
+fn refresh_mxik_warning(ui: &MainWindow, db: &Database) {
+    let g = ui.global::<CafeMenuForm>();
+    if !fiscal_on(db) {
+        g.set_mxik_warning("".into());
+        g.set_mxik_missing_text("".into());
+        return;
+    }
+    let missing: Vec<String> = match db.cafe_menu_without_mxik() {
+        Ok(v) => v.into_iter().map(|d| d.name).collect(),
+        Err(err) => {
+            tracing::warn!(error = %err, "MXIK kodsiz taomlarni o'qib bo'lmadi");
+            Vec::new()
+        }
+    };
+    if missing.is_empty() {
+        g.set_mxik_warning("".into());
+        g.set_mxik_missing_text("".into());
+    } else {
+        g.set_mxik_warning(format!("Fiskal chek: {} ta taomda MXIK kodi yo'q", missing.len()).into());
+        g.set_mxik_missing_text(format!("MXIK kodi yo'q: {}", names_preview(&missing, 12)).into());
+    }
+}
+
+fn load_mxik_rows(ui: &MainWindow, db: &Database) -> Result<(), String> {
+    let rows = db.cafe_mxik_overview().map_err(|e| e.to_string())?;
+    let rows: Vec<CafeMxikRow> = rows
+        .into_iter()
+        .map(|r| CafeMxikRow {
+            label: if r.category.trim().is_empty() { "Boshqa".into() } else { r.category.clone().into() },
+            detail: if r.missing > 0 {
+                format!("{} ta taom · {} tasida kod yo'q", r.dishes, r.missing).into()
+            } else {
+                format!("{} ta taom · hammasida kod bor", r.dishes).into()
+            },
+            code: r.default_code.into(),
+            missing: i32::try_from(r.missing).unwrap_or(i32::MAX),
+            category: r.category.into(),
+        })
+        .collect();
+    ui.global::<CafeMenuForm>().set_mxik_rows(ModelRc::new(VecModel::from(rows)));
+    refresh_mxik_warning(ui, db);
+    Ok(())
+}
+
 pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    {
+        let ui_weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<CafeMenuForm>().on_open_mxik(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Ok(mut st) = st_rc.try_borrow_mut() else { return };
+            st.touch_activity();
+            let g = ui.global::<CafeMenuForm>();
+            g.set_mxik_guidance(crate::cafe::mxik::guidance_text().into());
+            g.set_mxik_combo_code(crate::cafe::mxik::COMBO_MXIK.into());
+            g.set_mxik_category("".into());
+            g.set_mxik_category_label("".into());
+            g.set_mxik_code("".into());
+            g.set_mxik_status("".into());
+            g.set_mxik_status_error(false);
+            match load_mxik_rows(&ui, &st.db) {
+                Ok(()) => g.set_mxik_open(true),
+                Err(err) => set_toast(&ui, &mut st, &format!("Menyuni o'qib bo'lmadi: {err}"), true),
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<CafeMenuForm>().on_mxik_apply(move |category, code| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Ok(mut st) = st_rc.try_borrow_mut() else { return };
+            st.touch_activity();
+            let g = ui.global::<CafeMenuForm>();
+            let status = |msg: &str, err: bool| {
+                g.set_mxik_status_error(err);
+                g.set_mxik_status(msg.into());
+            };
+            if g.get_mxik_category_label().is_empty() {
+                status("Avval kategoriyani tanlang", true);
+                return;
+            }
+            if let Err(err) = st.db.cafe_set_category_mxik(&category, &code) {
+                status(&err.to_string(), true);
+                return;
+            }
+            let updated = match st.db.cafe_apply_category_mxik(&category, &code) {
+                Ok(ids) => ids,
+                Err(err) => {
+                    status(&err.to_string(), true);
+                    return;
+                }
+            };
+            // Ochiq mahsulot formasidagi bo'sh MXIK maydoni ham to'ladi: aks holda "Saqlash" kodni bo'sh qilib yozardi.
+            let pid = ui.get_intake_product_id().to_string();
+            let tax = ui.global::<ProductTax>();
+            if !pid.is_empty() && updated.iter().any(|id| *id == pid) && tax.get_mxik().trim().is_empty() {
+                tax.set_mxik(code.trim().into());
+            }
+            if let Err(err) = load_mxik_rows(&ui, &st.db) {
+                status(&format!("Saqlandi, lekin ro'yxatni o'qib bo'lmadi: {err}"), true);
+                return;
+            }
+            if updated.is_empty() {
+                status("Standart kod saqlandi. Bu kategoriyada kodsiz taom yo'q", false);
+            } else {
+                status(&format!("Standart kod saqlandi va {} ta taomga qo'yildi", updated.len()), false);
+            }
+        });
+    }
+
     {
         let ui_weak = ui.as_weak();
         let st_rc = Rc::clone(state);

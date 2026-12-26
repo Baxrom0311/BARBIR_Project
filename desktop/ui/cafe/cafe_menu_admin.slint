@@ -3,7 +3,7 @@
 // Rust: `callbacks/cafe_menu_admin.rs`.
 import { Theme } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
-import { Th, ChipBtn } from "../components/ombor_form.slint";
+import { Th, ChipBtn, FieldInput } from "../components/ombor_form.slint";
 import { CafeModifierState } from "cafe_modifiers.slint";
 import { CafeRecipe } from "cafe_recipe_editor.slint";
 
@@ -14,6 +14,15 @@ export struct CafeMenuOrderRow {
     category: string,
     first: bool,
     last: bool,
+}
+
+// "Umumiy ovqatlanish MXIK" yordamchisidagi kategoriya qatori.
+export struct CafeMxikRow {
+    category: string, // mahsulotlardagi kabi ("" = kategoriyasiz)
+    label: string,    // "Boshqa" bo'sh kategoriya uchun
+    detail: string,   // "5 ta taom · 2 tasida kod yo'q"
+    code: string,     // saqlangan standart kod ("" = yo'q)
+    missing: int,
 }
 
 export global CafeMenuForm {
@@ -30,6 +39,22 @@ export global CafeMenuForm {
     in-out property <[CafeMenuOrderRow]> order-rows: [];
     callback open-order();
     callback move-item(string, bool); // product-id, up
+
+    // "Umumiy ovqatlanish MXIK" yordamchisi (Rust: cafe_menu_admin.rs, cafe/mxik.rs)
+    // Formadagi ogohlantirish: fiskal yoqilgan va menyuda kodsiz taom bor bo'lsa matn, aks holda "".
+    in-out property <string> mxik-warning: "";
+    in-out property <bool> mxik-open: false;
+    in-out property <string> mxik-guidance: "";
+    in-out property <string> mxik-missing-text: ""; // kodsiz taomlar ro'yxati (fiskal yoqilganda)
+    in-out property <[CafeMxikRow]> mxik-rows: [];
+    in-out property <string> mxik-category: "";
+    in-out property <string> mxik-category-label: "";
+    in-out property <string> mxik-code: "";
+    in-out property <string> mxik-status: "";
+    in-out property <bool> mxik-status-error: false;
+    in-out property <string> mxik-combo-code: "10202001002000000";
+    callback open-mxik();
+    callback mxik-apply(string, string); // kategoriya, 17 xonali kod
 }
 
 component MenuToggle inherits Rectangle {
@@ -92,6 +117,20 @@ export component CafeMenuFields inherits VerticalLayout {
             disabled: CafeRecipe.product-id == "";
             clicked => { CafeRecipe.open-editor(); }
         }
+    }
+    // Fiskal chek: menyuda MXIK kodi yo'q taomlar (ogohlantirish, bloklamaydi) + yordamchi.
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: CafeMenuForm.mxik-warning != "" ? CafeMenuForm.mxik-warning : "Umumiy ovqatlanish MXIK: kategoriya uchun standart kod";
+            font-size: 12px;
+            font-weight: CafeMenuForm.mxik-warning != "" ? 700 : 400;
+            color: CafeMenuForm.mxik-warning != "" ? #D97706 : Theme.k-muted;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        ChipBtn { label: "MXIK yordamchi"; clicked => { CafeMenuForm.open-mxik(); } }
     }
     MenuToggle {
         title: "Menyuda ko'rsatish";
@@ -266,6 +305,158 @@ export component CafeMenuOrderPanel inherits Rectangle {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+// "Umumiy ovqatlanish MXIK": kategoriyaga standart MXIK kodi va uni kodsiz taomlarga qo'llash. ProductForm ustida ochiladi.
+// To'liq 17 xonali kodni egasi tasnif.soliq.uz dan kiritadi: bu yerda faqat tasdiqlangan guruh prefikslari ko'rsatiladi.
+export component CafeMxikPanel inherits Rectangle {
+    background: #00000080;
+
+    TouchArea { clicked => { CafeMenuForm.mxik-open = false; } }
+
+    Rectangle {
+        width: Math.min(640px, parent.width - 32px);
+        height: parent.height - 32px;
+        x: (parent.width - self.width) / 2;
+        y: 16px;
+        border-radius: 16px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        clip: true;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                height: 44px;
+                spacing: 10px;
+                Text { horizontal-stretch: 1; text: "Umumiy ovqatlanish MXIK"; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                Rectangle {
+                    width: 112px;
+                    height: 44px;
+                    border-radius: 22px;
+                    background: Theme.ombor-accent;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeMenuForm.mxik-open = false; } }
+                    Text { text: "Yopish"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+            Text { text: CafeMenuForm.mxik-guidance; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+            if CafeMenuForm.mxik-missing-text != "": Text {
+                text: CafeMenuForm.mxik-missing-text;
+                font-size: 12px;
+                font-weight: 700;
+                color: #D97706;
+                wrap: word-wrap;
+                max-height: 52px;
+                overflow: elide;
+            }
+
+            if CafeMenuForm.mxik-rows.length == 0: Text {
+                vertical-stretch: 1;
+                text: "Menyuda hali taom yo'q";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.k-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if CafeMenuForm.mxik-rows.length > 0: Flickable {
+                vertical-stretch: 1;
+                viewport-height: CafeMenuForm.mxik-rows.length * 56px;
+                VerticalLayout {
+                    alignment: start;
+                    for r in CafeMenuForm.mxik-rows: Rectangle {
+                        height: 56px;
+                        background: CafeMenuForm.mxik-category == r.category ? (Theme.dark-mode ? #271406 : #FFF7ED) : transparent;
+                        border-radius: 10px;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                CafeMenuForm.mxik-category = r.category;
+                                CafeMenuForm.mxik-category-label = r.label;
+                                CafeMenuForm.mxik-code = r.code;
+                                CafeMenuForm.mxik-status = "";
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: r.label; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                Text { text: r.detail; font-size: 11px; color: r.missing > 0 ? #D97706 : Theme.k-muted; overflow: elide; }
+                            }
+                            Text {
+                                text: r.code == "" ? "kod yo'q" : r.code;
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: r.code == "" ? Theme.k-muted : Theme.k-text;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: CafeMenuForm.mxik-category-label == "" && CafeMenuForm.mxik-category == ""
+                    ? "Kategoriyani tanlang, so'ng 17 xonali kodni kiriting"
+                    : "Kategoriya: " + CafeMenuForm.mxik-category-label;
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.k-text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                FieldInput {
+                    horizontal-stretch: 1;
+                    text <=> CafeMenuForm.mxik-code;
+                    placeholder: "17 xonali MXIK kodi";
+                    input-type: InputType.number;
+                    kb-numeric: true;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ChipBtn {
+                        label: "Kombo kodi (tekshiring)";
+                        clicked => { CafeMenuForm.mxik-code = CafeMenuForm.mxik-combo-code; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: CafeMenuForm.mxik-status;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: CafeMenuForm.mxik-status-error ? Theme.danger : Theme.k-green;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    width: 220px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: CafeMenuForm.mxik-rows.length == 0 ? Theme.k-border : Theme.ombor-accent;
+                    TouchArea {
+                        enabled: CafeMenuForm.mxik-rows.length > 0;
+                        mouse-cursor: pointer;
+                        clicked => { CafeMenuForm.mxik-apply(CafeMenuForm.mxik-category, CafeMenuForm.mxik-code); }
+                    }
+                    Text { text: "Kodsiz taomlarga qo'llash"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
         }
