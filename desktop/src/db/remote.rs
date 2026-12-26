@@ -590,6 +590,7 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
     };
     let category = if p.category.trim().is_empty() { "Ichimliklar" } else { p.category.trim() };
     let has_sku = payload.get("sku").is_some_and(|v| v.is_string());
+    let sku_conflict = has_sku && payload.get("sku_conflict").and_then(Value::as_bool).unwrap_or(false);
     let has_weighed = payload.get("is_weighed").is_some_and(Value::is_boolean);
     let has_unit = payload.get("unit").is_some_and(|v| v.as_str().is_some_and(crate::weight::is_measured_unit));
     let mut warnings: Vec<String> = Vec::new();
@@ -613,6 +614,10 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
         if let Some(other) = taken {
             warnings.push(format!("SKU {wanted} boshqa tovarda band ({other}); mahalliy qiymat qoldirildi ({id})"));
             return Ok(local_sku.to_string());
+        }
+        // The server relayed its final SKU decision (a suffix was added because the code was taken): adopt it and say so.
+        if sku_conflict {
+            warnings.push(format!("SKU server qarori bilan {wanted} bo'ldi ({id})"));
         }
         Ok(wanted)
     };
@@ -1727,6 +1732,18 @@ mod tests {
         let out = db.apply_remote_event(&ev(3, "pu3", "product_upsert", m), "me").unwrap();
         assert!(matches!(&out, RemoteOutcome::Applied { warnings, .. } if warnings.len() == 1), "{out:?}");
         assert_eq!(db.get_product_by_id(&local.id).unwrap().sku, "KG7");
+
+        // server-relayed SKU decision (suffix added): adopted, with a notice; without `sku` the local value stays
+        let mut m = serde_json::to_value(&local).unwrap();
+        m["sku"] = json!("KG7-2"); m["sku_requested"] = json!("KG7"); m["sku_conflict"] = json!(true);
+        m["updated_at"] = json!(later(200));
+        let out = db.apply_remote_event(&ev(6, "pu6", "product_upsert", m.clone()), "me").unwrap();
+        assert!(matches!(&out, RemoteOutcome::Applied { warnings, .. } if warnings.len() == 1), "{out:?}");
+        assert_eq!(db.get_product_by_id(&local.id).unwrap().sku, "KG7-2");
+        m.as_object_mut().unwrap().remove("sku");
+        m["updated_at"] = json!(later(220));
+        db.apply_remote_event(&ev(7, "pu7", "product_upsert", m), "me").unwrap();
+        assert_eq!(db.get_product_by_id(&local.id).unwrap().sku, "KG7-2");
 
         // new product from remote gets its sku; a clashing/too long one is dropped with a warning
         let mut m = serde_json::to_value(&local).unwrap();
