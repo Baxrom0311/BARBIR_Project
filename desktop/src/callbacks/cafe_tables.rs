@@ -459,6 +459,54 @@ fn add_to_first(out: &mut Vec<LineT>, key: &Key, qty: i64) {
     }
 }
 
+/// Kassir qatorning izohini yozgan / o'zgartirgan (kalit (L, "") -> (L, "piyozsiz")), shu orada telefon stolga
+/// taom qo'shgan: kalit bo'yicha bu "eski izohli qator −1, yangi izohli +1" ko'rinadi va oddiy birlashtirish eski
+/// qatorni o'chirib, yangisini OXIRIGA qo'shardi — taom o'z variant (`+ `) qatorlaridan ajralib qolardi. Bu yerda
+/// shunday juftlar (bir mahsulot, blok va DataMatrix kodi, izoh boshqa; yangi kalit ortgan, eski kamaygan) bazadagi
+/// o'sha qatorning JOYIDA yangi izohga o'tkaziladi: tartib va guruh saqlanadi, `deltas` shuncha kamayadi.
+/// Qaysi qator: savatda shu qatordan oldin eski kalitli nechta taom qatori bo'lsa, bazadagi eski kalitning shu
+/// tartibdagisi (izoh yozilganda boshqa qatorlar o'z kalitida qolgan). Bazadagi qator kattaroq bo'lsa (telefon
+/// qo'shgan miqdor) faqat izohlangan qism yangi izoh oladi, qoldiq eski izoh bilan guruhdan keyin turadi.
+fn rekey_noted_lines(out: &mut Vec<LineT>, deltas: &mut HashMap<Key, i64>, local: &[LineT], mods: &HashSet<String>) {
+    for (i, l) in local.iter().enumerate() {
+        if mods.contains(&l.0) {
+            continue;
+        }
+        let new_k = key_of(l);
+        let want = deltas.get(&new_k).copied().unwrap_or(0).min(l.2);
+        if want <= 0 {
+            continue;
+        }
+        let old_k = deltas
+            .iter()
+            .filter(|(k, d)| **d < 0 && k.0 == new_k.0 && k.1 == new_k.1 && k.3 == new_k.3 && k.2 != new_k.2)
+            .map(|(k, _)| k.clone())
+            .min();
+        let Some(old_k) = old_k else { continue };
+        let nth = local[..i].iter().filter(|x| !mods.contains(&x.0) && is_key(x, &old_k)).count();
+        let Some(x) = find_dish(out, &old_k, nth, mods) else { continue };
+        let removed = deltas.get(&old_k).copied().unwrap_or(0).saturating_neg();
+        let take = want.min(removed).min(out[x].2);
+        if take <= 0 {
+            continue;
+        }
+        let rest = out[x].2 - take;
+        let old_line = out[x].clone();
+        out[x].2 = take;
+        out[x].3 = new_k.2.clone();
+        if rest > 0 {
+            let g_end = group_end(out, x, mods);
+            out.insert(g_end, with_qty(&old_line, rest));
+        }
+        if let Some(d) = deltas.get_mut(&new_k) {
+            *d -= take;
+        }
+        if let Some(d) = deltas.get_mut(&old_k) {
+            *d += take;
+        }
+    }
+}
+
 /// Bazadagi qatorlar + kassaning o'zgarishi (`local - base`, kalit bo'yicha). Kamaytirilgani birinchi qatorlardan
 /// olinadi. Qo'shilgani (har kalitning savatdagi OXIRGI qatorlariga tegishli deb olinadi — yangi qatorlar oxiriga
 /// qo'shiladi) savat guruhlari bo'yicha joylanadi: guruh = taom + undan keyingi ketma-ket modifikator (`mods`)
@@ -480,9 +528,15 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mo
     rest.sort();
     keys.extend(rest);
     let mut out: Vec<LineT> = db_lines.iter().filter(|l| l.2 > 0).cloned().collect();
+    let mut deltas: HashMap<Key, i64> = keys
+        .iter()
+        .map(|k| (k.clone(), local_map.get(k).copied().unwrap_or(0) - base.get(k).copied().unwrap_or(0)))
+        .collect();
+    // Izohi o'zgargan qator joyida qoladi (o'chirib, oxiriga qo'shilmaydi): variantlari undan ajralmaydi.
+    rekey_noted_lines(&mut out, &mut deltas, local, mods);
     let mut surplus: HashMap<Key, i64> = HashMap::new();
     for k in keys {
-        let delta = local_map.get(&k).copied().unwrap_or(0) - base.get(&k).copied().unwrap_or(0);
+        let delta = deltas.get(&k).copied().unwrap_or(0);
         if delta > 0 {
             surplus.insert(k, delta);
         } else if delta < 0 {
@@ -1552,12 +1606,46 @@ mod tests {
         local[2].note = "sousiz".into();
         let r = reconcile_cart(&db, &b, &local).expect("reconcile").expect("merged");
         let got: Vec<(String, String)> = r.cart.iter().map(|l| (l.product.name.clone(), l.note.clone())).collect();
-        let want: Vec<(String, String)> = [("Lavash", "piyozsiz"), ("Lavash", "achchiq emas"), ("Cola", ""), ("Lavash", ""), ("Lavash", "sousiz")]
+        // the noted lavash stays in its place (it is not moved to the end of the order)
+        let want: Vec<(String, String)> = [("Lavash", "piyozsiz"), ("Lavash", "achchiq emas"), ("Lavash", "sousiz"), ("Cola", ""), ("Lavash", "")]
             .iter()
             .map(|(n, note)| (n.to_string(), note.to_string()))
             .collect();
         assert_eq!(got, want);
         assert_eq!(r.binding.last_sig, None, "the cashier's note still has to be written");
+    }
+
+    #[test]
+    fn a_note_edited_while_a_phone_adds_keeps_the_dish_with_its_options_and_in_place() {
+        let m = mods(&["Ch", "S"]);
+        // stored: lavash + cheese, cola; the phone then added a hot-dog. The cashier (unsaved) noted the lavash.
+        let stored = [t("L", 1), t("Ch", 1), t("C", 1), t("H", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..3]), &[tn("L", 1, "piyozsiz"), t("Ch", 1), t("C", 1)], &m);
+        assert_eq!(merged, vec![tn("L", 1, "piyozsiz"), t("Ch", 1), t("C", 1), t("H", 1)]);
+        // the SECOND of two plain lavash groups is noted: that group gets the note, the first is untouched
+        let stored = [t("L", 1), t("Ch", 1), t("L", 1), t("S", 1), t("H", 1)];
+        let local = [t("L", 1), t("Ch", 1), tn("L", 1, "achchiq"), t("S", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..4]), &local, &m);
+        assert_eq!(merged, vec![t("L", 1), t("Ch", 1), tn("L", 1, "achchiq"), t("S", 1), t("H", 1)]);
+        // a note rewritten ("a" -> "b") behaves the same
+        let stored = [tn("L", 1, "a"), t("Ch", 1), t("H", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..2]), &[tn("L", 1, "b"), t("Ch", 1)], &m);
+        assert_eq!(merged, vec![tn("L", 1, "b"), t("Ch", 1), t("H", 1)]);
+        // the note removed again ("a" -> "") also stays in place
+        let merged = merge_lines(&stored, &base_of(&stored[..2]), &[t("L", 1), t("Ch", 1)], &m);
+        assert_eq!(merged, vec![t("L", 1), t("Ch", 1), t("H", 1)]);
+        // the stored line is bigger than the noted cart line: only the noted part changes, the rest follows the group
+        let stored = [t("L", 3), t("Ch", 1)];
+        let merged = merge_lines(&stored, &base_of(&[t("L", 2), t("Ch", 1)]), &[tn("L", 2, "sousiz"), t("Ch", 1)], &m);
+        assert_eq!(merged, vec![tn("L", 2, "sousiz"), t("Ch", 1), t("L", 1)]);
+        // no modifiers known: still in place
+        let stored = [t("L", 1), t("C", 1), t("H", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..2]), &[tn("L", 1, "x"), t("C", 1)], &HashSet::new());
+        assert_eq!(merged, vec![tn("L", 1, "x"), t("C", 1), t("H", 1)]);
+        // a note AND one more piece: the noted line is renamed in place, the extra is an ordinary addition
+        let stored = [t("L", 1), t("Ch", 1), t("H", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..2]), &[tn("L", 2, "x"), t("Ch", 1)], &m);
+        assert_eq!(merged, vec![tn("L", 2, "x"), t("Ch", 1), t("H", 1)]);
     }
 
     #[test]
