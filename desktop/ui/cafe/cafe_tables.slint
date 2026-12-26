@@ -1,7 +1,7 @@
 // Kafe 2-bosqich (T): stollar xaritasi, ochiq stol buyurtmalari, stollarni sozlash va bekor qilish (sabab + Ombor PIN).
 // Rust: `callbacks/cafe_tables.rs`. Faqat `CafeTablesState.enabled` (kafe/fast-food + menyu plitkalari + "Stollar" moduli)
 // bo'lsa ko'rinadi; do'kon va oddiy fast-food uchun hech narsa o'zgarmaydi.
-import { Theme } from "../theme.slint";
+import { Theme, KeyboardCtl } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 
 // Xaritadagi stol plitkasi. busy = ochiq buyurtma bor; current = shu stol hozir kassada ochiq.
@@ -131,6 +131,8 @@ component TField inherits Rectangle {
         color: Theme.k-text;
         vertical-alignment: center;
         single-line: true;
+        changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+        changed has-focus => { if (self.has-focus) { KeyboardCtl.field-label = root.placeholder; KeyboardCtl.field-value = self.text; KeyboardCtl.field-secret = root.password; } }
         input-type: root.password ? InputType.password : InputType.text;
         accepted => { root.accepted(); }
     }

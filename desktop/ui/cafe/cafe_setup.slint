@@ -1,6 +1,6 @@
 // "Biznes turi va modullar" (V2): Do'kon / Fast-food / Kafe tanlovi, modullar, oshxona printeri, xizmat haqi.
 // Ombor > Sozlamalar > Kassa va printer dan ochiladi; birinchi ishga tushishda (sozlama yo'q) egasiga bir marta taklif qilinadi.
-import { Theme, ReceiptCfg } from "../theme.slint";
+import { Theme, KeyboardCtl, ReceiptCfg } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
 import { CafeStationsState, KitchenStationsModal } from "kitchen_stations.slint";
@@ -291,6 +291,8 @@ export component CafeSetup inherits Rectangle {
                                 color: Theme.k-text;
                                 vertical-alignment: center;
                                 single-line: true;
+                                changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+                                changed has-focus => { if (self.has-focus) { KeyboardCtl.field-label = "Oshxona printeri"; KeyboardCtl.field-value = self.text; KeyboardCtl.field-secret = false; } }
                             }
                         }
                         // Windows'dagi printerlar (mavjud ro'yxat: "Printerlarni qidirish")
@@ -458,6 +460,8 @@ export component CafeSetup inherits Rectangle {
                                     color: Theme.k-text;
                                     vertical-alignment: center;
                                     single-line: true;
+                                    changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+                                    changed has-focus => { if (self.has-focus) { KeyboardCtl.field-label = "MXIK kodi"; KeyboardCtl.field-value = self.text; KeyboardCtl.field-secret = false; } }
                                 }
                                 // TextInput ustida: har bosishda klaviatura ochiladi va ro'yxat pastga suriladi.
                                 TouchArea {

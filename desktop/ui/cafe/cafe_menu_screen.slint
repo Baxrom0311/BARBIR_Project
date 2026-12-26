@@ -1,7 +1,7 @@
 // Fast-food kassa (V2): chapda kategoriyalar, o'rtada menyu plitkalari, o'ngda buyurtma (savat) va to'lov.
 // Faqat `CafeState.menu-grid` yoqilganda Sotuv (kassa-tab 0) da KassaScreen o'rnida ko'rinadi.
 // Savat, to'lov, aralash/nasiya oynasi va shtrix-kod skaneri mavjud kassa callback'lari orqali ishlaydi.
-import { Theme, CartItemRow, ProductRow } from "../theme.slint";
+import { Theme, KeyboardCtl, CartItemRow, ProductRow } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
 import { CafeOrdersView } from "cafe_orders_view.slint";
@@ -836,6 +836,8 @@ export component CafeMenuScreen inherits Rectangle {
                         color: Theme.k-text;
                         vertical-alignment: center;
                         single-line: true;
+                        changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+                        changed has-focus => { if (self.has-focus) { KeyboardCtl.field-label = "Izoh"; KeyboardCtl.field-value = self.text; KeyboardCtl.field-secret = false; } }
                         accepted => { CafeState.save-note(); }
                     }
                 }

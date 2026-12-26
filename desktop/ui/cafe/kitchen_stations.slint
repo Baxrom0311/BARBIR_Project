@@ -1,7 +1,7 @@
 // "Oshxona bo'limlari" (modul `kitchen_stations`): har bo'lim (Gril, Bar...) o'z printeri, tili, nusxasi va o'z
 // kategoriyalari bilan. Belgilanmagan kategoriyalar asosiy oshxona printeriga ketadi. Sozlama SHU kompyuterniki
 // (printer nomlari kabi), boshqa kassalarga yuborilmaydi. Rust: `callbacks/cafe_stations.rs`.
-import { Theme, ReceiptCfg } from "../theme.slint";
+import { Theme, KeyboardCtl, ReceiptCfg } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
 
@@ -177,6 +177,8 @@ export component KitchenStationsModal inherits Rectangle {
                             color: Theme.k-text;
                             vertical-alignment: center;
                             single-line: true;
+                            changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+                            changed has-focus => { if (self.has-focus) { KeyboardCtl.field-label = "Bo'lim nomi"; KeyboardCtl.field-value = self.text; KeyboardCtl.field-secret = false; } }
                         }
                         // TextInput ustida: har bosishda ekran klaviaturasi ochiladi.
                         TouchArea { mouse-cursor: text; clicked => { name-in.focus(); root.request-keyboard(); } }
