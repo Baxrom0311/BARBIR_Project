@@ -121,6 +121,24 @@ fn set_slot_order_type(slot: usize, kind: &str) {
     });
 }
 
+/// `persist_carts` dan: `slot` chekining xotiradagi buyurtma turi, xom holda ("" = Shu yerda; do'konda doim "",
+/// shuning uchun kutayotgan chek fayli o'zgarmaydi). O'qishda [`resolve_order_type`] qo'llanadi.
+pub(crate) fn held_order_type(slot: usize) -> String {
+    CART.with(|c| c.try_borrow().ok().and_then(|c| c.order_types.get(&slot).cloned()).unwrap_or_default())
+}
+
+/// `restore_carts` dan (dastur qayta ishga tushgach / kirishda): tiklangan cheklarning buyurtma turlari
+/// (tiklangan slot -> tur). Faqat "Olib ketish" / "Yetkazish" yoziladi, noma'lum qiymat e'tiborsiz.
+pub(crate) fn restore_held_order_types(types: &[(usize, String)]) {
+    for (slot, kind) in types {
+        match kind.as_str() {
+            TAKEAWAY => set_slot_order_type(*slot, TAKEAWAY),
+            DELIVERY => set_slot_order_type(*slot, DELIVERY),
+            _ => {}
+        }
+    }
+}
+
 fn remember_active_slot(slot: usize) {
     CART.with(|c| c.borrow_mut().active_slot = slot);
 }

@@ -427,6 +427,47 @@ fn k11_z_close_needs_a_count_a_reason_for_the_difference_and_no_waiting_receipts
 }
 
 #[test]
+fn held_receipts_keep_dish_notes_and_the_order_type_across_a_restart() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    {
+        let pid = h.product();
+        let mut st = h.state.borrow_mut();
+        let product = st.db.get_product_by_id(&pid).expect("product");
+        let line = |qty: i64, note: &str| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: note.into() };
+        st.carts = vec![vec![line(1, "piyozsiz"), line(2, "")], vec![line(3, "muzsiz")]];
+        // the second receipt is a takeaway
+        crate::callbacks::cafe::restore_held_order_types(&[(1, "takeaway".to_string())]);
+        crate::view::persist_carts(&st);
+
+        // an app restart: everything in memory is gone
+        st.reset_carts();
+        assert_eq!(crate::callbacks::cafe::held_order_type(1), "");
+        crate::view::restore_carts(&mut st);
+        let notes: Vec<Vec<(i64, String)>> =
+            st.carts.iter().map(|c| c.iter().map(|l| (l.qty, l.note.clone())).collect()).collect();
+        assert_eq!(
+            notes,
+            vec![vec![(1, "piyozsiz".to_string()), (2, String::new())], vec![(3, "muzsiz".to_string())]],
+            "each line keeps its own note"
+        );
+        assert_eq!(crate::callbacks::cafe::held_order_type(0), "", "dine-in stays the default");
+        assert_eq!(crate::callbacks::cafe::held_order_type(1), "takeaway", "the receipt keeps its order type");
+
+        st.reset_carts();
+        crate::view::persist_carts(&st);
+    }
+    reset_pin_guard();
+}
+
+#[test]
 fn k7_k12_forgotten_shifts_own_must_be_closed_first_and_another_cashiers_closes_uncounted() {
     let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     reset_pin_guard();
