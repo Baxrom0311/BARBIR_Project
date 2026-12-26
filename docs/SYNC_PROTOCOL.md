@@ -138,7 +138,7 @@ replicated to every kassa of the shop, so a dead kassa can be rebuilt and a seco
 table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/src/cafe/config_sync.rs`.
 - One event type `cafe_config`, payload = one entity with its FULL current state:
   ```json
-  {"kind": "menu_item|modifier_group|dish_modifiers|recipe|table|stop|combo", "key": "<id>",
+  {"kind": "menu_item|modifier_group|dish_modifiers|recipe|table|stop|combo|qr_menu", "key": "<id>",
    "data": {...} | null, "updated_at": "2026-12-26T10:00:00.123+00:00"}
   ```
   `data = null` = deleted. Keys and `data` shapes (snake_case, ids are the shared product / group / table ids):
@@ -151,6 +151,7 @@ table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/sr
   | `table` | table id | `{id, label, zone, seats, sort_order, is_active}`; a removed table is sent with `is_active: false` (tables are never hard-deleted; null also just hides it) |
   | `stop` | dish product id | `{product_id, stop_day ("YYYY-MM-DD", Tashkent day of the stop), stopped_at, stopped_by}`; null = not stopped (stop-list "TUGADI"). Kassas count a stop only on its `stop_day` unless the owner keeps stops overnight; the automatic "xomashyo tugadi" stop is computed locally and never sent |
   | `combo` | combo product id | `{product_id, slots: [{name, qty, default_product_id, swaps: [{product_id, surcharge}]}]}` (slot number = position); null = no longer a combo. Deferred while the combo or a component product is unknown |
+  | `qr_menu` | always `menu` | `{token, title}`: the public QR menu (`GET /menu/{token}`, docs/superpowers/specs/2026-12-27-cafe-qr-menu.md). `token` = 22..64 of `A-Z a-z 0-9 _ -`, `title` <= 100 characters; any other key is rejected. A token another shop already holds is rejected (unique across shops). The page is shown only while the shop profile is fastfood/cafe with `qr_menu: true` |
   A change that touches several entities queues one event per entity in the same SQLite transaction (saving a modifier group
   also sends `menu_item` for its options, which get hidden from the menu; deleting a group also sends the new `dish_modifiers`
   of every dish that used it; moving a tile sends `menu_item` for every tile of that category).
