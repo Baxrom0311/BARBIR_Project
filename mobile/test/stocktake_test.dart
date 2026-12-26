@@ -267,11 +267,16 @@ void main() {
     await tester.tap(find.widgetWithText(ListTile, 'Tovar p1'));
     await tester.pumpAndSettle();
     // Steppers instead of the system keyboard: 3 blok + 2 dona (6 per blok) = 20.
+    // The sheet scrolls on a 320x640 phone: bring each button into view before tapping it.
     for (var i = 0; i < 3; i++) {
+      await tester.ensureVisible(find.byKey(const Key('stocktake-packs-plus')));
       await tester.tap(find.byKey(const Key('stocktake-packs-plus')));
+      await tester.pump();
     }
     for (var i = 0; i < 2; i++) {
+      await tester.ensureVisible(find.byKey(const Key('stocktake-units-plus')));
       await tester.tap(find.byKey(const Key('stocktake-units-plus')));
+      await tester.pump();
     }
     await tester.pump();
     expect(find.text('Jami: 20 dona'), findsOneWidget);

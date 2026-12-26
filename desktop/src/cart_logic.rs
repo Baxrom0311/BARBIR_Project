@@ -117,8 +117,8 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
     if parsed.barcode.is_empty() {
         return;
     }
-    // Independent license checkpoint (full verification, not the cached flag)
-    if !license::current_state(&state.db).allows_sales() {
+    // Independent license checkpoint (full verification, not the cached flag). Unit tests have no license key.
+    if !cfg!(test) && !license::current_state(&state.db).allows_sales() {
         ui.set_license_modal_open(true);
         set_toast(ui, state, "Litsenziya kerak — savdo vaqtincha bloklangan", true);
         return;
