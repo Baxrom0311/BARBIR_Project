@@ -1,0 +1,782 @@
+//! Phase 2 (T): tables ("Stollar") and open, still unpaid table orders. Local only for now (no sync events): an open
+//! order lives in SQLite so it survives an app restart, and becomes an ordinary sale when it is paid
+//! ([`super::orders::CafeOrderMeta::open_order_id`] marks it `paid` inside the checkout transaction).
+//!
+//! Kitchen rounds: "Oshxonaga yuborish" prints only the unsent remainder of every line (`qty - kitchen_sent_qty`) and
+//! then records it as sent, so the next round (and the ticket after payment) prints only what was added since.
+//! Inert for shops and fast-food without the `tables` module: the tables just stay empty.
+use super::orders::{order_day_of, CafeOrderLine, CafeOrderRecord};
+use crate::db::{new_id, now_iso, Database, DbError, DbResult};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const STATUS_OPEN: &str = "open";
+pub const STATUS_PAID: &str = "paid";
+pub const STATUS_CANCELLED: &str = "cancelled";
+
+const MAX_LABEL_CHARS: usize = 20;
+const MAX_ZONE_CHARS: usize = 30;
+const MAX_NOTE_CHARS: usize = 200;
+const MAX_SEATS: i64 = 99;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct CafeTable {
+    pub id: String,
+    pub label: String,
+    pub zone: String,
+    pub seats: i64,
+    pub sort_order: i64,
+    pub is_active: bool,
+}
+
+/// New table (`id = None`) or an edit of an existing one. `sort_order = None` puts a new table last / keeps the
+/// order of an edited one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CafeTableInput {
+    pub id: Option<String>,
+    pub label: String,
+    pub zone: String,
+    pub seats: i64,
+    pub sort_order: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct OpenOrderLine {
+    pub id: String,
+    pub product_id: String,
+    pub sold_as_pack: bool,
+    /// Same unit as the cart line (packs when `sold_as_pack`, grams for weighed goods, otherwise pieces).
+    pub qty: i64,
+    pub note: String,
+    /// How much of `qty` already went to the kitchen (same unit), 0..=qty.
+    pub kitchen_sent_qty: i64,
+    pub added_at: String,
+}
+
+impl OpenOrderLine {
+    /// What the kitchen has not seen yet.
+    pub fn unsent_qty(&self) -> i64 {
+        (self.qty - self.kitchen_sent_qty.clamp(0, self.qty.max(0))).max(0)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct OpenOrder {
+    pub id: String,
+    pub table_id: Option<String>,
+    pub table_label: String,
+    pub order_type: String,
+    pub waiter: String,
+    pub guests: i64,
+    pub note: String,
+    pub opened_at: String,
+    pub updated_at: String,
+    /// open | paid | cancelled
+    pub status: String,
+    pub cancel_reason: String,
+    pub lines: Vec<OpenOrderLine>,
+}
+
+/// One cart line as the till stores it on the table. The kitchen-sent amount is NOT taken from here: it is carried
+/// over from the stored lines (see [`Database::cafe_open_order_save_lines`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OpenOrderLineInput {
+    pub product_id: String,
+    pub sold_as_pack: bool,
+    pub qty: i64,
+    pub note: String,
+}
+
+/// Lines with something the kitchen has not seen yet, with that remainder (same unit as the line).
+pub fn unsent_lines(order: &OpenOrder) -> Vec<(&OpenOrderLine, i64)> {
+    order.lines.iter().map(|l| (l, l.unsent_qty())).filter(|(_, q)| *q > 0).collect()
+}
+
+/// True once any line of the order has been to the kitchen (the next round is a "QO'SHIMCHA").
+pub fn any_sent(order: &OpenOrder) -> bool {
+    order.lines.iter().any(|l| l.kitchen_sent_qty > 0)
+}
+
+fn clip(s: &str, max: usize) -> String {
+    s.trim().chars().take(max).collect()
+}
+
+fn table_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CafeTable> {
+    Ok(CafeTable {
+        id: r.get(0)?,
+        label: r.get(1)?,
+        zone: r.get(2)?,
+        seats: r.get(3)?,
+        sort_order: r.get(4)?,
+        is_active: r.get::<_, i64>(5)? != 0,
+    })
+}
+
+const TABLE_COLS: &str = "id, label, zone, seats, sort_order, is_active";
+const ORDER_COLS: &str =
+    "id, table_id, table_label, order_type, waiter, guests, note, opened_at, updated_at, status, cancel_reason";
+
+fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OpenOrder> {
+    Ok(OpenOrder {
+        id: r.get(0)?,
+        table_id: r.get(1)?,
+        table_label: r.get(2)?,
+        order_type: r.get(3)?,
+        waiter: r.get(4)?,
+        guests: r.get(5)?,
+        note: r.get(6)?,
+        opened_at: r.get(7)?,
+        updated_at: r.get(8)?,
+        status: r.get(9)?,
+        cancel_reason: r.get(10)?,
+        lines: Vec::new(),
+    })
+}
+
+fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<OpenOrderLine>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, product_id, sold_as_pack, qty, note, kitchen_sent_qty, added_at
+         FROM cafe_open_order_lines WHERE order_id = ?1 ORDER BY rowid",
+    )?;
+    let rows = stmt
+        .query_map(params![order_id], |r| {
+            Ok(OpenOrderLine {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                sold_as_pack: r.get::<_, i64>(2)? != 0,
+                qty: r.get(3)?,
+                note: r.get(4)?,
+                kitchen_sent_qty: r.get(5)?,
+                added_at: r.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn order_by_id(conn: &Connection, order_id: &str) -> rusqlite::Result<Option<OpenOrder>> {
+    let order = conn
+        .query_row(&format!("SELECT {ORDER_COLS} FROM cafe_open_orders WHERE id = ?1"), params![order_id], order_from_row)
+        .optional()?;
+    match order {
+        Some(mut o) => {
+            o.lines = load_lines(conn, &o.id)?;
+            Ok(Some(o))
+        }
+        None => Ok(None),
+    }
+}
+
+fn open_order_id_of_table(conn: &Connection, table_id: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT id FROM cafe_open_orders WHERE table_id = ?1 AND status = 'open' ORDER BY opened_at LIMIT 1",
+        params![table_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn active_table(conn: &Connection, table_id: &str) -> DbResult<CafeTable> {
+    conn.query_row(
+        &format!("SELECT {TABLE_COLS} FROM cafe_tables WHERE id = ?1 AND is_active = 1"),
+        params![table_id],
+        table_from_row,
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound("Stol topilmadi".into()))
+}
+
+fn require_open(conn: &Connection, order_id: &str) -> DbResult<()> {
+    let status: Option<String> = conn
+        .query_row("SELECT status FROM cafe_open_orders WHERE id = ?1", params![order_id], |r| r.get(0))
+        .optional()?;
+    match status.as_deref() {
+        Some(STATUS_OPEN) => Ok(()),
+        Some(_) => Err(DbError::Validation("Bu buyurtma yopilgan (to'langan yoki bekor qilingan)".into())),
+        None => Err(DbError::NotFound("Ochiq buyurtma topilmadi".into())),
+    }
+}
+
+/// Quantity in the kitchen's unit (the same rule as `CartLine::base_qty`): packs become pieces, weighed goods stay
+/// in grams.
+fn kitchen_units(qty: i64, sold_as_pack: bool, pack_qty: i64, is_weighed: bool) -> i64 {
+    if is_weighed {
+        qty
+    } else if sold_as_pack && pack_qty > 1 {
+        qty.saturating_mul(pack_qty)
+    } else {
+        qty
+    }
+}
+
+impl Database {
+    // ------------------------------------------------------------------ tables
+
+    /// Tables in display order (zone, sort order, label). `include_inactive` also lists deleted ones.
+    pub fn cafe_tables(&self, include_inactive: bool) -> DbResult<Vec<CafeTable>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {TABLE_COLS} FROM cafe_tables WHERE is_active = 1 OR ?1 = 1
+                 ORDER BY sort_order, zone, label"
+            ))?;
+            let rows = stmt
+                .query_map(params![i64::from(include_inactive)], table_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    pub fn cafe_table(&self, table_id: &str) -> DbResult<Option<CafeTable>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    &format!("SELECT {TABLE_COLS} FROM cafe_tables WHERE id = ?1"),
+                    params![table_id],
+                    table_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Adds or edits a table. The label is required and unique among active tables (case-insensitive). Renaming a
+    /// table also renames its open order.
+    pub fn cafe_table_upsert(&self, input: &CafeTableInput) -> DbResult<CafeTable> {
+        let label = clip(&input.label, MAX_LABEL_CHARS);
+        if label.is_empty() {
+            return Err(DbError::Validation("Stol nomini kiriting (masalan: 5 yoki Ayvon-2)".into()));
+        }
+        let zone = clip(&input.zone, MAX_ZONE_CHARS);
+        let seats = input.seats.clamp(0, MAX_SEATS);
+        let id = input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let clash: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cafe_tables WHERE is_active = 1 AND lower(label) = lower(?1) AND id <> ?2)",
+                params![label, id.as_deref().unwrap_or("")],
+                |r| r.get(0),
+            )?;
+            if clash {
+                return Err(DbError::Validation(format!("\"{label}\" nomli stol allaqachon bor")));
+            }
+            let table_id = match &id {
+                Some(existing) => {
+                    let current = active_table(&tx, existing)?;
+                    let sort_order = input.sort_order.unwrap_or(current.sort_order);
+                    tx.execute(
+                        "UPDATE cafe_tables SET label = ?1, zone = ?2, seats = ?3, sort_order = ?4 WHERE id = ?5",
+                        params![label, zone, seats, sort_order, existing],
+                    )?;
+                    tx.execute(
+                        "UPDATE cafe_open_orders SET table_label = ?1 WHERE table_id = ?2 AND status = 'open'",
+                        params![label, existing],
+                    )?;
+                    existing.clone()
+                }
+                None => {
+                    let sort_order = match input.sort_order {
+                        Some(v) => v,
+                        None => tx.query_row("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM cafe_tables", [], |r| r.get(0))?,
+                    };
+                    let new = new_id();
+                    tx.execute(
+                        "INSERT INTO cafe_tables (id, label, zone, seats, sort_order, is_active)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+                        params![new, label, zone, seats, sort_order],
+                    )?;
+                    new
+                }
+            };
+            let table = active_table(&tx, &table_id)?;
+            tx.commit()?;
+            Ok(table)
+        })
+    }
+
+    /// Removes a table from the map (kept in the database for the history of its orders). A busy table cannot be
+    /// removed: pay, move or cancel its order first.
+    pub fn cafe_table_delete(&self, table_id: &str) -> DbResult<()> {
+        self.with_conn(|conn| {
+            if open_order_id_of_table(conn, table_id)?.is_some() {
+                return Err(DbError::Validation("Stol band: avval buyurtmani yoping yoki boshqa stolga ko'chiring".into()));
+            }
+            let n = conn.execute("UPDATE cafe_tables SET is_active = 0 WHERE id = ?1 AND is_active = 1", params![table_id])?;
+            if n == 0 {
+                return Err(DbError::NotFound("Stol topilmadi".into()));
+            }
+            Ok(())
+        })
+    }
+
+    // ------------------------------------------------------------------ open orders
+
+    /// Every open (unpaid) order with its lines, oldest first.
+    pub fn cafe_open_orders(&self) -> DbResult<Vec<OpenOrder>> {
+        self.with_conn(|conn| {
+            let mut orders = {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {ORDER_COLS} FROM cafe_open_orders WHERE status = 'open' ORDER BY opened_at"
+                ))?;
+                let rows = stmt.query_map([], order_from_row)?.collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
+            for o in &mut orders {
+                o.lines = load_lines(conn, &o.id)?;
+            }
+            Ok(orders)
+        })
+    }
+
+    /// Any order (open, paid or cancelled) with its lines.
+    pub fn cafe_open_order(&self, order_id: &str) -> DbResult<Option<OpenOrder>> {
+        self.with_conn(|conn| Ok(order_by_id(conn, order_id)?))
+    }
+
+    /// The open order sitting on a table, if any.
+    pub fn cafe_open_order_for_table(&self, table_id: &str) -> DbResult<Option<OpenOrder>> {
+        self.with_conn(|conn| match open_order_id_of_table(conn, table_id)? {
+            Some(id) => Ok(order_by_id(conn, &id)?),
+            None => Ok(None),
+        })
+    }
+
+    /// Opens a new (empty) order on a free table. A busy table is refused (one open order per table).
+    pub fn cafe_open_order_create(&self, table_id: &str, waiter: &str) -> DbResult<OpenOrder> {
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let table = active_table(&tx, table_id)?;
+            if open_order_id_of_table(&tx, table_id)?.is_some() {
+                return Err(DbError::Validation(format!("Stol {} band", table.label)));
+            }
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO cafe_open_orders (id, table_id, table_label, order_type, waiter, guests, note,
+                                               opened_at, updated_at, status)
+                 VALUES (?1, ?2, ?3, 'dine_in', ?4, 0, '', ?5, ?5, 'open')",
+                params![id, table.id, table.label, clip(waiter, 60), now],
+            )?;
+            let order = order_by_id(&tx, &id)?.ok_or_else(|| DbError::NotFound("Ochiq buyurtma topilmadi".into()))?;
+            tx.commit()?;
+            Ok(order)
+        })
+    }
+
+    /// Replaces the lines of an open order with the till's cart (lines with `qty <= 0` are skipped). The
+    /// kitchen-sent amount is carried over from the stored lines per (product, pack) — first lines first, never
+    /// more than the new quantity — so editing the cart can never make the kitchen cook a dish twice. `added_at`
+    /// of a product already on the order is kept.
+    pub fn cafe_open_order_save_lines(&self, order_id: &str, lines: &[OpenOrderLineInput]) -> DbResult<()> {
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            require_open(&tx, order_id)?;
+            let old = load_lines(&tx, order_id)?;
+            let mut sent: HashMap<(String, bool), i64> = HashMap::new();
+            let mut added: HashMap<(String, bool), String> = HashMap::new();
+            for l in &old {
+                let key = (l.product_id.clone(), l.sold_as_pack);
+                *sent.entry(key.clone()).or_insert(0) += l.kitchen_sent_qty.clamp(0, l.qty.max(0));
+                added.entry(key).or_insert_with(|| l.added_at.clone());
+            }
+            tx.execute("DELETE FROM cafe_open_order_lines WHERE order_id = ?1", params![order_id])?;
+            for l in lines.iter().filter(|l| l.qty > 0 && !l.product_id.trim().is_empty()) {
+                let key = (l.product_id.trim().to_string(), l.sold_as_pack);
+                let left = sent.get(&key).copied().unwrap_or(0);
+                let line_sent = left.min(l.qty).max(0);
+                sent.insert(key.clone(), left - line_sent);
+                let added_at = added.get(&key).cloned().unwrap_or_else(|| now.clone());
+                tx.execute(
+                    "INSERT INTO cafe_open_order_lines (id, order_id, product_id, sold_as_pack, qty, note,
+                                                        kitchen_sent_qty, added_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        new_id(),
+                        order_id,
+                        key.0,
+                        i64::from(l.sold_as_pack),
+                        l.qty,
+                        clip(&l.note, MAX_NOTE_CHARS),
+                        line_sent,
+                        added_at
+                    ],
+                )?;
+            }
+            tx.execute("UPDATE cafe_open_orders SET updated_at = ?1 WHERE id = ?2", params![now, order_id])?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Records a kitchen round: every line of the order counts as fully sent.
+    pub fn cafe_open_order_mark_sent(&self, order_id: &str) -> DbResult<()> {
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            require_open(&tx, order_id)?;
+            tx.execute("UPDATE cafe_open_order_lines SET kitchen_sent_qty = qty WHERE order_id = ?1", params![order_id])?;
+            tx.execute("UPDATE cafe_open_orders SET updated_at = ?1 WHERE id = ?2", params![now, order_id])?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Records a kitchen round that printed exactly `sent` = [(product, pack, qty)] (a snapshot taken before the
+    /// print; the cart may have changed while the printer worked). Added to the lines of that product in order, never
+    /// above a line's quantity.
+    pub fn cafe_open_order_add_sent(&self, order_id: &str, sent: &[(String, bool, i64)]) -> DbResult<()> {
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            require_open(&tx, order_id)?;
+            let lines = load_lines(&tx, order_id)?;
+            for (product_id, as_pack, qty) in sent {
+                let mut left = (*qty).max(0);
+                for l in lines.iter().filter(|l| &l.product_id == product_id && l.sold_as_pack == *as_pack) {
+                    if left == 0 {
+                        break;
+                    }
+                    let take = l.unsent_qty().min(left);
+                    if take > 0 {
+                        tx.execute(
+                            "UPDATE cafe_open_order_lines SET kitchen_sent_qty = MIN(qty, kitchen_sent_qty + ?1) WHERE id = ?2",
+                            params![take, l.id],
+                        )?;
+                        left -= take;
+                    }
+                }
+            }
+            tx.execute("UPDATE cafe_open_orders SET updated_at = ?1 WHERE id = ?2", params![now, order_id])?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Moves an open order to another (free, active) table.
+    pub fn cafe_open_order_move(&self, order_id: &str, to_table_id: &str) -> DbResult<OpenOrder> {
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            require_open(&tx, order_id)?;
+            let table = active_table(&tx, to_table_id)?;
+            if let Some(busy) = open_order_id_of_table(&tx, to_table_id)? {
+                if busy != order_id {
+                    return Err(DbError::Validation(format!("Stol {} band", table.label)));
+                }
+            }
+            tx.execute(
+                "UPDATE cafe_open_orders SET table_id = ?1, table_label = ?2, updated_at = ?3 WHERE id = ?4",
+                params![table.id, table.label, now, order_id],
+            )?;
+            let order = order_by_id(&tx, order_id)?.ok_or_else(|| DbError::NotFound("Ochiq buyurtma topilmadi".into()))?;
+            tx.commit()?;
+            Ok(order)
+        })
+    }
+
+    /// Cancels an open order (the caller has checked the Ombor PIN). A reason is required.
+    pub fn cafe_open_order_cancel(&self, order_id: &str, reason: &str) -> DbResult<()> {
+        let reason = clip(reason, MAX_NOTE_CHARS);
+        if reason.is_empty() {
+            return Err(DbError::Validation("Bekor qilish sababini yozing".into()));
+        }
+        self.set_open_order_status(order_id, STATUS_CANCELLED, &reason)
+    }
+
+    /// Paid outside the normal checkout hook (the checkout itself marks it paid in its transaction).
+    pub fn cafe_open_order_mark_paid(&self, order_id: &str) -> DbResult<()> {
+        self.set_open_order_status(order_id, STATUS_PAID, "")
+    }
+
+    fn set_open_order_status(&self, order_id: &str, status: &str, reason: &str) -> DbResult<()> {
+        let now = now_iso();
+        self.with_conn(|conn| {
+            require_open(conn, order_id)?;
+            conn.execute(
+                "UPDATE cafe_open_orders SET status = ?1, cancel_reason = ?2, updated_at = ?3 WHERE id = ?4",
+                params![status, reason, now, order_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The unsent remainder of an open order as a kitchen ticket record (no order number: `order_no = 0`, the
+    /// ticket shows the table). Names and the "send to kitchen" flag come from the catalog / menu; quantities are in
+    /// the kitchen's unit (packs as pieces). Lines already fully sent keep `qty == kitchen_sent_qty` (not printed).
+    pub fn cafe_open_order_kitchen_round(&self, order: &OpenOrder) -> DbResult<CafeOrderRecord> {
+        let now = now_iso();
+        self.with_conn(|conn| {
+            let mut lines = Vec::with_capacity(order.lines.len());
+            for l in &order.lines {
+                let info: Option<(String, i64, bool, bool)> = conn
+                    .query_row(
+                        "SELECT p.name, p.pack_qty, p.is_weighed, COALESCE(m.send_to_kitchen, 1)
+                         FROM products p LEFT JOIN cafe_menu_items m ON m.product_id = p.id
+                         WHERE p.id = ?1",
+                        params![l.product_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, i64>(3)? != 0)),
+                    )
+                    .optional()?;
+                let (name, pack_qty, weighed, to_kitchen) = info.unwrap_or_else(|| (l.product_id.clone(), 1, false, true));
+                lines.push(CafeOrderLine {
+                    product_id: l.product_id.clone(),
+                    name,
+                    qty: kitchen_units(l.qty, l.sold_as_pack, pack_qty, weighed),
+                    note: l.note.clone(),
+                    to_kitchen,
+                    kitchen_sent_qty: kitchen_units(l.kitchen_sent_qty.clamp(0, l.qty.max(0)), l.sold_as_pack, pack_qty, weighed),
+                });
+            }
+            Ok(CafeOrderRecord {
+                id: order.id.clone(),
+                sale_id: String::new(),
+                order_no: 0,
+                order_day: order_day_of(&now),
+                order_type: order.order_type.clone(),
+                table_label: order.table_label.clone(),
+                note: order.note.clone(),
+                service_charge_uzs: 0,
+                kitchen_status: "pending".into(),
+                created_at: now,
+                lines,
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cafe::orders::{CafeLineMeta, CafeOrderMeta};
+    use crate::db::products::UpsertProductInput;
+    use crate::db::sales::{CheckoutInput, CheckoutItemInput, PaymentMethod};
+
+    fn product(db: &Database, name: &str, barcode: &str, price: i64) -> String {
+        db.upsert_product(UpsertProductInput {
+            id: None,
+            name: name.into(),
+            barcode: barcode.into(),
+            pack_barcode: None,
+            category: "Taomlar".into(),
+            pack_qty: 1,
+            stock_qty: 50,
+            min_stock_qty: 0,
+            cost_price: price / 2,
+            sale_price: price,
+            pack_sale_price: None,
+            is_marked: false,
+        })
+        .expect("product")
+        .id
+    }
+
+    fn table(db: &Database, label: &str) -> CafeTable {
+        db.cafe_table_upsert(&CafeTableInput { label: label.into(), seats: 4, ..Default::default() }).expect("table")
+    }
+
+    fn line(pid: &str, qty: i64) -> OpenOrderLineInput {
+        OpenOrderLineInput { product_id: pid.into(), qty, ..Default::default() }
+    }
+
+    #[test]
+    fn tables_crud_and_validation() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.cafe_tables(false).unwrap().is_empty(), "shops have no tables");
+        let t1 = table(&db, "1");
+        let t2 = db
+            .cafe_table_upsert(&CafeTableInput { label: " Ayvon-2 ".into(), zone: "Ayvon".into(), seats: 6, ..Default::default() })
+            .unwrap();
+        assert_eq!((t2.label.as_str(), t2.zone.as_str(), t2.seats), ("Ayvon-2", "Ayvon", 6));
+        assert!(t2.sort_order > t1.sort_order, "new tables go last");
+        assert!(db.cafe_table_upsert(&CafeTableInput { label: "  ".into(), ..Default::default() }).is_err());
+        assert!(db.cafe_table_upsert(&CafeTableInput { label: "ayvon-2".into(), ..Default::default() }).is_err(), "duplicate label");
+
+        let renamed = db
+            .cafe_table_upsert(&CafeTableInput { id: Some(t1.id.clone()), label: "1A".into(), seats: 2, ..Default::default() })
+            .unwrap();
+        assert_eq!((renamed.id.as_str(), renamed.label.as_str(), renamed.seats), (t1.id.as_str(), "1A", 2));
+        assert_eq!(db.cafe_tables(false).unwrap().len(), 2);
+
+        // a busy table cannot be removed
+        let o = db.cafe_open_order_create(&t2.id, "Ali").unwrap();
+        assert!(db.cafe_table_delete(&t2.id).is_err());
+        db.cafe_open_order_cancel(&o.id, "mijoz ketdi").unwrap();
+        db.cafe_table_delete(&t2.id).unwrap();
+        assert_eq!(db.cafe_tables(false).unwrap().len(), 1);
+        assert_eq!(db.cafe_tables(true).unwrap().len(), 2, "kept for history");
+        assert!(db.cafe_table_delete(&t2.id).is_err(), "already removed");
+        // the label of a removed table can be used again
+        table(&db, "Ayvon-2");
+    }
+
+    #[test]
+    fn open_order_lifecycle_move_and_cancel() {
+        let db = Database::open_in_memory().unwrap();
+        let t5 = table(&db, "5");
+        let t6 = table(&db, "6");
+        let lavash = product(&db, "Lavash", "4780000001001", 28_000);
+
+        let o = db.cafe_open_order_create(&t5.id, "Ali").unwrap();
+        assert_eq!((o.table_label.as_str(), o.status.as_str(), o.order_type.as_str()), ("5", "open", "dine_in"));
+        assert!(db.cafe_open_order_create(&t5.id, "Vali").is_err(), "one open order per table");
+        assert_eq!(db.cafe_open_order_for_table(&t5.id).unwrap().map(|x| x.id), Some(o.id.clone()));
+
+        db.cafe_open_order_save_lines(&o.id, &[line(&lavash, 2)]).unwrap();
+        let moved = db.cafe_open_order_move(&o.id, &t6.id).unwrap();
+        assert_eq!((moved.table_id.as_deref(), moved.table_label.as_str()), (Some(t6.id.as_str()), "6"));
+        assert_eq!(moved.lines.len(), 1, "lines move with the order");
+        assert!(db.cafe_open_order_for_table(&t5.id).unwrap().is_none(), "old table is free");
+
+        // cannot move onto a busy table
+        let other = db.cafe_open_order_create(&t5.id, "Vali").unwrap();
+        assert!(db.cafe_open_order_move(&o.id, &t5.id).is_err());
+
+        assert!(db.cafe_open_order_cancel(&other.id, "  ").is_err(), "reason required");
+        db.cafe_open_order_cancel(&other.id, "xato ochilgan").unwrap();
+        let c = db.cafe_open_order(&other.id).unwrap().unwrap();
+        assert_eq!((c.status.as_str(), c.cancel_reason.as_str()), ("cancelled", "xato ochilgan"));
+        assert!(db.cafe_open_order_save_lines(&other.id, &[line(&lavash, 1)]).is_err(), "closed orders are read-only");
+        assert!(db.cafe_open_order_cancel(&other.id, "yana").is_err());
+
+        db.cafe_open_order_mark_paid(&o.id).unwrap();
+        assert_eq!(db.cafe_open_order(&o.id).unwrap().unwrap().status, "paid");
+        assert!(db.cafe_open_orders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unsent_delta_and_mark_sent() {
+        let db = Database::open_in_memory().unwrap();
+        let t = table(&db, "3");
+        let lavash = product(&db, "Lavash", "4780000001002", 28_000);
+        let hotdog = product(&db, "Hot-dog", "4780000001003", 15_000);
+        let o = db.cafe_open_order_create(&t.id, "").unwrap();
+
+        db.cafe_open_order_save_lines(&o.id, &[line(&lavash, 2), line(&hotdog, 1)]).unwrap();
+        let cur = db.cafe_open_order(&o.id).unwrap().unwrap();
+        assert!(!any_sent(&cur));
+        let unsent: Vec<i64> = unsent_lines(&cur).iter().map(|(_, q)| *q).collect();
+        assert_eq!(unsent, vec![2, 1]);
+
+        // first round goes out
+        db.cafe_open_order_mark_sent(&o.id).unwrap();
+        let cur = db.cafe_open_order(&o.id).unwrap().unwrap();
+        assert!(any_sent(&cur) && unsent_lines(&cur).is_empty());
+
+        // one more lavash and a note: only the extra lavash is unsent; the sent amount survives the re-save
+        let mut more = line(&lavash, 3);
+        more.note = "piyozsiz".into();
+        db.cafe_open_order_save_lines(&o.id, &[more, line(&hotdog, 1)]).unwrap();
+        let cur = db.cafe_open_order(&o.id).unwrap().unwrap();
+        let unsent: Vec<(String, i64)> = unsent_lines(&cur).iter().map(|(l, q)| (l.product_id.clone(), *q)).collect();
+        assert_eq!(unsent, vec![(lavash.clone(), 1)]);
+        assert_eq!(cur.lines[0].note, "piyozsiz");
+
+        // the kitchen ticket record prints only the remainder
+        let round = db.cafe_open_order_kitchen_round(&cur).unwrap();
+        assert_eq!(round.order_no, 0);
+        assert_eq!(round.table_label, "3");
+        assert_eq!((round.lines[0].name.as_str(), round.lines[0].kitchen_qty()), ("Lavash", 1));
+        assert_eq!(round.lines[1].kitchen_qty(), 0, "hot-dog was already cooked");
+        let cfg = crate::hardware::receipt_config::ReceiptConfig::default();
+        let text = String::from_utf8_lossy(&crate::cafe::kitchen::build_kitchen_round_escpos(&round, true, "Ali", &cfg)).to_string();
+        assert!(text.contains("STOL 3") && text.contains("QO'SHIMCHA"), "{text}");
+        assert!(text.contains(" 1 x  Lavash") && !text.contains("Hot-dog"), "{text}");
+        assert!(!text.contains("BUYURTMA #0"), "unpaid round shows the table, not order 0: {text}");
+
+        // a round recorded from a snapshot: only what was printed counts
+        db.cafe_open_order_add_sent(&o.id, &[(lavash.clone(), false, 1)]).unwrap();
+        assert!(unsent_lines(&db.cafe_open_order(&o.id).unwrap().unwrap()).is_empty());
+
+        // reducing below the sent amount clamps it (never negative, never above qty)
+        db.cafe_open_order_save_lines(&o.id, &[line(&lavash, 1), line(&hotdog, 1)]).unwrap();
+        let cur = db.cafe_open_order(&o.id).unwrap().unwrap();
+        assert_eq!((cur.lines[0].qty, cur.lines[0].kitchen_sent_qty), (1, 1));
+        // removing a line and adding it back does not resurrect the sent amount
+        db.cafe_open_order_save_lines(&o.id, &[line(&hotdog, 1)]).unwrap();
+        db.cafe_open_order_save_lines(&o.id, &[line(&hotdog, 1), line(&lavash, 1)]).unwrap();
+        let cur = db.cafe_open_order(&o.id).unwrap().unwrap();
+        assert_eq!(unsent_lines(&cur).len(), 1);
+    }
+
+    #[test]
+    fn paying_marks_the_order_paid_in_the_sale_transaction_and_prints_only_the_rest() {
+        let db = Database::open_in_memory().unwrap();
+        let t = table(&db, "7");
+        let lavash = product(&db, "Lavash", "4780000001004", 28_000);
+        let o = db.cafe_open_order_create(&t.id, "").unwrap();
+        db.cafe_open_order_save_lines(&o.id, &[line(&lavash, 3)]).unwrap();
+        db.cafe_open_order_add_sent(&o.id, &[(lavash.clone(), false, 2)]).unwrap();
+
+        let shift = db.ensure_open_shift("Ali", 0).unwrap();
+        let sale = db
+            .complete_sale(CheckoutInput {
+                split: None,
+                shift_id: shift.id,
+                cashier_name: "Ali".into(),
+                payment_method: PaymentMethod::Cash,
+                customer_name: String::new(),
+                customer_phone: String::new(),
+                discount_uzs: 0,
+                paid_uzs: 0,
+                items: vec![CheckoutItemInput { product_id: lavash.clone(), sold_as_pack: false, input_qty: 3, marking_code: None }],
+                cafe: Some(CafeOrderMeta {
+                    order_type: "dine_in".into(),
+                    table_label: "7".into(),
+                    lines: vec![CafeLineMeta { product_id: lavash.clone(), qty: 3, note: String::new(), kitchen_sent_qty: 2 }],
+                    open_order_id: o.id.clone(),
+                    ..CafeOrderMeta::default()
+                }),
+            })
+            .unwrap();
+        let rec = sale.cafe.clone().expect("cafe order");
+        assert_eq!(rec.table_label, "7");
+        assert_eq!((rec.lines[0].qty, rec.lines[0].kitchen_sent_qty, rec.lines[0].kitchen_qty()), (3, 2, 1));
+        assert_eq!(db.cafe_open_order(&o.id).unwrap().unwrap().status, "paid");
+        assert!(db.cafe_open_order_for_table(&t.id).unwrap().is_none(), "table is free after payment");
+        // stored with the order: a later reprint prints only the rest too
+        let stored = db.cafe_order_by_sale(&sale.id).unwrap().unwrap();
+        assert_eq!(stored.lines[0].kitchen_sent_qty, 2);
+        let text = String::from_utf8_lossy(&crate::cafe::kitchen::build_kitchen_ticket_escpos(
+            "",
+            &stored,
+            "Ali",
+            &crate::hardware::receipt_config::ReceiptConfig::default(),
+        ))
+        .to_string();
+        assert!(text.contains(" 1 x  Lavash") && text.contains("QO'SHIMCHA") && text.contains("Stol: 7"), "{text}");
+
+        // everything already cooked: nothing left for the kitchen
+        let mut all_sent = stored.clone();
+        all_sent.lines[0].kitchen_sent_qty = 3;
+        assert!(!crate::cafe::kitchen::has_kitchen_lines(&all_sent));
+    }
+
+    #[test]
+    fn open_orders_survive_a_reopen_of_the_database() {
+        let dir = std::env::temp_dir().join(format!("baribiz-open-orders-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pos.db");
+        let (order_id, lavash) = {
+            let db = Database::open(&path).unwrap();
+            let t = table(&db, "9");
+            let lavash = product(&db, "Lavash", "4780000001005", 28_000);
+            let o = db.cafe_open_order_create(&t.id, "Ali").unwrap();
+            let mut l = line(&lavash, 2);
+            l.note = "achchiq".into();
+            db.cafe_open_order_save_lines(&o.id, &[l]).unwrap();
+            db.cafe_open_order_mark_sent(&o.id).unwrap();
+            (o.id, lavash)
+        };
+        let db = Database::open(&path).unwrap();
+        let open = db.cafe_open_orders().unwrap();
+        assert_eq!(open.len(), 1);
+        let o = &open[0];
+        assert_eq!(o.id, order_id);
+        assert_eq!((o.table_label.as_str(), o.waiter.as_str()), ("9", "Ali"));
+        assert_eq!(o.lines.len(), 1);
+        let l = &o.lines[0];
+        assert_eq!((l.product_id.as_str(), l.qty, l.kitchen_sent_qty, l.note.as_str()), (lavash.as_str(), 2, 2, "achchiq"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

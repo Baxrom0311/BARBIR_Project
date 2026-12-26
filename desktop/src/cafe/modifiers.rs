@@ -717,6 +717,7 @@ mod tests {
             qty,
             note: String::new(),
             to_kitchen: true,
+            kitchen_sent_qty: 0,
         };
         let order = CafeOrderRecord {
             id: "o1".into(),

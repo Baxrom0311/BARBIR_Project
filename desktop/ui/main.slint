@@ -81,6 +81,7 @@ import { CafeSetup } from "cafe/cafe_setup.slint";
 import { CafeMenuForm, CafeMenuOrderRow } from "cafe/cafe_menu_admin.slint";
 import { CafeModifierState, CafeModOptionRow, CafeModGroupRow, CafeModAssignRow, CafeModAdminGroupRow, CafeModItemRow } from "cafe/cafe_modifiers.slint";
 import { CafeRecipe, CafeRecipeRow, CafeRecipePick } from "cafe/cafe_recipe_editor.slint";
+import { CafeTablesState, CafeTableTile, CafeZoneChip } from "cafe/cafe_tables.slint";
 
 export {
     Theme,
@@ -122,6 +123,7 @@ export { CafeState, CafeCategoryRow, CafeTileRow, CafeOrderRow, CafeModuleRow }
 export { CafeMenuForm, CafeMenuOrderRow }
 export { CafeModifierState, CafeModOptionRow, CafeModGroupRow, CafeModAssignRow, CafeModAdminGroupRow, CafeModItemRow }
 export { CafeRecipe, CafeRecipeRow, CafeRecipePick }
+export { CafeTablesState, CafeTableTile, CafeZoneChip }
 export component MainWindow inherits Window {
     title: "Bari Biz! — POS & Ombor";
     icon: @image-url("../assets/baribiz_icon.png");
@@ -1137,6 +1139,8 @@ export component MainWindow inherits Window {
                     done-amount: root.done-amount;
                     done-info: root.done-info;
                     done-receipt: root.done-receipt;
+                    done-print-failed: root.done-print-failed;
+                    reprint-done-receipt => { root.reprint-done-receipt(); }
                     pay-error: root.pay-error;
                     no-receipt: root.no-receipt;
                     quick-cash <=> root.quick-cash;

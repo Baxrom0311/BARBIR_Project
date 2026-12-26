@@ -227,7 +227,7 @@ fn notes_and_kitchen_flags_follow_the_menu() {
     let m = CafeOrderMeta {
         order_type: "something-else".into(),
         note: "tezroq".into(),
-        lines: vec![CafeLineMeta { product_id: lavash.clone(), qty: 2, note: "piyozsiz".into() }],
+        lines: vec![CafeLineMeta { product_id: lavash.clone(), qty: 2, note: "piyozsiz".into(), kitchen_sent_qty: 0 }],
         ..CafeOrderMeta::default()
     };
     let sale = sell(&db, vec![item(&lavash, 2), item(&cola, 1)], 0, Some(m)).unwrap();
@@ -338,7 +338,7 @@ fn sample_order(lines: Vec<CafeOrderLine>) -> CafeOrderRecord {
 }
 
 fn line(name: &str, qty: i64, note: &str, to_kitchen: bool) -> CafeOrderLine {
-    CafeOrderLine { product_id: format!("p-{name}"), name: name.into(), qty, note: note.into(), to_kitchen }
+    CafeOrderLine { product_id: format!("p-{name}"), name: name.into(), qty, note: note.into(), to_kitchen, kitchen_sent_qty: 0 }
 }
 
 #[test]
