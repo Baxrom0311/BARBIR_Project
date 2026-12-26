@@ -449,6 +449,11 @@ async fn run_sync_cycle(
         state.catalog_revision.fetch_add(1, Ordering::Relaxed);
     }
 
+    // Step 3c: kassa number agreement (once after the first successful auth) and the 5-minute heartbeat.
+    // Both swallow every error; neither touches the UI thread.
+    super::presence::maybe_sync_kassa_no(db, client, &base_url, &device_id, &sync_token).await;
+    super::presence::maybe_send_heartbeat(db, client, &base_url, &device_id, &sync_token).await;
+
     // Step 4: Bidirectional Catalog Pull (ONLY when local outbox is empty so local sales are never overwritten!)
     // Pulls new products, Kirim (intake), Spisaniye, and Inventarizatsiya updates made from Mobile immediately!
     if state.pending_count() == 0 {
@@ -634,6 +639,15 @@ const PULL_PAGE_LIMIT: i64 = 200;
 /// Upper bound of pages per cycle so one very long history cannot starve the push loop.
 const MAX_PULL_PAGES: usize = 50;
 
+/// The pull request URL. `include_self=1` is sent ONLY in own-event recovery mode, never in a normal run.
+fn pull_url(base_url: &str, cursor: i64, recover: bool) -> String {
+    let mut url = format!("{base_url}/api/v1/sync/pull?cursor={cursor}&limit={PULL_PAGE_LIMIT}");
+    if recover {
+        url.push_str("&include_self=1");
+    }
+    url
+}
+
 #[derive(Debug, Deserialize)]
 struct PullPage {
     events: Vec<serde_json::Value>,
@@ -665,10 +679,7 @@ async fn pull_remote_events(
     let mut reached_end = false;
     for _ in 0..MAX_PULL_PAGES {
         let cursor = db.pull_cursor();
-        let mut url = format!("{base_url}/api/v1/sync/pull?cursor={cursor}&limit={PULL_PAGE_LIMIT}");
-        if recover {
-            url.push_str("&include_self=1");
-        }
+        let url = pull_url(base_url, cursor, recover);
         let resp = match identity(db, client.get(&url), device_id, sync_token).send().await {
             Ok(r) => r,
             Err(err) => {
@@ -866,6 +877,15 @@ mod tests {
             "is_marked": false, "is_active": true, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn include_self_is_sent_only_in_recovery_mode() {
+        let normal = pull_url("https://x", 12, false);
+        assert_eq!(normal, "https://x/api/v1/sync/pull?cursor=12&limit=200");
+        assert!(!normal.contains("include_self"));
+        let rec = pull_url("https://x", 0, true);
+        assert_eq!(rec, "https://x/api/v1/sync/pull?cursor=0&limit=200&include_self=1");
     }
 
     #[test]

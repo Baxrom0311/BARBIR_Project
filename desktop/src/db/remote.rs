@@ -1799,6 +1799,23 @@ mod tests {
     }
 
     #[test]
+    fn own_intake_is_recovered_exactly_once() {
+        let db = Database::open_in_memory().unwrap();
+        let p = product(&db, "Fanta", "333", 5);
+        let intake = json!({"product_id": p.id, "total_base_qty": 6});
+        let lost = own_ev(1, "o-intake", "stock_intake", "lost-intake", intake);
+        assert_eq!(db.apply_remote_event(&lost, "me").unwrap(), RemoteOutcome::Ignored);
+        assert_eq!(stock(&db, &p.id), 5);
+        // Ignored in the normal run marks the id known; a fresh id in recovery mode is applied.
+        let again = own_ev(2, "o-intake-2", "stock_intake", "lost-intake", json!({"product_id": p.id, "total_base_qty": 6}));
+        let out = db.apply_remote_event_mode(&again, "me", true).unwrap();
+        assert!(matches!(out, RemoteOutcome::Applied { .. }), "{out:?}");
+        assert_eq!(stock(&db, &p.id), 11);
+        assert_eq!(db.apply_remote_event_mode(&again, "me", true).unwrap(), RemoteOutcome::Duplicate);
+        assert_eq!(stock(&db, &p.id), 11);
+    }
+
+    #[test]
     fn recovery_is_armed_for_a_young_database_and_never_for_one_with_history() {
         let young = Database::open_in_memory().unwrap();
         assert!(!young.own_recovery_pending());
