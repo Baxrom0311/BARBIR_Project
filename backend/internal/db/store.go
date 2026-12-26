@@ -64,6 +64,9 @@ var pendingSyncSQL string
 //go:embed migrations/016_sku_unique_typed_ts.sql
 var skuTypedTsSQL string
 
+//go:embed migrations/017_heartbeat_kassa.sql
+var heartbeatKassaSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -1064,14 +1067,19 @@ LIMIT $1
 // The reply is also capped by size (maxPullBytes): once the next event would push the serialized payload past
 // the cap the page ends with More=true (at least one event is always returned so a client can never stall).
 func (s *Store) PullEvents(ctx context.Context, deviceID string, cursor int64, limit int) (*models.PullResponse, error) {
+	return s.PullEventsOpts(ctx, deviceID, cursor, limit, false)
+}
+
+// PullEventsOpts is PullEvents; includeSelf=true also returns the caller's own device events (restore flows).
+func (s *Store) PullEventsOpts(ctx context.Context, deviceID string, cursor int64, limit int, includeSelf bool) (*models.PullResponse, error) {
 	limit = clampPullLimit(limit)
 	rows, err := s.pool.Query(ctx, `
 		SELECT seq, event_id, device_id, event_type, entity_id, payload::text, created_at
 		FROM sync_log
-		WHERE shop_id = $1 AND seq > $2 AND device_id <> $3
+		WHERE shop_id = $1 AND seq > $2 AND ($5::boolean OR device_id <> $3)
 		ORDER BY seq
 		LIMIT $4
-	`, ShopFrom(ctx), cursor, deviceID, limit+1)
+	`, ShopFrom(ctx), cursor, deviceID, limit+1, includeSelf)
 	if err != nil {
 		return nil, err
 	}
@@ -1182,10 +1190,15 @@ func (s *Store) touchDevice(ctx context.Context, d models.Device) error {
 
 func (s *Store) ListDevices(ctx context.Context) ([]models.Device, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT device_id, kassa_no, COALESCE(app_version, ''),
-		       COALESCE(to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
-		       COALESCE(to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '')
-		FROM devices WHERE shop_id = $1 ORDER BY device_id
+		SELECT d.device_id, d.kassa_no, COALESCE(d.app_version, ''),
+		       COALESCE(to_char(d.first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
+		       COALESCE(to_char(d.last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
+		       COALESCE(to_char(h.last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
+		       COALESCE(h.version, ''), COALESCE(h.pending, 0), COALESCE(h.failed, 0),
+		       COALESCE(h.last_backup_at, ''), h.quick_check_ok, COALESCE(h.kassa_no, 0)
+		FROM devices d
+		LEFT JOIN device_heartbeats h ON h.shop_id = d.shop_id AND h.device_id = d.device_id
+		WHERE d.shop_id = $1 ORDER BY d.device_id
 	`, ShopFrom(ctx))
 	if err != nil {
 		return nil, err
@@ -1194,8 +1207,13 @@ func (s *Store) ListDevices(ctx context.Context) ([]models.Device, error) {
 	out := make([]models.Device, 0, 8)
 	for rows.Next() {
 		var d models.Device
-		if err := rows.Scan(&d.DeviceID, &d.KassaNo, &d.AppVersion, &d.FirstSeen, &d.LastSeen); err != nil {
+		var hb models.DeviceHeartbeat
+		if err := rows.Scan(&d.DeviceID, &d.KassaNo, &d.AppVersion, &d.FirstSeen, &d.LastSeen,
+			&hb.LastSeen, &hb.Version, &hb.Pending, &hb.Failed, &hb.LastBackupAt, &hb.QuickCheckOK, &hb.KassaNo); err != nil {
 			return nil, err
+		}
+		if hb.LastSeen != "" {
+			d.Heartbeat = &hb
 		}
 		out = append(out, d)
 	}

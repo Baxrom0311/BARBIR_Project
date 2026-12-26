@@ -41,6 +41,12 @@ type Repository interface {
 	Close()
 }
 
+// SelfPuller is the optional extension of Repository.PullEvents that can include the caller's own events
+// (GET /sync/pull?include_self=1). Both built-in stores implement it.
+type SelfPuller interface {
+	PullEventsOpts(ctx context.Context, deviceID string, cursor int64, limit int, includeSelf bool) (*models.PullResponse, error)
+}
+
 // ProductPager is the optional keyset-paging extension of Repository.ListProducts (both built-in stores have it).
 type ProductPager interface {
 	ListProductsPage(ctx context.Context, query string, limit int, afterName, afterID string) ([]models.Product, error)
@@ -903,7 +909,12 @@ func (l *LocalStore) ListCrashReports(_ context.Context, limit int) ([]models.Cr
 }
 
 // PullEvents returns log entries after cursor, excluding the caller's own device (see docs/SYNC_PROTOCOL.md).
-func (l *LocalStore) PullEvents(_ context.Context, deviceID string, cursor int64, limit int) (*models.PullResponse, error) {
+func (l *LocalStore) PullEvents(ctx context.Context, deviceID string, cursor int64, limit int) (*models.PullResponse, error) {
+	return l.PullEventsOpts(ctx, deviceID, cursor, limit, false)
+}
+
+// PullEventsOpts is PullEvents; includeSelf=true also returns the caller's own device events.
+func (l *LocalStore) PullEventsOpts(_ context.Context, deviceID string, cursor int64, limit int, includeSelf bool) (*models.PullResponse, error) {
 	limit = clampPullLimit(limit)
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -914,7 +925,7 @@ func (l *LocalStore) PullEvents(_ context.Context, deviceID string, cursor int64
 	start := sort.Search(len(l.data.SyncLog), func(i int) bool { return l.data.SyncLog[i].Seq > cursor })
 	size := 0
 	for _, e := range l.data.SyncLog[start:] {
-		if e.DeviceID == deviceID {
+		if e.DeviceID == deviceID && !includeSelf {
 			continue
 		}
 		n := pullEventSize(e)

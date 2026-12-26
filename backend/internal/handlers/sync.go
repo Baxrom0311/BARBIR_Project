@@ -136,6 +136,9 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("POST /api/v1/sync/push", a.requireAuth(a.handleSyncPush))
 	mux.HandleFunc("GET /api/v1/sync/pull", a.requireAuth(a.handleSyncPull))
 	mux.HandleFunc("GET /api/v1/devices", a.requireAuth(a.handleListDevices))
+	mux.HandleFunc("POST /api/v1/devices/kassa-no", a.requireAuth(a.handleKassaNo))
+	mux.HandleFunc("POST /api/v1/heartbeat", a.requireAuth(a.handleHeartbeat))
+	mux.HandleFunc("GET /api/v1/reports/today", a.requireAuth(a.handleReportToday))
 	mux.HandleFunc("GET /api/v1/sessions", a.requireAuth(a.handleListSessions))
 	mux.HandleFunc("DELETE /api/v1/sessions/{id}", a.requireAuth(a.handleRevokeSession))
 	mux.HandleFunc("POST /api/v1/sessions/revoke-others", a.requireAuth(a.handleRevokeOtherSessions))
@@ -511,7 +514,19 @@ func (a *API) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	resp, err := a.Store.PullEvents(r.Context(), deviceID, cursor, limit)
+	var resp *models.PullResponse
+	var err error
+	// include_self=1|true: also return the caller's own events (restore of a reinstalled kassa). Default: off.
+	includeSelf := false
+	switch strings.ToLower(strings.TrimSpace(q.Get("include_self"))) {
+	case "1", "true":
+		includeSelf = true
+	}
+	if sp, can := a.Store.(db.SelfPuller); includeSelf && can {
+		resp, err = sp.PullEventsOpts(r.Context(), deviceID, cursor, limit, true)
+	} else {
+		resp, err = a.Store.PullEvents(r.Context(), deviceID, cursor, limit)
+	}
 	if err != nil {
 		log.Printf("[sync] pull device=%s failed: %v", deviceID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "sync processing failed"})
