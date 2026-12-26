@@ -382,7 +382,7 @@ fn k11_z_close_needs_a_count_a_reason_for_the_difference_and_no_waiting_receipts
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None, note: String::new() });
+        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None, note: String::new(), combo: None });
         crate::view::persist_carts(&st);
     }
     // ---- Z screen with a receipt still waiting
@@ -444,7 +444,7 @@ fn held_receipts_keep_dish_notes_and_the_order_type_across_a_restart() {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        let line = |qty: i64, note: &str| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: note.into() };
+        let line = |qty: i64, note: &str| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: note.into(), combo: None };
         st.carts = vec![vec![line(1, "piyozsiz"), line(2, "")], vec![line(3, "muzsiz")]];
         // the second receipt is a takeaway
         crate::callbacks::cafe::restore_held_order_types(&[(1, "takeaway".to_string())]);

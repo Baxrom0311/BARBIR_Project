@@ -11,12 +11,23 @@ pub(crate) struct CartLine {
     /// Kafe: shu QATORning taom izohi ("piyozsiz"). Qator bilan birga yuradi (o'chirilsa / surilsa ham), shuning
     /// uchun bir taomning ikki qatori turli izoh olishi mumkin. Do'konda doim bo'sh (izoh oynasi faqat kafe UI da).
     pub(crate) note: String,
+    /// Kafe kombo: shu qatorning tarkibi (tanlangan almashtirishlar bilan). `None` = oddiy qator (do'konda doim),
+    /// yoki tarkibi tanlanmagan kombo (skaner / stol / telefon) — u standart tarkib bilan sotiladi.
+    pub(crate) combo: Option<crate::cafe::combos::ComboPick>,
 }
 
 impl CartLine {
-    /// Oddiy qator: izohsiz va DataMatrix kodisiz (kafe "oddiy qo'shish" faqat shunday qatorga qo'shiladi).
+    /// Oddiy qator: izohsiz, DataMatrix kodisiz va kombo tarkibisiz (kafe "oddiy qo'shish" faqat shunday qatorga qo'shiladi).
     pub(crate) fn is_plain(&self) -> bool {
-        self.marking_code.is_none() && self.note.is_empty()
+        self.marking_code.is_none() && self.note.is_empty() && self.combo.is_none()
+    }
+
+    /// Savat qatoridagi nom: kombo bo'lsa tarkibi bilan ("Kombo 1 (Burger, Fri, Fanta (+3 000))").
+    pub(crate) fn display_name(&self) -> String {
+        match &self.combo {
+            Some(c) if !c.items.is_empty() => format!("{} ({})", self.product.name, c.summary()),
+            _ => self.product.name.clone(),
+        }
     }
 
     /// Weighed line: `qty` is GRAMS and the price is so'm per kg (see `crate::weight`).
@@ -34,6 +45,8 @@ impl CartLine {
             self.product.sale_price
         } else if self.sold_as_pack && self.product.pack_qty > 1 {
             self.product.effective_pack_sale_price()
+        } else if let Some(c) = &self.combo {
+            crate::cafe::combos::combo_unit_price(self.product.sale_price, c)
         } else {
             self.product.sale_price
         }

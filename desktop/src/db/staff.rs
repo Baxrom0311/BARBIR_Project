@@ -74,6 +74,9 @@ pub struct HeldLine {
     /// dine-in (the default). Kept with the lines so it follows the receipt when empty slots are dropped on restore.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub order_type: String,
+    /// Cafe combo: the picked component per slot (empty = not a combo / default components).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub combo: Vec<crate::cafe::combos::ComboSlotPick>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

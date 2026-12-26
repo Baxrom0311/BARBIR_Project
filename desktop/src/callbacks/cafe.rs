@@ -197,7 +197,7 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
         service_charge_uzs: service_charge_at(&st.db, slot, after_discount),
         lines,
         open_order_id: String::new(),
-        combos: Vec::new(),
+        combos: crate::callbacks::cafe_combos::checkout_combos(st, &f),
     };
     // Stollar (2-bosqich): stol nomi, oshxonaga oldin yuborilgan miqdorlar, ochiq buyurtma id. Modul o'chiq -> o'zgarmaydi.
     crate::callbacks::cafe_tables::fill_checkout_meta(st, &mut meta);
@@ -854,6 +854,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 return;
             }
         };
+        // Kombo: tarkib tanlash oynasi yoki standart tarkib bilan qo'shiladi (do'kon / modul o'chiq -> false).
+        if crate::callbacks::cafe_combos::on_tile(&ui, &mut st, &product) {
+            return;
+        }
         // Modifikatorli taom: avval variant tanlash oynasi (do'kon / modul o'chiq -> false).
         if crate::callbacks::cafe_modifiers::open_popup_if_needed(&ui, &mut st, &product) {
             return;
@@ -1175,6 +1179,7 @@ mod tests {
             qty: 1,
             marking_code: None,
             note: String::new(),
+            combo: None,
         }
     }
 
