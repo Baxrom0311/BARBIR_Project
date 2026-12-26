@@ -1,4 +1,4 @@
-import { Theme } from "../theme.slint";
+import { Theme, KeyboardCtl } from "../theme.slint";
 import { Icon } from "icons.slint";
 
 component KeyCap inherits Rectangle {
@@ -44,7 +44,6 @@ export component TouchKeyboard inherits Rectangle {
     callback backspace();
     callback clear-field();
     callback enter-key();
-    callback open-win-keyboard();
     callback close-keyboard();
 
     height: Theme.touch-keyboard-height;
@@ -64,14 +63,54 @@ export component TouchKeyboard inherits Rectangle {
             spacing: 7px;
             alignment: space-between;
 
-            Text {
+            // Live echo of the field being typed in: its name + its text (tail end, always visible), so nothing the
+            // keyboard covers can hide what the cashier types.
+            Rectangle {
                 horizontal-stretch: 1;
-                text: "Sensor Klaviatura — istalgan maydonga bosing va yozing";
-                font-size: 11px;
-                font-weight: 700;
-                color: Theme.text-muted;
-                vertical-alignment: center;
-                overflow: elide;
+                height: 40px;
+                border-radius: 7px;
+                background: Theme.card-bg;
+                border-width: 1.5px;
+                border-color: Theme.accent;
+                clip: true;
+
+                Text {
+                    x: 10px;
+                    width: 150px;
+                    height: parent.height;
+                    text: KeyboardCtl.field-label == "" ? "Maydonni tanlang" : KeyboardCtl.field-label;
+                    font-size: 11px;
+                    font-weight: 800;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle {
+                    x: 168px;
+                    width: parent.width - 178px;
+                    height: parent.height;
+                    clip: true;
+                    if !KeyboardCtl.field-secret: Text {
+                        x: Math.min(0px, parent.width - self.width);
+                        height: parent.height;
+                        text: KeyboardCtl.field-value + "|";
+                        font-size: 19px;
+                        font-weight: 800;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+                    if KeyboardCtl.field-secret: Rectangle {
+                        for i in KeyboardCtl.field-value.character-count: Rectangle {
+                            x: i * 18px;
+                            y: (parent.height - 12px) / 2;
+                            width: 12px;
+                            height: 12px;
+                            border-radius: 6px;
+                            background: Theme.text-primary;
+                            visible: i < 20;
+                        }
+                    }
+                }
             }
 
             // Switch 123 <-> ABC
@@ -91,28 +130,6 @@ export component TouchKeyboard inherits Rectangle {
                     font-size: 11.5px;
                     font-weight: 800;
                     color: Theme.text-primary;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            // Optional Windows OS Keyboard button
-            Rectangle {
-                width: 74px;
-                height: 40px;
-                border-radius: 7px;
-                background: Theme.card-bg;
-                border-width: 1px;
-                border-color: Theme.border;
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-win-keyboard(); }
-                }
-                Text {
-                    text: "Win KB";
-                    font-size: 10.5px;
-                    font-weight: 700;
-                    color: Theme.text-muted;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }

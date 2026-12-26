@@ -1,4 +1,4 @@
-import { Theme, ShiftTableRow, HandoverRow, TimelineRow } from "../theme.slint";
+import { Theme, ShiftTableRow, HandoverRow, TimelineRow, KeyboardCtl } from "../theme.slint";
 import { SwCard, SwTh, SwChip, SwBtn, SwPill, SwGlyph } from "../components/shift_widgets.slint";
 
 component Bd inherits Rectangle {
@@ -570,7 +570,15 @@ export component ShiftsScreen inherits Rectangle {
                                 color: Theme.k-text;
                                 vertical-alignment: center;
                                 single-line: true;
-                                changed has-focus => { if self.has-focus { root.request-keyboard(true); } }
+                                changed text => { if self.has-focus { KeyboardCtl.field-value = self.text; } }
+                                changed has-focus => {
+                                    if self.has-focus {
+                                        KeyboardCtl.field-label = "Qabul qilingan naqd (so'm)";
+                                        KeyboardCtl.field-value = self.text;
+                                        KeyboardCtl.field-secret = false;
+                                        root.request-keyboard(true);
+                                    }
+                                }
                             }
                             Text { x: parent.width - 14px - self.width; height: parent.height; text: "so'm"; font-size: 13px; font-weight: 600; color: Theme.k-muted; vertical-alignment: center; }
                         }

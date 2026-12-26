@@ -1,4 +1,4 @@
-import { Theme } from "../theme.slint";
+import { Theme, KeyboardCtl } from "../theme.slint";
 import { Icon } from "icons.slint";
 
 // Shared pieces of the shift family boards (K6..K12, O9..O11). Sizes follow the boards' inline styles.
@@ -238,7 +238,15 @@ export component SwInput inherits Rectangle {
         vertical-alignment: center;
         single-line: true;
         edited => { root.edited-text(self.text); }
-        changed has-focus => { if self.has-focus { root.wants-keyboard(root.kind == InputType.number); } }
+        changed text => { if self.has-focus { KeyboardCtl.field-value = self.text; } }
+        changed has-focus => {
+            if self.has-focus {
+                KeyboardCtl.field-label = root.placeholder == "" ? "Maydon" : root.placeholder;
+                KeyboardCtl.field-value = self.text;
+                KeyboardCtl.field-secret = root.kind == InputType.password;
+                root.wants-keyboard(root.kind == InputType.number);
+            }
+        }
     }
     if root.suffix != "": Text {
         x: parent.width - 14px - self.width;

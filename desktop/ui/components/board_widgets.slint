@@ -104,7 +104,13 @@ export component BoardField inherits Rectangle {
         text <=> root.text; input-type: root.kind; font-size: root.font; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
         edited => { root.edited(); }
         accepted => { root.accepted(); }
+        changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
         changed has-focus => {
+            if (self.has-focus) {
+                KeyboardCtl.field-label = root.placeholder == "" ? "Maydon" : root.placeholder;
+                KeyboardCtl.field-value = self.text;
+                KeyboardCtl.field-secret = false;
+            }
             if (self.has-focus && root.auto-kb) {
                 KeyboardCtl.numeric = root.kind == InputType.number;
                 KeyboardCtl.open = true;

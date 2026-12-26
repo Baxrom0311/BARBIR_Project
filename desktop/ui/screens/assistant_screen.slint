@@ -215,7 +215,16 @@ export component AssistantScreen inherits Rectangle {
                                         text <=> root.draft;
                                         font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
                                         accepted => { root.send(); }
-                                        changed has-focus => { if (self.has-focus) { KeyboardCtl.numeric = false; KeyboardCtl.open = true; } }
+                                        changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+                                        changed has-focus => {
+                                            if (self.has-focus) {
+                                                KeyboardCtl.field-label = "Savol yoki buyruq";
+                                                KeyboardCtl.field-value = self.text;
+                                                KeyboardCtl.field-secret = false;
+                                                KeyboardCtl.numeric = false;
+                                                KeyboardCtl.open = true;
+                                            }
+                                        }
                                     }
                                 }
                                 Rectangle {

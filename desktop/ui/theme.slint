@@ -437,6 +437,11 @@ export global Theme {
 export global KeyboardCtl {
     in-out property <bool> open: false;
     in-out property <bool> numeric: false;
+    // What the keyboard bar echoes so the cashier always SEES what they type, whatever sits behind the keyboard:
+    // the focused field's name, its current text and whether it is a secret (PIN / password: shown as dots).
+    in-out property <string> field-label: "";
+    in-out property <string> field-value: "";
+    in-out property <bool> field-secret: false;
 }
 
 // Receipt (chek) layout settings, edited in Ombor -> Hisobotlar -> Sozlamalar (wired directly from Rust).

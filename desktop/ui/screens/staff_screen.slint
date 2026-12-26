@@ -41,8 +41,12 @@ component StaffField inherits VerticalLayout {
             x: 14px; width: parent.width - 28px; height: parent.height;
             text <=> root.value; enabled: !root.read-only; input-type: root.kind;
             font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
+            changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
             changed has-focus => {
                 if (self.has-focus && !root.read-only) {
+                    KeyboardCtl.field-label = root.label;
+                    KeyboardCtl.field-value = self.text;
+                    KeyboardCtl.field-secret = root.kind == InputType.password;
                     KeyboardCtl.numeric = root.numeric || root.kind == InputType.number;
                     KeyboardCtl.open = true;
                 }

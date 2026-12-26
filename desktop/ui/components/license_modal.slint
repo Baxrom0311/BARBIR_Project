@@ -70,7 +70,16 @@ export component LicenseModal inherits Rectangle {
                     color: Theme.text-primary; font-size: 16px; font-weight: 700;
                     vertical-alignment: center; single-line: true;
                     accepted => { root.activate(); }
-                    changed has-focus => { if (self.has-focus) { KeyboardCtl.numeric = false; KeyboardCtl.open = true; } }
+                    changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            KeyboardCtl.field-label = "Litsenziya kaliti";
+                            KeyboardCtl.field-value = self.text;
+                            KeyboardCtl.field-secret = false;
+                            KeyboardCtl.numeric = false;
+                            KeyboardCtl.open = true;
+                        }
+                    }
                 }
             }
 

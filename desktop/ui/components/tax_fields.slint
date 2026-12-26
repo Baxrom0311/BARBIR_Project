@@ -1,4 +1,4 @@
-import { Theme, ProductTax } from "../theme.slint";
+import { Theme, ProductTax, KeyboardCtl } from "../theme.slint";
 
 component TaxInput inherits VerticalLayout {
     in property <string> label;
@@ -11,7 +11,7 @@ component TaxInput inherits VerticalLayout {
     Rectangle {
         height: 44px; border-radius: 10px; background: Theme.surface-subtle; border-width: 1px; border-color: Theme.border; clip: true;
         if root.value == "": Text { x: 10px; width: parent.width - 20px; height: parent.height; text: root.hint; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
-        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; text <=> root.value; input-type: InputType.number; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; single-line: true; changed has-focus => { if (self.has-focus) { root.focused(); } } }
+        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; text <=> root.value; input-type: InputType.number; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; single-line: true; changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } } changed has-focus => { if (self.has-focus) { KeyboardCtl.field-label = root.label; KeyboardCtl.field-value = self.text; KeyboardCtl.field-secret = false; KeyboardCtl.numeric = true; KeyboardCtl.open = true; root.focused(); } } }
     }
 }
 

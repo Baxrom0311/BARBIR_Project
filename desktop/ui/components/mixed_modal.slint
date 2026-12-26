@@ -1,5 +1,5 @@
 // K3: split payment / nasiya. The same keypad logic as before (cash / card / nasiya amounts), drawn as the approved board.
-import { Theme, Validation, CustomerDebtRow } from "../theme.slint";
+import { Theme, Validation, CustomerDebtRow, KeyboardCtl } from "../theme.slint";
 import { Icon } from "icons.slint";
 import { UzPhoneInput } from "uz_phone_input.slint";
 
@@ -91,7 +91,8 @@ export component MixedModal inherits Rectangle {
         width: 800px;
         height: Math.min(712px, parent.height - 24px);
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        // keyboard up: the card sits at the very top so the name / phone / discount fields stay as high as possible
+        y: KeyboardCtl.open ? 6px : (parent.height - self.height) / 2;
         border-radius: 20px;
         background: Theme.k-key-bg;
         drop-shadow-blur: 60px;
@@ -167,7 +168,15 @@ export component MixedModal inherits Rectangle {
                                         vertical-alignment: center;
                                         single-line: true;
                                         edited => { root.customer-search(self.text); }
-                                        changed has-focus => { if self.has-focus { root.request-keyboard(false); } }
+                                        changed text => { if self.has-focus { KeyboardCtl.field-value = self.text; } }
+                                        changed has-focus => {
+                                            if self.has-focus {
+                                                KeyboardCtl.field-label = "Mijoz F.I.Sh.";
+                                                KeyboardCtl.field-value = self.text;
+                                                KeyboardCtl.field-secret = false;
+                                                root.request-keyboard(false);
+                                            }
+                                        }
                                     }
                                     if root.customer-name != "": Rectangle {
                                         x: parent.width - 34px;
@@ -253,6 +262,15 @@ export component MixedModal inherits Rectangle {
                                 font-size: 14px; font-weight: 700; color: Theme.k-green;
                                 horizontal-alignment: right; vertical-alignment: center; single-line: true;
                                 edited => { root.discount-changed(self.text); }
+                                changed text => { if self.has-focus { KeyboardCtl.field-value = self.text; } }
+                                changed has-focus => {
+                                    if self.has-focus {
+                                        KeyboardCtl.field-label = "Chegirma (so'm)";
+                                        KeyboardCtl.field-value = self.text;
+                                        KeyboardCtl.field-secret = false;
+                                        root.request-keyboard(true);
+                                    }
+                                }
                             }
                         }
                     }

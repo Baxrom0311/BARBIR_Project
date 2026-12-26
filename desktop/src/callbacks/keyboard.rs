@@ -5,7 +5,7 @@ use crate::*;
 pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
 
-    // 2d. Instant 0ms Built-in Universal POS Touch Keyboard (SendInput) + Optional Windows KB fallback
+    // 2d. Instant 0ms Built-in Universal POS Touch Keyboard (SendInput) (the Windows keyboard is never used)
     {
         let ui_weak = ui.as_weak();
         let st_rc = Rc::clone(&state);
@@ -14,18 +14,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 st_rc.borrow_mut().touch_activity();
                 let next = !ui.get_keyboard_open();
                 ui.set_keyboard_open(next);
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let st_rc = Rc::clone(&state);
-        ui.on_open_win_keyboard(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                st_rc.borrow_mut().touch_activity();
-                ui.set_keyboard_open(false);
-                open_windows_touch_keyboard();
+                kick_keyboard_guard();
             }
         });
     }
@@ -35,6 +24,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_kb_key_char(move |ch| {
             st_rc.borrow_mut().touch_activity();
             send_unicode_text(&ch);
+            kick_keyboard_guard();
         });
     }
 

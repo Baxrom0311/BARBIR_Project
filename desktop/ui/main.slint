@@ -478,15 +478,13 @@ export component MainWindow inherits Window {
     // Built-in Instant 0ms POS Touch Keyboard + Automatic Windows OS Touch Keyboard inset detection
     in-out property <bool> keyboard-open <=> KeyboardCtl.open;
     in-out property <bool> keyboard-numeric <=> KeyboardCtl.numeric;
-    in-out property <float> os-keyboard-height: 0.0;
-    property <bool> any-keyboard-open: root.keyboard-open || root.os-keyboard-height > 20.0;
+    // Only OUR keyboard exists: the Windows touch keyboard is switched off (see hardware/keyboard.rs).
+    property <bool> any-keyboard-open: root.keyboard-open;
     property <length> workspace-height: root.splash-visible
         ? root.height
         : (root.keyboard-open
             ? Math.max(300px, root.height - Theme.touch-keyboard-height)
-            : (root.os-keyboard-height > 20.0
-                ? Math.max(300px, root.height - root.os-keyboard-height * 1px)
-                : root.height));
+            : root.height);
 
     // Auto-Updater state
     in-out property <string> update-version: "";
@@ -917,7 +915,6 @@ export component MainWindow inherits Window {
     callback auth-switch-to-login();
     callback logout-owner();
     callback open-os-keyboard();
-    callback open-win-keyboard();
     callback kb-key-char(string);
     callback kb-backspace();
     callback kb-clear();
@@ -2221,8 +2218,7 @@ export component MainWindow inherits Window {
         backspace => { root.kb-backspace(); }
         clear-field => { root.kb-clear(); }
         enter-key => { root.kb-enter(); }
-        open-win-keyboard => { root.open-win-keyboard(); }
-        close-keyboard => { root.keyboard-open = false; }
+        close-keyboard => { root.keyboard-open = false; KeyboardCtl.field-label = ""; KeyboardCtl.field-value = ""; KeyboardCtl.field-secret = false; }
     }
 
     // Update confirm card (owner): the program closes and opens again with the new version

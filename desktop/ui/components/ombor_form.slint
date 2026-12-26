@@ -74,8 +74,12 @@ export component FieldInput inherits Rectangle {
                     }
                 }
                 accepted => { root.accepted(self.text); }
+                changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
                 changed has-focus => {
                     if (self.has-focus) {
+                        KeyboardCtl.field-label = root.placeholder == "" ? "Maydon" : root.placeholder;
+                        KeyboardCtl.field-value = self.text;
+                        KeyboardCtl.field-secret = root.input-type == InputType.password;
                         if (root.select-on-focus) { self.set-selection-offsets(0, self.text.character-count); }
                         if (root.auto-kb) {
                             KeyboardCtl.numeric = root.kb-numeric || root.input-type == InputType.number;

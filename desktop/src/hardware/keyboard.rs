@@ -1,7 +1,15 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicU64;
 
-static LAST_INVOKED_MS: AtomicU64 = AtomicU64::new(0);
+// The Windows touch keyboard (TabTip / TextInputHost / osk) must NEVER appear: the till only uses its own
+// in-app keyboard (ui/components/touch_keyboard.slint). This module therefore only ever turns the
+// Windows one OFF (registry auto-invoke = 0 + a small guard thread that hides it if it shows up anyway).
+static GUARD_STARTED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "windows")]
+static LAST_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "windows")]
+static GUARD_THREAD: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
 
 /// Injects Unicode text directly into whichever Slint TextInput currently has focus
 /// at 0ms latency using Win32 `SendInput` (`KEYEVENTF_UNICODE`). Works identically on
@@ -255,168 +263,6 @@ fn enforce_frameless_windows(cover_taskbar: bool) -> bool {
     applied
 }
 
-/// Returns the current height (in physical screen pixels) of the native Windows Touch Keyboard
-/// (`TextInputHost.exe`, `TabTip.exe`, `IFrameworkInputPane`, or `osk.exe`) if it is currently
-/// visible on screen, or `0` when hidden. Ultra-fast (zero `EnumWindows`!).
-pub fn get_windows_touch_keyboard_height_px() -> i32 {
-    #[cfg(target_os = "windows")]
-    {
-        query_windows_keyboard_height_px()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        0
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn query_windows_keyboard_height_px() -> i32 {
-    use std::ffi::c_void;
-    use windows::core::{w, HRESULT, PCWSTR};
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::System::Com::{
-        CoCreateInstance as WinCoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED,
-    };
-    use windows::Win32::UI::Shell::{FrameworkInputPane, IFrameworkInputPane};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetSystemMetrics, GetWindowLongW, GetWindowRect, IsWindowVisible, GWL_STYLE,
-        SM_CYSCREEN,
-    };
-
-    const DWMWA_CLOAKED: u32 = 14;
-    const WS_DISABLED_MASK: i32 = 0x0800_0000;
-
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmGetWindowAttribute(
-            hwnd: HWND,
-            dwattribute: u32,
-            pvattribute: *mut c_void,
-            cbattribute: u32,
-        ) -> HRESULT;
-    }
-
-    let is_dwm_cloaked = |hwnd: HWND| -> bool {
-        let mut cloaked: u32 = 0;
-        let hr = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                &mut cloaked as *mut u32 as *mut c_void,
-                std::mem::size_of::<u32>() as u32,
-            )
-        };
-        hr.is_ok() && cloaked != 0
-    };
-
-    unsafe {
-        let screen_h = GetSystemMetrics(SM_CYSCREEN).max(600);
-        let max_kb_h = (screen_h * 58) / 100;
-
-        // 1. Official Windows IFrameworkInputPane::Location() (exact docked band rect on Win 8/10/11)
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if let Ok(pane) = WinCoCreateInstance::<_, IFrameworkInputPane>(
-            &FrameworkInputPane,
-            None,
-            CLSCTX_INPROC_SERVER,
-        ) {
-            if let Ok(rect) = pane.Location() {
-                let h = rect.bottom - rect.top;
-                if h > 80 && h < screen_h - 60 {
-                    return h.min(max_kb_h);
-                }
-            }
-        }
-
-        // 2. Windows 10/11 IPTip_Main_Window (TabTip.exe)
-        if let Ok(hwnd) = FindWindowW(w!("IPTip_Main_Window"), PCWSTR::null()) {
-            if !hwnd.is_invalid()
-                && IsWindowVisible(hwnd).as_bool()
-                && !is_dwm_cloaked(hwnd)
-                && (GetWindowLongW(hwnd, GWL_STYLE) & WS_DISABLED_MASK) == 0
-            {
-                let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_ok() {
-                    let h = rect.bottom - rect.top;
-                    if h > 80 {
-                        return if h >= screen_h - 60 {
-                            (screen_h * 48) / 100
-                        } else {
-                            h.min(max_kb_h)
-                        };
-                    }
-                }
-            }
-        }
-
-        // 3. Windows 10/11 TextInputHost CoreWindow ("Microsoft Text Input Application")
-        if let Ok(hwnd) = FindWindowW(
-            w!("Windows.UI.Core.CoreWindow"),
-            w!("Microsoft Text Input Application"),
-        ) {
-            if !hwnd.is_invalid() && IsWindowVisible(hwnd).as_bool() && !is_dwm_cloaked(hwnd) {
-                let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_ok() {
-                    let h = rect.bottom - rect.top;
-                    if h > 80 {
-                        return if h >= screen_h - 60 {
-                            (screen_h * 48) / 100
-                        } else {
-                            h.min(max_kb_h)
-                        };
-                    }
-                }
-            }
-        }
-
-        // 4. Classic On-Screen Keyboard (osk.exe)
-        if let Ok(hwnd) = FindWindowW(w!("OSKMainClass"), PCWSTR::null()) {
-            if !hwnd.is_invalid() && IsWindowVisible(hwnd).as_bool() {
-                let mut rect = RECT::default();
-                if GetWindowRect(hwnd, &mut rect).is_ok() {
-                    let h = rect.bottom - rect.top;
-                    if h > 80 {
-                        return h.min(max_kb_h);
-                    }
-                }
-            }
-        }
-    }
-    0
-}
-
-/// Opens the native Windows Touch Keyboard (`TabTip.exe` / `TextInputHost.exe`
-/// via COM `ITipInvocation::Toggle`, with clean fallback to `osk.exe`)
-/// asynchronously without blocking the UI thread.
-///
-/// Engineered specifically for Windows 8 / 8.1 / 10 / 11 (including Win11 24H2/26H2):
-/// - Uses `CLSCTX_INPROC_HANDLER | CLSCTX_LOCAL_SERVER` (0x6) just like Chromium
-/// - Checks DWM Cloaking (`DWMWA_CLOAKED`) + window rect so Win11 `TextInputHost.exe`
-///   visibility is detected accurately (fixing `IFrameworkInputPane::Location()` returning 0)
-/// - NEVER calls `ITipInvocation::Toggle()` twice in one request (prevents instant open->close!)
-/// - Ensures our window is `HWND_NOTOPMOST` so Windows Touch Keyboard ALWAYS renders ON TOP
-/// - Sets `EnableDesktopModeAutoInvoke = 1` & `TouchKeyboardTapInvoke = 1` in HKCU so
-///   Windows allows Touch Keyboard even when a USB HID Barcode Scanner is connected.
-pub fn open_windows_touch_keyboard() {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let prev = LAST_INVOKED_MS.load(Ordering::Relaxed);
-    if now_ms.saturating_sub(prev) < 400 {
-        return;
-    }
-    LAST_INVOKED_MS.store(now_ms, Ordering::Relaxed);
-
-    #[cfg(target_os = "windows")]
-    {
-        std::thread::spawn(|| {
-            invoke_windows_keyboard_worker();
-        });
-    }
-}
-
 #[cfg(target_os = "windows")]
 fn list_current_process_visible_hwnds() -> Vec<windows::Win32::Foundation::HWND> {
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
@@ -571,34 +417,271 @@ fn disable_edge_gestures_windows() -> bool {
     applied
 }
 
+/// HKCU values (under `Software\Microsoft\TabletTip\1.7`) that make Windows pop the touch keyboard by itself
+/// when a text field gets focus. All are forced to 0 (never auto-invoke). HKCU only, no admin rights needed.
+#[allow(dead_code)]
+pub const TABLETTIP_AUTO_INVOKE_OFF: [(&str, u32); 2] = [
+    ("EnableDesktopModeAutoInvoke", 0),
+    ("TouchKeyboardTapInvoke", 0),
+];
+
+/// `true` when `class` / `title` identify one of the Windows keyboards we hide
+/// (TabTip, the Win10/11 TextInputHost CoreWindow, the classic osk.exe).
+#[allow(dead_code)]
+pub fn is_windows_keyboard_window(class: &str, title: &str) -> bool {
+    match class {
+        "IPTip_Main_Window" | "OSKMainClass" => true,
+        "Windows.UI.Core.CoreWindow" => title == "Microsoft Text Input Application",
+        _ => false,
+    }
+}
+
+/// Rate limit helper: at least `gap_ms` since `last_ms` (a clock that went backwards counts as not elapsed).
+#[allow(dead_code)]
+pub fn gap_elapsed(last_ms: u64, now_ms: u64, gap_ms: u64) -> bool {
+    now_ms.saturating_sub(last_ms) >= gap_ms
+}
+
+/// Tells Windows (current user only) never to open the touch keyboard on a focused text field.
+/// Idempotent. Returns `true` when at least one value was written (always `false` off Windows).
+#[allow(dead_code)]
+pub fn disable_windows_keyboard_auto_invoke() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        set_tablettip_auto_invoke_off()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Starts (once) the background guard: registry auto-invoke off, then every ~120 ms hide
+/// TabTip / TextInputHost / osk if one of them appeared. Never steals focus, never panics.
+pub fn spawn_keyboard_guard() {
+    if GUARD_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = set_tablettip_auto_invoke_off();
+        let spawned = std::thread::Builder::new()
+            .name("kbd-guard".into())
+            .spawn(guard_loop);
+        if spawned.is_err() {
+            GUARD_STARTED.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Wakes the guard immediately (call on in-app keyboard use / focus changes) instead of waiting for its timer.
+pub fn kick_keyboard_guard() {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(t) = GUARD_THREAD.get() {
+            t.unpark();
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
-fn invoke_windows_keyboard_worker() {
-    use std::ffi::c_void;
-    use std::path::PathBuf;
-    use std::time::Duration;
-    use windows::core::{w, GUID, HRESULT, PCWSTR};
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::System::Com::{
-        CoCreateInstance as WinCoCreateInstance, CoInitializeEx, CoUninitialize,
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-    };
+fn set_tablettip_auto_invoke_off() -> bool {
+    use windows::core::w;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_DWORD,
     };
-    use windows::Win32::UI::Shell::{FrameworkInputPane, IFrameworkInputPane, ShellExecuteW};
+    let mut wrote = false;
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegCreateKeyW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\TabletTip\\1.7"),
+            &mut hkey,
+        )
+        .is_ok()
+        {
+            let zero = 0u32.to_le_bytes();
+            if RegSetValueExW(
+                hkey,
+                w!("EnableDesktopModeAutoInvoke"),
+                0,
+                REG_DWORD,
+                Some(&zero),
+            )
+            .is_ok()
+            {
+                wrote = true;
+            }
+            if RegSetValueExW(
+                hkey,
+                w!("TouchKeyboardTapInvoke"),
+                0,
+                REG_DWORD,
+                Some(&zero),
+            )
+            .is_ok()
+            {
+                wrote = true;
+            }
+            let _ = RegCloseKey(hkey);
+        }
+    }
+    wrote
+}
+
+#[cfg(target_os = "windows")]
+fn guard_loop() {
+    use std::time::Duration;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+
+    let _ = GUARD_THREAD.set(std::thread::current());
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let mut ticks: u32 = 0;
+    loop {
+        let _ = hide_visible_windows_keyboard();
+        ticks = ticks.wrapping_add(1);
+        // Re-assert the registry values about every 12 s (something else may have flipped them back).
+        if ticks % 100 == 0 {
+            let _ = set_tablettip_auto_invoke_off();
+        }
+        std::thread::park_timeout(Duration::from_millis(120));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn is_hwnd_cloaked(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use std::ffi::c_void;
+    use windows::core::HRESULT;
+    use windows::Win32::Foundation::HWND;
+
+    const DWMWA_CLOAKED: u32 = 14;
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: HWND,
+            dwattribute: u32,
+            pvattribute: *mut c_void,
+            cbattribute: u32,
+        ) -> HRESULT;
+    }
+    let mut cloaked: u32 = 0;
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    hr.is_ok() && cloaked != 0
+}
+
+/// A keyboard window that is really on screen (visible, not DWM-cloaked, non-trivial size).
+#[cfg(target_os = "windows")]
+fn keyboard_hwnd_shown(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    unsafe {
+        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() || is_hwnd_cloaked(hwnd) {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return false;
+        }
+        (rect.right - rect.left) > 100 && (rect.bottom - rect.top) > 50
+    }
+}
+
+/// One pass: hides every visible Windows keyboard. Returns `true` if one was visible.
+#[cfg(target_os = "windows")]
+fn hide_visible_windows_keyboard() -> bool {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetDesktopWindow, GetWindowLongW, GetWindowRect, IsWindowVisible,
-        SetWindowPos, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNORMAL,
+        FindWindowW, PostMessageW, SetWindowPos, HWND_NOTOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE,
     };
 
-    // Official Microsoft COM CLSID/IID for TabTip UIHostNoLaunch / ITipInvocation
+    const WM_CLOSE_MSG: u32 = 0x0010;
+    const WM_SYSCOMMAND_MSG: u32 = 0x0112;
+    const SC_CLOSE_CMD: usize = 0xF060;
+
+    let hide = |hwnd: HWND| unsafe {
+        // SWP_NOACTIVATE + SWP_HIDEWINDOW: hides it without ever taking focus from our window.
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+        );
+    };
+
+    let mut found = false;
+    let mut needs_toggle = false;
+    unsafe {
+        // TabTip.exe (Win 8 / 10)
+        if let Ok(h) = FindWindowW(w!("IPTip_Main_Window"), PCWSTR::null()) {
+            if keyboard_hwnd_shown(h) {
+                found = true;
+                let _ = PostMessageW(h, WM_SYSCOMMAND_MSG, WPARAM(SC_CLOSE_CMD), LPARAM(0));
+                hide(h);
+            }
+        }
+        // Classic On-Screen Keyboard
+        if let Ok(h) = FindWindowW(w!("OSKMainClass"), PCWSTR::null()) {
+            if keyboard_hwnd_shown(h) {
+                found = true;
+                let _ = PostMessageW(h, WM_CLOSE_MSG, WPARAM(0), LPARAM(0));
+                hide(h);
+            }
+        }
+        // TextInputHost.exe CoreWindow (Win 10 1803+ / Win 11): cannot be closed by a message
+        if let Ok(h) = FindWindowW(
+            w!("Windows.UI.Core.CoreWindow"),
+            w!("Microsoft Text Input Application"),
+        ) {
+            if keyboard_hwnd_shown(h) {
+                found = true;
+                needs_toggle = true;
+                hide(h);
+            }
+        }
+    }
+
+    if needs_toggle {
+        // ITipInvocation::Toggle closes a keyboard that is open. Only while one is visible, at most every 700 ms
+        // (calling it on a closed keyboard would OPEN it).
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if gap_elapsed(LAST_TOGGLE_MS.load(Ordering::Relaxed), now_ms, 700) {
+            LAST_TOGGLE_MS.store(now_ms, Ordering::Relaxed);
+            let _ = toggle_tip_once();
+        }
+    }
+    found
+}
+
+/// COM `ITipInvocation::Toggle` on the desktop window (the documented way TabTip is opened / closed).
+#[cfg(target_os = "windows")]
+fn toggle_tip_once() -> bool {
+    use std::ffi::c_void;
+    use windows::core::{GUID, HRESULT};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
     const CLSID_UIHOST_NO_LAUNCH: GUID = GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376);
     const IID_ITIP_INVOCATION: GUID = GUID::from_u128(0x37c994e7_432b_4834_a2f7_dce1f13b834b);
-    // Exact Chromium context flags: CLSCTX_INPROC_HANDLER (0x2) | CLSCTX_LOCAL_SERVER (0x4)
+    // CLSCTX_INPROC_HANDLER (0x2) | CLSCTX_LOCAL_SERVER (0x4)
     const CLSCTX_HANDLER_AND_LOCAL: u32 = 0x2 | 0x4;
-    const DWMWA_CLOAKED: u32 = 14;
-    const WS_DISABLED_MASK: i32 = 0x0800_0000;
 
     #[repr(C)]
     struct ITipInvocationVtbl {
@@ -625,260 +708,56 @@ fn invoke_windows_keyboard_worker() {
         ) -> HRESULT;
     }
 
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmGetWindowAttribute(
-            hwnd: HWND,
-            dwattribute: u32,
-            pvattribute: *mut c_void,
-            cbattribute: u32,
-        ) -> HRESULT;
-    }
-
-    let is_dwm_cloaked = |hwnd: HWND| -> bool {
-        let mut cloaked: u32 = 0;
-        let hr = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                &mut cloaked as *mut u32 as *mut c_void,
-                std::mem::size_of::<u32>() as u32,
-            )
-        };
-        hr.is_ok() && cloaked != 0
-    };
-
-    let has_visible_rect = |hwnd: HWND| -> bool {
-        let mut rect = RECT::default();
-        if unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
-            (rect.right - rect.left) > 100 && (rect.bottom - rect.top) > 50
-        } else {
-            false
-        }
-    };
-
-    // 1. Ensure Windows 10/11 allows Touch Keyboard in Desktop Mode even with USB Barcode Scanner
     unsafe {
-        let mut hkey = HKEY::default();
-        if RegCreateKeyW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\TabletTip\\1.7"),
-            &mut hkey,
-        )
-        .is_ok()
-        {
-            let one: u32 = 1;
-            let bytes = one.to_le_bytes();
-            let _ = RegSetValueExW(
-                hkey,
-                w!("EnableDesktopModeAutoInvoke"),
-                0,
-                REG_DWORD,
-                Some(&bytes),
-            );
-            let _ = RegSetValueExW(
-                hkey,
-                w!("TouchKeyboardTapInvoke"),
-                0,
-                REG_DWORD,
-                Some(&bytes),
-            );
-            let _ = RegCloseKey(hkey);
-        }
-    }
-
-    // 2. Make sure BariBiz window is NEVER topmost so Windows Touch Keyboard renders ON TOP
-    for hwnd in list_current_process_visible_hwnds() {
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_NOTOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-    }
-
-    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
-
-    let is_keyboard_visible = || -> bool {
-        unsafe {
-            // Check 1: Windows 11 modern TextInputHost.exe CoreWindow (must be uncloaked & non-empty)
-            if let Ok(hwnd) = FindWindowW(
-                w!("Windows.UI.Core.CoreWindow"),
-                w!("Microsoft Text Input Application"),
-            ) {
-                if !hwnd.is_invalid()
-                    && IsWindowVisible(hwnd).as_bool()
-                    && !is_dwm_cloaked(hwnd)
-                    && has_visible_rect(hwnd)
-                {
-                    return true;
-                }
-            }
-
-            // Check 2: Windows 8 / 8.1 / 10 IFrameworkInputPane
-            if let Ok(pane) = WinCoCreateInstance::<_, IFrameworkInputPane>(
-                &FrameworkInputPane,
-                None,
-                CLSCTX_INPROC_SERVER,
-            ) {
-                if let Ok(rect) = pane.Location() {
-                    if (rect.right - rect.left) > 100 && (rect.bottom - rect.top) > 50 {
-                        return true;
-                    }
-                }
-            }
-
-            // Check 3: Windows 8 / 8.1 / 10 legacy IPTip_Main_Window
-            if let Ok(hwnd) = FindWindowW(w!("IPTip_Main_Window"), PCWSTR::null()) {
-                if !hwnd.is_invalid()
-                    && IsWindowVisible(hwnd).as_bool()
-                    && !is_dwm_cloaked(hwnd)
-                    && (GetWindowLongW(hwnd, GWL_STYLE) & WS_DISABLED_MASK) == 0
-                    && has_visible_rect(hwnd)
-                {
-                    return true;
-                }
-            }
-
-            // Check 4: Classic On-Screen Keyboard (osk.exe)
-            if let Ok(hwnd) = FindWindowW(w!("OSKMainClass"), PCWSTR::null()) {
-                if !hwnd.is_invalid() && IsWindowVisible(hwnd).as_bool() {
-                    return true;
-                }
-            }
-        }
-        false
-    };
-
-    let try_tip_toggle = || -> bool {
-        unsafe {
-            let mut raw_ptr: *mut c_void = std::ptr::null_mut();
-            let hr = CoCreateInstance(
-                &CLSID_UIHOST_NO_LAUNCH,
-                std::ptr::null_mut(),
-                CLSCTX_HANDLER_AND_LOCAL,
-                &IID_ITIP_INVOCATION,
-                &mut raw_ptr,
-            );
-            if hr.is_ok() && !raw_ptr.is_null() {
-                let obj = raw_ptr as *mut ITipInvocationRaw;
-                let vtbl = (*obj).vtbl;
-                let desktop = GetDesktopWindow();
-                let toggle_hr = ((*vtbl).toggle)(raw_ptr, desktop);
-                let _ = ((*vtbl).release)(raw_ptr);
-                return toggle_hr.is_ok();
-            }
-        }
-        false
-    };
-
-    let shell_open = |target: &str| {
-        let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe {
-            let _ = ShellExecuteW(
-                None,
-                w!("open"),
-                PCWSTR(wide.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            );
-        }
-    };
-
-    let raise_keyboard_above_app = || {
-        unsafe {
-            let candidates = [
-                FindWindowW(
-                    w!("Windows.UI.Core.CoreWindow"),
-                    w!("Microsoft Text Input Application"),
-                ),
-                FindWindowW(w!("IPTip_Main_Window"), PCWSTR::null()),
-                FindWindowW(w!("OSKMainClass"), PCWSTR::null()),
-            ];
-            for res in candidates {
-                if let Ok(kb_hwnd) = res {
-                    if !kb_hwnd.is_invalid() && IsWindowVisible(kb_hwnd).as_bool() {
-                        let _ = SetWindowPos(
-                            kb_hwnd,
-                            HWND_TOPMOST,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        );
-                    }
-                }
-            }
-        }
-    };
-
-    // Already visible? Do NOT toggle it closed — just raise it cleanly ABOVE BariBiz!
-    if is_keyboard_visible() {
-        raise_keyboard_above_app();
-        if com_ok {
-            unsafe { CoUninitialize() };
-        }
-        return;
-    }
-
-    // Step 1: Try COM ITipInvocation::Toggle ONCE.
-    // CRITICAL: If Toggle returns S_OK, NEVER call Toggle a second time (it would immediately close it!).
-    if try_tip_toggle() {
-        std::thread::sleep(Duration::from_millis(120));
-        raise_keyboard_above_app();
-        if com_ok {
-            unsafe { CoUninitialize() };
-        }
-        return;
-    }
-
-    // Step 2: TabTip COM server wasn't running yet -> launch TabTip.exe first, then Toggle ONCE.
-    let mut tabtip_candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(common) = std::env::var("CommonProgramFiles") {
-        tabtip_candidates.push(
-            PathBuf::from(common)
-                .join("microsoft shared")
-                .join("ink")
-                .join("TabTip.exe"),
+        let mut raw_ptr: *mut c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_UIHOST_NO_LAUNCH,
+            std::ptr::null_mut(),
+            CLSCTX_HANDLER_AND_LOCAL,
+            &IID_ITIP_INVOCATION,
+            &mut raw_ptr,
         );
-    }
-    tabtip_candidates.push(PathBuf::from(
-        r"C:\Program Files\Common Files\microsoft shared\ink\TabTip.exe",
-    ));
-    tabtip_candidates.push(PathBuf::from(
-        r"C:\Program Files (x86)\Common Files\microsoft shared\ink\TabTip.exe",
-    ));
-
-    let mut launched_ok = false;
-    if let Some(tabtip) = tabtip_candidates.into_iter().find(|p| p.exists()) {
-        shell_open(&tabtip.to_string_lossy());
-        // Poll cleanly while TabTip cold-starts (handles both fast PCs and slower POS monoblocks).
-        // CRITICAL: The instant is_keyboard_visible() OR try_tip_toggle() succeeds (S_OK), STOP!
-        // Never call Toggle() a second time after S_OK or it would close the keyboard.
-        for _ in 0..6 {
-            std::thread::sleep(Duration::from_millis(160));
-            if is_keyboard_visible() || try_tip_toggle() {
-                launched_ok = true;
-                break;
-            }
+        if hr.is_ok() && !raw_ptr.is_null() {
+            let obj = raw_ptr as *mut ITipInvocationRaw;
+            let vtbl = (*obj).vtbl;
+            let toggle_hr = ((*vtbl).toggle)(raw_ptr, GetDesktopWindow());
+            let _ = ((*vtbl).release)(raw_ptr);
+            return toggle_hr.is_ok();
         }
     }
+    false
+}
 
-    // Step 3: Fallback to Windows classic On-Screen Keyboard (osk.exe) ONLY if TabTip completely failed
-    if !launched_ok && !is_keyboard_visible() {
-        shell_open("osk.exe");
-        std::thread::sleep(Duration::from_millis(250));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_invoke_values_are_all_zero() {
+        assert!(TABLETTIP_AUTO_INVOKE_OFF.iter().all(|(_, v)| *v == 0));
+        let names: Vec<&str> = TABLETTIP_AUTO_INVOKE_OFF.iter().map(|(n, _)| *n).collect();
+        assert!(names.contains(&"EnableDesktopModeAutoInvoke"));
+        assert!(names.contains(&"TouchKeyboardTapInvoke"));
     }
-    raise_keyboard_above_app();
 
-    if com_ok {
-        unsafe { CoUninitialize() };
+    #[test]
+    fn recognises_only_windows_keyboard_windows() {
+        assert!(is_windows_keyboard_window("IPTip_Main_Window", ""));
+        assert!(is_windows_keyboard_window("OSKMainClass", "Ekrandagi klaviatura"));
+        assert!(is_windows_keyboard_window(
+            "Windows.UI.Core.CoreWindow",
+            "Microsoft Text Input Application"
+        ));
+        assert!(!is_windows_keyboard_window("Windows.UI.Core.CoreWindow", "Settings"));
+        assert!(!is_windows_keyboard_window("SlintWindowClass", "Bari Biz"));
+    }
+
+    #[test]
+    fn toggle_rate_limit() {
+        assert!(gap_elapsed(0, 1_000, 700));
+        assert!(!gap_elapsed(1_000, 1_500, 700));
+        assert!(gap_elapsed(1_000, 1_700, 700));
+        // clock went backwards: never panics, never fires
+        assert!(!gap_elapsed(5_000, 1_000, 700));
     }
 }
