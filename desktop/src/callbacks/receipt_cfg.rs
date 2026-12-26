@@ -19,6 +19,7 @@ pub(crate) fn load_into_ui(ui: &MainWindow, db: &Database) {
     g.set_paper(cfg.paper_mm.to_string().into());
     g.set_footer(cfg.footer.into());
     g.set_address(cfg.address.into());
+    g.set_tagline(cfg.tagline.into());
     g.set_copies(cfg.copies.to_string().into());
     g.set_cut(cfg.cut);
     g.set_encoding(cfg.encoding.as_setting().into());
