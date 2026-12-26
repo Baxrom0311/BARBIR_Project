@@ -291,6 +291,9 @@ const (
 	CafeConfigDishModifiers = "dish_modifiers"
 	CafeConfigRecipe        = "recipe"
 	CafeConfigTable         = "table"
+	// CafeConfigCombo is a combo set definition (key = combo product id): {product_id, slots: [{name, qty,
+	// default_product_id, swaps: [{product_id, surcharge}]}]}.
+	CafeConfigCombo = "combo"
 )
 
 // Limits of one cafe_config entity.
@@ -317,7 +320,7 @@ func (c CafeConfig) Deleted() bool {
 // IsCafeConfigKind reports whether kind is one of the known cafe_config kinds.
 func IsCafeConfigKind(kind string) bool {
 	switch kind {
-	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable:
+	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable, CafeConfigCombo:
 		return true
 	}
 	return false

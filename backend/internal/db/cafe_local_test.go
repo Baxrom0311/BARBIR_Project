@@ -162,11 +162,13 @@ func TestLocalCafeConfigLastWriterWins(t *testing.T) {
 		cafeConfigEv("c3", "table", "t1", "2026-12-26T10:00:00Z", `{"label":"5"}`),
 		cafeConfigEv("c4", "table", "t1", "2026-12-26T10:05:00Z", `null`),
 		cafeConfigEv("bad", "wifi", "x", "2026-12-26T10:00:00Z", `null`),
+		cafeConfigEv("c5", "combo", "k1", "2026-12-26T10:06:00Z",
+			`{"product_id":"k1","slots":[{"name":"Ichimlik","qty":1,"default_product_id":"cola","swaps":[{"product_id":"fanta","surcharge":3000}]}]}`),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(eff.AcceptedIDs) != 4 || len(eff.RejectedIDs) != 1 || eff.RejectedIDs[0] != "bad" {
+	if len(eff.AcceptedIDs) != 5 || len(eff.RejectedIDs) != 1 || eff.RejectedIDs[0] != "bad" {
 		t.Fatalf("accepted=%v rejected=%v", eff.AcceptedIDs, eff.RejectedIDs)
 	}
 	st2, err := OpenLocal(path) // persisted
@@ -189,7 +191,10 @@ func TestLocalCafeConfigLastWriterWins(t *testing.T) {
 	for _, e := range pull.Events {
 		ids = append(ids, e.EventID)
 	}
-	if strings.Join(ids, ",") != "c1,c3,c4" {
+	if cb := st2.data.CafeConfig[cafeConfigKey("combo", "k1")]; !strings.Contains(string(cb.Data), `"surcharge":3000`) {
+		t.Fatalf("combo = %s", cb.Data)
+	}
+	if strings.Join(ids, ",") != "c1,c3,c4,c5" {
 		t.Fatalf("relayed = %v", ids)
 	}
 }
