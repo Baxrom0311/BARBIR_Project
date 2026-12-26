@@ -218,10 +218,10 @@ class BariBizApiClient {
   }
 
   Future<List<Product>> fetchProducts({String query = '', int limit = 2000}) async =>
-      (await fetchProductsPage(query: query, limit: limit)).products;
+      (await fetchCatalogPage(query: query, limit: limit)).products;
 
   /// One `GET /products` page with the response header `X-Next-Cursor` (null when absent = last page).
-  Future<ProductsPage> fetchProductsPage({
+  Future<CatalogPage> fetchCatalogPage({
     String query = '',
     int limit = 2000,
     String? after,
@@ -249,7 +249,7 @@ class BariBizApiClient {
       if (decoded is! List) {
         throw const FormatException('products');
       }
-      return ProductsPage(
+      return CatalogPage(
         decoded
             .whereType<Map<String, dynamic>>()
             .map(Product.fromJson)
@@ -264,7 +264,7 @@ class BariBizApiClient {
   /// per page). [CatalogPull.complete] is false when the list may still be cut short, so the caller can
   /// keep what it already has instead of dropping products.
   Future<CatalogPull> fetchCatalog() async {
-    final firstPage = await fetchProductsPage(limit: 2000);
+    final firstPage = await fetchCatalogPage(limit: 2000);
     final first = firstPage.products;
     if (firstPage.nextCursor != null) {
       final paged = await _followCursor(firstPage);
@@ -290,7 +290,7 @@ class BariBizApiClient {
 
   /// Follows `X-Next-Cursor` from [firstPage] until it is absent. Rows are de-duplicated by id. Null when
   /// a page fails, a cursor repeats or 200 pages pass (the caller then falls back).
-  Future<List<Product>?> _followCursor(ProductsPage firstPage) async {
+  Future<List<Product>?> _followCursor(CatalogPage firstPage) async {
     final byId = <String, Product>{};
     for (final p in firstPage.products) {
       byId[p.id] = p;
@@ -301,7 +301,7 @@ class BariBizApiClient {
       if (cursor == null) return byId.values.toList();
       if (!seen.add(cursor)) return null;
       try {
-        final next = await fetchProductsPage(limit: 2000, after: cursor);
+        final next = await fetchCatalogPage(limit: 2000, after: cursor);
         for (final p in next.products) {
           byId[p.id] = p;
         }
@@ -438,8 +438,8 @@ class BariBizApiClient {
 }
 
 /// One page of `GET /products`: the rows plus the `X-Next-Cursor` response header (null on the last page).
-class ProductsPage {
-  const ProductsPage(this.products, {this.nextCursor});
+class CatalogPage {
+  const CatalogPage(this.products, {this.nextCursor});
   final List<Product> products;
   final String? nextCursor;
 }
