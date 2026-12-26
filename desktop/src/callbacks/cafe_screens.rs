@@ -41,7 +41,7 @@ fn show_urls(ui: &MainWindow, kds_key: &str, board_key: &str) {
     g.set_board_qr(qr(screen_url(&base, "/cafe/board", board_key)));
 }
 
-/// Pixel size the screen QR codes are rendered at (shown 132px, pixelated).
+/// Pixel size the screen QR codes are rendered at (4 px per module at version 4: 164 px, shown at 164 px, pixelated).
 const SCREEN_QR_PX: u32 = 160;
 
 /// Full screen address with its key (what the QR code holds): `http://ip:8080/cafe/kds?k=KEY`.
