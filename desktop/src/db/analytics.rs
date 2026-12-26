@@ -66,6 +66,9 @@ pub struct MonthlyStat {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeriodAnalyticsReport {
+    /// Sold lines in the period whose purchase price (`unit_cost`) was 0 (profit is overstated for them).
+    #[serde(default)]
+    pub zero_cost_lines: i64,
     /// 0 = Bugun, 1 = Haftalik (7 kun), 2 = Oylik (Joriy oy), 3 = Barchasi (Shu paytgacha)
     pub period_mode: i32,
     pub chart_title: String,
@@ -398,7 +401,16 @@ impl Database {
             let top_products = Self::query_top_products(conn, top_since)?;
             let dead_stock = Self::query_dead_stock(conn, &dead_stock_cutoff)?;
 
+            // Lines sold with no purchase price on record: their profit equals their whole revenue ("Yalpi foyda" is too high).
+            let zero_cost_lines = match period_mode {
+                0 => Self::count_zero_cost_lines(conn, Some(&today_start), Some(&today_end))?,
+                1 => Self::count_zero_cost_lines(conn, Some(&week_start), None)?,
+                2 => Self::count_zero_cost_lines(conn, Some(&cur_month_start), Some(&cur_month_end))?,
+                _ => Self::count_zero_cost_lines(conn, None, None)?,
+            };
+
             Ok(PeriodAnalyticsReport {
+                zero_cost_lines,
                 period_mode,
                 chart_title,
                 revenue_uzs,
@@ -417,6 +429,27 @@ impl Database {
                 monthly_history,
             })
         })
+    }
+
+    /// Number of sold lines (not refunds) whose snapshotted `unit_cost` is 0 in the range: "Tannarxi kiritilmagan".
+    fn count_zero_cost_lines(
+        conn: &rusqlite::Connection,
+        start_iso: Option<&str>,
+        end_iso: Option<&str>,
+    ) -> rusqlite::Result<i64> {
+        let base = "SELECT COUNT(*) FROM sale_items si JOIN sales s ON s.id = si.sale_id
+                    WHERE si.unit_cost = 0 AND s.is_refund = 0";
+        match (start_iso, end_iso) {
+            (Some(s), Some(e)) => conn.query_row(
+                &format!("{base} AND s.created_at >= ?1 AND s.created_at < ?2"),
+                params![s, e],
+                |r| r.get(0),
+            ),
+            (Some(s), None) => {
+                conn.query_row(&format!("{base} AND s.created_at >= ?1"), params![s], |r| r.get(0))
+            }
+            _ => conn.query_row(base, [], |r| r.get(0)),
+        }
     }
 
     fn query_range_totals(
