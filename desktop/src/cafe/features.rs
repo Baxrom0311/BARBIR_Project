@@ -49,6 +49,17 @@ pub struct CafeFeatures {
     pub tables: bool,
     pub waiter_app: bool,
     pub recipes: bool,
+    // Phase 4 (research 2026-12-26: what Uzbek fast-food POSes ship):
+    /// "Buyurtmangiz tayyor" screen (TV / second monitor via the kassa's Wi-Fi server).
+    pub order_board: bool,
+    /// Kitchen screen (tablet browser via the kassa's Wi-Fi server): cooks tap a ticket ready.
+    pub kds: bool,
+    /// Stop-list: dishes marked "tugadi" can't be sold (kassa + waiter phone).
+    pub stop_list: bool,
+    /// Fixed-price combo sets (burger + fries + drink).
+    pub combos: bool,
+    /// Kitchen stations: each dish category goes to its own printer (grill, bar...).
+    pub kitchen_stations: bool,
     /// When this profile was saved (RFC3339, set by [`CafeFeatures::save`]). Pulled profiles older than (or as old
     /// as) the stored one are ignored, so the kassas converge on the newest save. "" = unstamped (older client).
     pub updated_at: String,
@@ -74,6 +85,11 @@ impl Default for CafeFeatures {
             tables: false,
             waiter_app: false,
             recipes: false,
+            order_board: false,
+            kds: false,
+            stop_list: false,
+            combos: false,
+            kitchen_stations: false,
             updated_at: String::new(),
         }
     }

@@ -654,7 +654,7 @@ struct ModuleDef {
     soon: bool,
 }
 
-const MODULES: [ModuleDef; 11] = [
+const MODULES: [ModuleDef; 16] = [
     ModuleDef { key: "menu_grid", title: "Menyu tugmalari", detail: "Kassada taomlar plitka ko'rinishida", soon: false },
     ModuleDef { key: "order_numbers", title: "Buyurtma raqami", detail: "Har kuni 1 dan, chekda katta", soon: false },
     ModuleDef { key: "order_types", title: "Shu yerda / Olib ketish", detail: "Buyurtma turi tanlovi", soon: false },
@@ -666,6 +666,11 @@ const MODULES: [ModuleDef; 11] = [
     ModuleDef { key: "tables", title: "Stollar va zal", detail: "Stol bo'yicha ochiq buyurtma, oshxonaga bosqichma-bosqich", soon: false },
     ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan (Wi-Fi, stollar bilan)", soon: false },
     ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: false },
+    ModuleDef { key: "stop_list", title: "Stop-list", detail: "Tugagan taom sotilmaydi (kassa va telefonda)", soon: false },
+    ModuleDef { key: "combos", title: "Kombo to'plamlar", detail: "Burger + kartoshka + ichimlik bitta narxda", soon: false },
+    ModuleDef { key: "kitchen_stations", title: "Oshxona bo'limlari", detail: "Har bo'lim o'z printeriga (gril, bar...)", soon: false },
+    ModuleDef { key: "kds", title: "Oshxona ekrani", detail: "Planshetda buyurtmalar, oshpaz \"Tayyor\" bosadi", soon: false },
+    ModuleDef { key: "order_board", title: "\"Buyurtma tayyor\" ekrani", detail: "Televizorda tayyor buyurtma raqamlari", soon: false },
 ];
 
 fn module_on(f: &CafeFeatures, key: &str) -> bool {
@@ -681,6 +686,11 @@ fn module_on(f: &CafeFeatures, key: &str) -> bool {
         "tables" => f.tables,
         "waiter_app" => f.waiter_app,
         "recipes" => f.recipes,
+        "stop_list" => f.stop_list,
+        "combos" => f.combos,
+        "kitchen_stations" => f.kitchen_stations,
+        "kds" => f.kds,
+        "order_board" => f.order_board,
         _ => false,
     }
 }
@@ -997,6 +1007,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "recipes" => f.recipes = !f.recipes,
             "tables" => f.tables = !f.tables,
             "waiter_app" => f.waiter_app = !f.waiter_app,
+            "stop_list" => f.stop_list = !f.stop_list,
+            "combos" => f.combos = !f.combos,
+            "kitchen_stations" => f.kitchen_stations = !f.kitchen_stations,
+            "kds" => f.kds = !f.kds,
+            "order_board" => f.order_board = !f.order_board,
             _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
         }
         render_draft(&ui, &f);
