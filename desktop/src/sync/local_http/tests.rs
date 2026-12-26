@@ -806,3 +806,63 @@ fn test_cafe_waiter_send_to_kitchen_marks_sent_only_when_printed() {
     assert_eq!(again["kitchen"], serde_json::json!("failed"));
     assert_eq!(again["lines"].as_array().map(Vec::len), Some(3));
 }
+
+#[test]
+fn test_cafe_waiter_stop_list_menu_and_order_rejection() {
+    let fx = waiter_fixture(true);
+    let none = serde_json::Value::Null;
+    let find = |menu: &serde_json::Value, id: &str| -> serde_json::Value {
+        menu["categories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|c| c["items"].as_array().cloned().unwrap_or_default())
+            .find(|i| i["product_id"] == serde_json::json!(id))
+            .unwrap_or(serde_json::Value::Null)
+    };
+    let post = |req: &str, lines: serde_json::Value| {
+        call_json(&fx.db, "POST", "/api/v1/cafe/orders", &order_body(req, &fx.table_a, lines, 1, false))
+    };
+
+    // Module off: a stored stop changes nothing (no extra fields, the order goes through).
+    fx.db.cafe_stop_set(&fx.lavash, true, "Ali").expect("stop");
+    let (_, menu) = call_json(&fx.db, "GET", "/api/v1/cafe/menu", &none);
+    let item = find(&menu, &fx.lavash);
+    assert_eq!(item["available"], serde_json::json!(true), "{item}");
+    assert!(item.get("stop_reason").is_none(), "{item}");
+
+    let mut f = crate::cafe::features::CafeFeatures::load(&fx.db);
+    f.stop_list = true;
+    f.save(&fx.db).expect("features");
+
+    let (_, menu) = call_json(&fx.db, "GET", "/api/v1/cafe/menu", &none);
+    let item = find(&menu, &fx.lavash);
+    assert_eq!(item["available"], serde_json::json!(false), "{item}");
+    assert_eq!(item["stop_reason"], serde_json::json!("manual"));
+    assert_eq!(item["stop_label"], serde_json::json!("TUGADI"));
+
+    let (code, resp) = post("stop-1", serde_json::json!([{"product_id": fx.lavash, "qty": 1}]));
+    assert_eq!(code, 422, "{resp}");
+    assert!(resp["message"].as_str().unwrap_or("").contains("tugadi"), "{resp}");
+    assert!(fx.db.cafe_waiter_request("stop-1").unwrap().is_none(), "a refused order is not remembered");
+
+    // A stopped option is refused too, and shown unavailable in its group.
+    fx.db.cafe_stop_set(&fx.lavash, false, "Ali").expect("resume");
+    fx.db.cafe_stop_set(&fx.sous, true, "Ali").expect("stop option");
+    let (_, menu) = call_json(&fx.db, "GET", "/api/v1/cafe/menu", &none);
+    let sous = menu["modifier_groups"][0]["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|o| o["product_id"] == serde_json::json!(fx.sous))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    assert_eq!(sous["available"], serde_json::json!(false), "{sous}");
+    let (code, resp) = post("stop-2", serde_json::json!([{"product_id": fx.lavash, "qty": 1, "modifier_product_ids": [fx.sous]}]));
+    assert_eq!(code, 422, "{resp}");
+    assert!(resp["message"].as_str().unwrap_or("").contains("qo'shimchasi"), "{resp}");
+
+    // Resumed dish without the stopped option: accepted (same request id is still free).
+    let (code, ok) = post("stop-1", serde_json::json!([{"product_id": fx.lavash, "qty": 1}]));
+    assert_eq!(code, 200, "{ok}");
+}

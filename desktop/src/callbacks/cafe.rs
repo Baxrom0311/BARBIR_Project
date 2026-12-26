@@ -665,7 +665,7 @@ struct ModuleDef {
     soon: bool,
 }
 
-const MODULES: [ModuleDef; 16] = [
+const MODULES: [ModuleDef; 18] = [
     ModuleDef { key: "menu_grid", title: "Menyu tugmalari", detail: "Kassada taomlar plitka ko'rinishida", soon: false },
     ModuleDef { key: "order_numbers", title: "Buyurtma raqami", detail: "Har kuni 1 dan, chekda katta", soon: false },
     ModuleDef { key: "order_types", title: "Shu yerda / Olib ketish", detail: "Buyurtma turi tanlovi", soon: false },
@@ -678,6 +678,8 @@ const MODULES: [ModuleDef; 16] = [
     ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan (Wi-Fi, stollar bilan)", soon: false },
     ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: false },
     ModuleDef { key: "stop_list", title: "Stop-list", detail: "Tugagan taom sotilmaydi (kassa va telefonda)", soon: false },
+    ModuleDef { key: "stop_auto", title: "Stop-list: avto stop", detail: "Texnik karta xomashyosi tugasa taom o'zi \"xomashyo tugadi\"", soon: false },
+    ModuleDef { key: "stop_daily_reset", title: "Stop-list: har kuni tozalash", detail: "Qo'lda qo'yilgan \"TUGADI\" ertasi kuni o'chadi", soon: false },
     ModuleDef { key: "combos", title: "Kombo to'plamlar", detail: "Burger + kartoshka + ichimlik bitta narxda", soon: false },
     ModuleDef { key: "kitchen_stations", title: "Oshxona bo'limlari", detail: "Har bo'lim o'z printeriga (gril, bar...)", soon: false },
     ModuleDef { key: "kds", title: "Oshxona ekrani", detail: "Planshetda buyurtmalar, oshpaz \"Tayyor\" bosadi", soon: false },
@@ -698,6 +700,8 @@ fn module_on(f: &CafeFeatures, key: &str) -> bool {
         "waiter_app" => f.waiter_app,
         "recipes" => f.recipes,
         "stop_list" => f.stop_list,
+        "stop_auto" => !f.stop_auto_off,
+        "stop_daily_reset" => !f.stop_keep_overnight,
         "combos" => f.combos,
         "kitchen_stations" => f.kitchen_stations,
         "kds" => f.kds,
@@ -1024,6 +1028,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "tables" => f.tables = !f.tables,
             "waiter_app" => f.waiter_app = !f.waiter_app,
             "stop_list" => f.stop_list = !f.stop_list,
+            "stop_auto" => f.stop_auto_off = !f.stop_auto_off,
+            "stop_daily_reset" => f.stop_keep_overnight = !f.stop_keep_overnight,
             "combos" => f.combos = !f.combos,
             "kitchen_stations" => f.kitchen_stations = !f.kitchen_stations,
             "kds" => f.kds = !f.kds,

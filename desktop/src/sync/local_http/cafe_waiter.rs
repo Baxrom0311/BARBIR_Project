@@ -19,7 +19,8 @@ use crate::cafe::waiter::{
     WaiterAppend, WaiterAppendOutcome, WaiterLineInput, KITCHEN_FAILED, KITCHEN_PENDING, KITCHEN_PRINTED,
     KITCHEN_SKIPPED,
 };
-use std::collections::HashSet;
+use crate::cafe::stop_list::{blocked_message, StopReason};
+use std::collections::{HashMap, HashSet};
 
 type RouteResult = (u16, &'static str, String);
 
@@ -138,17 +139,36 @@ pub(crate) fn order_json(db: &Database, order: &OpenOrder, kitchen: Option<&str>
 
 // ------------------------------------------------------------------ GET menu
 
-fn group_json(g: &ModifierGroupWithOptions) -> serde_json::Value {
+/// Stop-list fields of a menu item / option: `available: false` and `stop_reason` ("manual" | "auto") + `stop_label`
+/// ("TUGADI" | "xomashyo tugadi") when the product is stopped. Not stopped (or module off): nothing is added.
+fn mark_stopped(item: &mut serde_json::Value, stops: &HashMap<String, StopReason>, product_id: &str) {
+    let (Some(reason), Some(obj)) = (stops.get(product_id), item.as_object_mut()) else { return };
+    obj.insert("available".into(), serde_json::Value::from(false));
+    obj.insert("stop_reason".into(), serde_json::Value::from(reason.wire()));
+    obj.insert("stop_label".into(), serde_json::Value::from(reason.label()));
+}
+
+/// Stopped products for the phone (module off / shop / read error: empty, the phone then sees today's behaviour).
+fn stopped_now(db: &Database) -> HashMap<String, StopReason> {
+    db.cafe_stopped().unwrap_or_else(|err| {
+        warn!(error = %err, "Stop-listni o'qib bo'lmadi");
+        HashMap::new()
+    })
+}
+
+fn group_json(g: &ModifierGroupWithOptions, stops: &HashMap<String, StopReason>) -> serde_json::Value {
     let options: Vec<serde_json::Value> = g
         .options
         .iter()
         .map(|o| {
-            serde_json::json!({
+            let mut v = serde_json::json!({
                 "product_id": o.product_id,
                 "name": o.name,
                 "price": o.price,
                 "available": !o.track_stock || o.stock_qty > 0,
-            })
+            });
+            mark_stopped(&mut v, stops, &o.product_id);
+            v
         })
         .collect();
     serde_json::json!({
@@ -178,6 +198,7 @@ fn menu_response(db: &Database) -> RouteResult {
         Err(err) => return internal(err),
     };
     let weighed = weighed_product_ids(db);
+    let stops = stopped_now(db);
     let mut categories: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
     let mut groups: Vec<serde_json::Value> = Vec::new();
     let mut seen_groups: HashSet<String> = HashSet::new();
@@ -186,16 +207,17 @@ fn menu_response(db: &Database) -> RouteResult {
         let group_ids: Vec<String> = item_groups.iter().map(|g| g.group.id.clone()).collect();
         for g in &item_groups {
             if seen_groups.insert(g.group.id.clone()) {
-                groups.push(group_json(g));
+                groups.push(group_json(g, &stops));
             }
         }
-        let item = serde_json::json!({
+        let mut item = serde_json::json!({
             "product_id": t.product_id,
             "name": t.name,
             "price": t.sale_price,
             "available": !t.track_stock || t.stock_qty > 0,
             "modifier_group_ids": group_ids,
         });
+        mark_stopped(&mut item, &stops, &t.product_id);
         let category = if t.category.trim().is_empty() { "Boshqa".to_string() } else { t.category.trim().to_string() };
         match categories.iter_mut().find(|(name, _)| *name == category) {
             Some((_, items)) => items.push(item),
@@ -362,6 +384,7 @@ fn expand_lines(db: &Database, lines: &[PostOrderLine]) -> Result<Vec<WaiterLine
     if lines.len() > MAX_ORDER_LINES {
         return Err(validation(format!("Bir buyurtmada ko'pi bilan {MAX_ORDER_LINES} ta qator bo'ladi")));
     }
+    let stops = stopped_now(db);
     let mut out = Vec::new();
     for l in lines {
         let product_id = l.product_id.trim();
@@ -392,12 +415,39 @@ fn expand_lines(db: &Database, lines: &[PostOrderLine]) -> Result<Vec<WaiterLine
             Err(err) => return Err(internal(err)),
         };
         validate_waiter_modifiers(&product.name, &groups, &l.modifier_product_ids).map_err(|m| validation(m))?;
+        // Stop-list: a dish (or a chosen option) marked "TUGADI" since the phone loaded its menu is refused.
+        if let Some(msg) = stop_rejection(db, &stops, product_id, &product.name, &l.modifier_product_ids) {
+            return Err(validation(msg));
+        }
         out.push(WaiterLineInput { product_id: product_id.to_string(), qty: l.qty, note: l.note.clone() });
         for m in &l.modifier_product_ids {
             out.push(WaiterLineInput { product_id: m.trim().to_string(), qty: l.qty, note: String::new() });
         }
     }
     Ok(out)
+}
+
+/// The 422 message when the dish or one of its options is on the stop-list (`None` = all sellable).
+pub(crate) fn stop_rejection(
+    db: &Database,
+    stops: &HashMap<String, StopReason>,
+    dish_id: &str,
+    dish_name: &str,
+    option_ids: &[String],
+) -> Option<String> {
+    if let Some(reason) = stops.get(dish_id) {
+        return Some(format!("{}. Buyurtmadan olib tashlang (menyuni yangilang)", blocked_message(dish_name, *reason)));
+    }
+    for id in option_ids.iter().map(|s| s.trim()) {
+        if let Some(reason) = stops.get(id) {
+            let name = db.get_product_by_id(id).map(|p| p.name).unwrap_or_else(|_| id.to_string());
+            return Some(format!(
+                "{} (\"{dish_name}\" qo'shimchasi). Boshqasini tanlang (menyuni yangilang)",
+                blocked_message(&name, *reason)
+            ));
+        }
+    }
+    None
 }
 
 /// The repeated / applied answer: the CURRENT order (whatever its status) + the kitchen result.
