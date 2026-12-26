@@ -1,0 +1,420 @@
+import { Theme, CustomerDebtRow, CustomerDebtTxRow } from "../theme.slint";
+import { UzPhoneInput } from "../components/uz_phone_input.slint";
+import { SwCard, SwTh, SwBtn, SwChip, SwInput, SwPill, SwKeypad } from "../components/shift_widgets.slint";
+
+component NsKpi inherits SwCard {
+    in property <string> title;
+    in property <string> value;
+    in property <color> value-color: Theme.k-text;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 4px;
+        SwTh { text: root.title; overflow: elide; }
+        Text { text: root.value; font-size: 22px; font-weight: 800; color: root.value-color; overflow: elide; }
+    }
+}
+
+// One of the three payment modes (naqd / karta / + qarz).
+component NsMode inherits Rectangle {
+    in property <string> label;
+    in property <bool> on: false;
+    in property <color> on-color: Theme.k-green;
+    callback clicked();
+    height: 40px;
+    border-radius: 12px;
+    background: root.on ? root.on-color : Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: root.on ? root.on-color : Theme.k-border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text { text: root.label; font-size: 14px; font-weight: 700; color: root.on ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// Kassir tab 5: Nasiyalar (customers with debt, repayments, debt history).
+export component NasiyaScreen inherits Rectangle {
+    in property <string> total-debt-text: "0 so'm";
+    in property <string> debtors-count-text: "0 ta";
+    in property <string> repaid-today-text: "0 so'm";
+
+    in property <[CustomerDebtRow]> customers: [];
+    in property <[CustomerDebtTxRow]> customer-txs: [];
+
+    in-out property <string> search-query: "";
+    in-out property <bool> only-debtors: true;
+
+    in property <string> selected-customer-id: "";
+    in property <string> selected-customer-name: "";
+    in property <string> selected-customer-phone: "";
+    in property <string> selected-customer-debt-text: "0 so'm";
+    in property <int> selected-customer-debt-uzs: 0;
+
+    // New customer inputs
+    in-out property <string> new-cust-name: "";
+    in-out property <string> new-cust-phone: "";
+    in-out property <string> new-cust-debt: "";
+
+    // Repayment / extra debt form
+    in-out property <int> tx-mode: 0; // 0 = To'lov (Naqd), 1 = To'lov (Karta), 2 = + Qarz yozish
+    in-out property <string> tx-amount-input: "";
+    in-out property <string> tx-note-input: "";
+
+    // 0 = payment form, 1 = history
+    in-out property <int> right-tab: 0;
+    in-out property <bool> add-open: false;
+
+    callback search-changed(string, bool);
+    callback add-customer(string, string, string);
+    callback select-customer(string);
+    callback record-customer-tx(string, int, string, string);
+    callback amount-key(string);
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 12px;
+
+        // Header
+        HorizontalLayout {
+            height: 52px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: "Nasiyalar"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                Text { text: "Qarzdor mijozlar, to'lov qabul qilish va qarz tarixi."; font-size: 13px; color: Theme.k-muted; overflow: elide; }
+            }
+            VerticalLayout {
+                alignment: center;
+                SwBtn {
+                    width: 190px;
+                    height: 44px;
+                    font-size: 15px;
+                    radius: 12px;
+                    label: "+ Mijoz qo'shish";
+                    kind: 0;
+                    clicked => { root.add-open = true; }
+                }
+            }
+        }
+
+        // Totals strip
+        HorizontalLayout {
+            height: 76px;
+            spacing: 12px;
+            NsKpi { title: "JAMI QARZ"; value: root.total-debt-text; value-color: #B91C1C; }
+            NsKpi { title: "QARZDORLAR SONI"; value: root.debtors-count-text; }
+            NsKpi { title: "BUGUN QAYTARILGAN"; value: root.repaid-today-text; value-color: Theme.k-green; }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // Customers
+            VerticalLayout {
+                width: 300px;
+                spacing: 10px;
+
+                SwInput {
+                    field-height: 44px;
+                    placeholder: "Ism yoki telefon...";
+                    value <=> root.search-query;
+                    edited-text(t) => { root.search-changed(t, root.only-debtors); }
+                }
+                HorizontalLayout {
+                    height: 40px;
+                    alignment: start;
+                    SwChip {
+                        label: "Faqat qarzdorlar";
+                        on: root.only-debtors;
+                        on-color: #B91C1C;
+                        clicked => {
+                            root.only-debtors = !root.only-debtors;
+                            root.search-changed(root.search-query, root.only-debtors);
+                        }
+                    }
+                }
+
+                SwCard {
+                    vertical-stretch: 1;
+                    clip: true;
+                    VerticalLayout {
+                        if root.customers.length == 0: Rectangle {
+                            vertical-stretch: 1;
+                            Text {
+                                text: root.only-debtors ? "Qarzi bor mijoz yo'q.\nNasiyaga sotilganda shu yerda ko'rinadi." : "Mijoz topilmadi.";
+                                font-size: 13px;
+                                color: Theme.k-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if root.customers.length > 0: Flickable {
+                            vertical-stretch: 1;
+                            viewport-height: cust-col.preferred-height;
+                            cust-col := VerticalLayout {
+                                width: parent.width;
+                                alignment: start;
+                                for c in root.customers: Rectangle {
+                                    height: 72px;
+                                    background: root.selected-customer-id == c.id ? Theme.k-green-soft : transparent;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.select-customer(c.id); } }
+                                    VerticalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        alignment: center;
+                                        spacing: 3px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { horizontal-stretch: 1; text: c.full-name; font-size: 15px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                                            Text { text: c.has-debt ? c.debt-text : "Qarz yo'q"; font-size: 14px; font-weight: 800; color: c.has-debt ? #B91C1C : Theme.k-green; }
+                                        }
+                                        Text { text: c.phone != "" ? c.phone : "Telefon kiritilmagan"; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                        Text { text: c.last-tx-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                    }
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Selected customer
+            SwCard {
+                horizontal-stretch: 1;
+                clip: true;
+
+                if root.selected-customer-id == "": Text {
+                    text: "Ro'yxatdan mijozni tanlang.\nTo'lov qabul qilish va qarz tarixi shu yerda ko'rinadi.";
+                    font-size: 14px;
+                    color: Theme.k-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                if root.selected-customer-id != "": VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    // Customer + debt
+                    HorizontalLayout {
+                        height: 64px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: root.selected-customer-name; font-size: 20px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                            Text { text: root.selected-customer-phone != "" ? root.selected-customer-phone : "Telefon kiritilmagan"; font-size: 13px; color: Theme.k-muted; overflow: elide; }
+                        }
+                        Rectangle {
+                            width: 176px;
+                            border-radius: 12px;
+                            background: root.selected-customer-debt-uzs > 0 ? (Theme.dark-mode ? #2A0F0F : #FEF2F2) : Theme.k-green-soft;
+                            VerticalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: center;
+                                spacing: 2px;
+                                SwTh { text: root.selected-customer-debt-uzs > 0 ? "QARZI" : "QARZ YO'Q"; color: root.selected-customer-debt-uzs > 0 ? #B91C1C : Theme.k-green; }
+                                Text { text: root.selected-customer-debt-text; font-size: 18px; font-weight: 800; color: root.selected-customer-debt-uzs > 0 ? #B91C1C : Theme.k-green; overflow: elide; }
+                            }
+                        }
+                    }
+
+                    // Tabs
+                    HorizontalLayout {
+                        height: 40px;
+                        spacing: 8px;
+                        alignment: start;
+                        SwChip { label: "To'lov qabul qilish"; on: root.right-tab == 0; on-color: Theme.k-green; clicked => { root.right-tab = 0; } }
+                        SwChip { label: "Tarix (" + root.customer-txs.length + ")"; on: root.right-tab == 1; on-color: Theme.k-green; clicked => { root.right-tab = 1; } }
+                    }
+
+                    // Payment form: modes, amount, note, submit | keypad
+                    if root.right-tab == 0: HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 14px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            NsMode { label: "Naqd to'lov"; on: root.tx-mode == 0; clicked => { root.tx-mode = 0; } }
+                            NsMode { label: "Karta to'lov"; on: root.tx-mode == 1; clicked => { root.tx-mode = 1; } }
+                            NsMode { label: "+ Qarz yozish"; on: root.tx-mode == 2; on-color: #B91C1C; clicked => { root.tx-mode = 2; } }
+
+                            Rectangle {
+                                height: 56px;
+                                border-radius: 12px;
+                                background: Theme.k-field-bg;
+                                border-width: 2px;
+                                border-color: root.tx-mode == 2 ? #B91C1C : Theme.k-green;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 6px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.tx-amount-input == "" ? "0" : root.tx-amount-input;
+                                        font-size: 26px;
+                                        font-weight: 800;
+                                        color: root.tx-amount-input == "" ? Theme.k-muted : Theme.k-text;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text { text: "so'm"; font-size: 13px; color: Theme.k-muted; vertical-alignment: center; }
+                                }
+                            }
+                            if root.selected-customer-debt-uzs > 0 && root.tx-mode != 2: SwPill {
+                                label: "To'liq yopish";
+                                text-color: Theme.k-green;
+                                line-color: Theme.k-green;
+                                clicked => { root.tx-amount-input = root.selected-customer-debt-uzs + ""; }
+                            }
+                            SwInput {
+                                field-height: 44px;
+                                placeholder: "Izoh (ixtiyoriy)";
+                                value <=> root.tx-note-input;
+                            }
+                            Rectangle { vertical-stretch: 1; }
+                            SwBtn {
+                                height: 52px;
+                                font-size: 16px;
+                                radius: 14px;
+                                kind: root.tx-mode == 2 ? 2 : 0;
+                                label: root.tx-mode == 2 ? "Qarzga qo'shish" : "To'lovni qabul qilish";
+                                clicked => {
+                                    root.record-customer-tx(root.selected-customer-id, root.tx-mode, root.tx-amount-input, root.tx-note-input);
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            width: 216px;
+                            alignment: start;
+                            SwKeypad {
+                                compact: true;
+                                key(k) => { root.amount-key(k == "⌫" ? "back" : k); }
+                            }
+                        }
+                    }
+
+                    // History
+                    if root.right-tab == 1: Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        clip: true;
+                        if root.customer-txs.length == 0: Text {
+                            text: "Hali harakat yo'q";
+                            font-size: 14px;
+                            color: Theme.k-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        if root.customer-txs.length > 0: Flickable {
+                            viewport-height: ctx-col.preferred-height;
+                            ctx-col := VerticalLayout {
+                                width: parent.width;
+                                alignment: start;
+                                for tx in root.customer-txs: Rectangle {
+                                    height: 60px;
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+                                            Text { text: tx.note != "" ? tx.tx-type-label + " · " + tx.note : tx.tx-type-label; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                            Text { text: tx.created-at; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 2px;
+                                            Text { text: tx.amount-text; font-size: 14px; font-weight: 800; color: tx.is-payment ? Theme.k-green : #B91C1C; horizontal-alignment: right; }
+                                            Text { text: tx.balance-after-text; font-size: 12px; color: Theme.k-muted; horizontal-alignment: right; }
+                                        }
+                                    }
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Add customer dialog
+    if root.add-open: Rectangle {
+        background: #000000B3;
+        TouchArea {}
+        Rectangle {
+            width: 460px;
+            height: 372px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 18px;
+            background: Theme.card-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border-soft;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text { text: "Yangi mijoz"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                Text { text: "Boshlang'ich qarz kiritilsa, mijoz darhol qarzdorlar ro'yxatiga tushadi."; font-size: 13px; color: Theme.k-muted; wrap: word-wrap; }
+                SwInput { field-height: 48px; placeholder: "Mijoz F.I.Sh."; value <=> root.new-cust-name; }
+                UzPhoneInput {
+                    height: 48px;
+                    radius: 12px;
+                    font-size: 15px;
+                    badge-width: 52px;
+                    badge-height: 30px;
+                    badge-font-size: 13px;
+                    text <=> root.new-cust-phone;
+                }
+                SwInput { field-height: 48px; placeholder: "Boshlang'ich qarz (ixtiyoriy)"; suffix: "so'm"; kind: InputType.number; value <=> root.new-cust-debt; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    height: 52px;
+                    spacing: 10px;
+                    SwBtn {
+                        width: 130px;
+                        height: 52px;
+                        font-size: 16px;
+                        radius: 14px;
+                        kind: 1;
+                        label: "Bekor";
+                        clicked => { root.add-open = false; }
+                    }
+                    SwBtn {
+                        horizontal-stretch: 1;
+                        height: 52px;
+                        font-size: 16px;
+                        radius: 14px;
+                        kind: 0;
+                        label: "Mijozni qo'shish";
+                        enabled: root.new-cust-name != "";
+                        clicked => {
+                            root.add-customer(root.new-cust-name, root.new-cust-phone, root.new-cust-debt);
+                            if root.new-cust-name == "" { root.add-open = false; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

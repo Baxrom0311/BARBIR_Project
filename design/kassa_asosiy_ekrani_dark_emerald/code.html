@@ -1,0 +1,545 @@
+<!DOCTYPE html><html lang="uz" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kassa Asosiy Ekrani (Dark Mode) — BARIBR</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#10B981',
+        'on-primary': '#393939',
+        'kassa-accent': '#10B981',
+        'kassa-accent-hover': '#059669',
+        'kassa-accent-soft': '#ECFDF5',
+        'kassa-accent-border': '#A7F3D0',
+        'ombor-accent': '#F97316',
+        'ombor-accent-hover': '#EA580C',
+        'ombor-accent-soft': '#271406',
+        'ombor-accent-border': '#7C2D12',
+        'kassa-light-bg': '#F8FAFC',
+        'kassa-light-surface': '#FFFFFF',
+        'kassa-light-border': '#E2E8F0',
+        'kassa-light-text': '#0F172A',
+        'kassa-light-muted': '#64748B',
+        'kassa-dark-bg': '#0A0A0C',
+        'kassa-dark-surface': '#141417',
+        'kassa-dark-border': '#26262B',
+        'kassa-dark-text': '#FFFFFF',
+        'kassa-dark-muted': '#A1A1AA',
+        'ombor-light-bg': '#FAFAFA',
+        'ombor-light-surface': '#FFFFFF',
+        'ombor-light-border': '#E4E4E7',
+        'ombor-light-text': '#18181B',
+        'ombor-light-muted': '#71717A',
+        'ombor-dark-bg': '#09090B',
+        'ombor-dark-surface': '#141416',
+        'ombor-dark-surface-elevated': '#1D1D21',
+        'ombor-dark-border': '#27272A',
+        'ombor-dark-text': '#FAFAFA',
+        'ombor-dark-muted': '#A1A1AA',
+        'success': '#10B981',
+        'warning': '#F97316',
+        'danger': '#EF4444',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'lg': '12px',
+        'xl': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '20px',
+        'section': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['26px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['22px', { lineHeight: '28px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', fontWeight: '600' }],
+        'headline-sm': ['15px', { lineHeight: '20px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-md': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', fontWeight: '500' }],
+        'mono-num': ['14px', { lineHeight: '18px', fontWeight: '500' }],
+        'mono-lg': ['20px', { lineHeight: '26px', fontWeight: '700' }],
+      },
+      transitionDuration: {
+        'state-change': '80ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    button, [role="button"] { user-select: none; -webkit-tap-highlight-color: transparent; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: #09090B; }
+    ::-webkit-scrollbar-thumb { background: #27272A; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3F3F46; }
+  </style>
+</head>
+<body class="bg-[#09090B] text-[#FAFAFA] min-h-[1024px] flex flex-col font-body antialiased overflow-hidden select-none" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- TOP HEADER BAR (56px height, 16px horizontal padding, 1px bottom border #27272A) -->
+  <header class="h-[56px] bg-[#121215] border-b border-[#27272A] px-4 flex items-center justify-between shrink-0 z-20">
+    <!-- Left Zone: Emerald Pill "KASSA", Store metadata, Status Badges -->
+    <div class="flex items-center gap-3">
+      <div class="flex items-center gap-2">
+        <span class="px-2.5 py-1 rounded-[6px] text-[11px] font-bold tracking-wider bg-emerald-main text-white uppercase shadow-sm">
+          KASSA
+        </span>
+        <span class="font-headline text-[15px] font-bold text-white tracking-tight">BARIBR</span>
+      </div>
+
+      <div class="h-4 w-px bg-[#27272A]"></div>
+
+      <div class="flex items-center gap-1.5 text-body-sm text-[#FAFAFA] font-medium">
+        <span class="material-symbols-outlined text-[18px] text-[#A1A1AA]">storefront</span>
+        <span>BARIBR POS</span>
+        <span class="text-zinc-600">•</span>
+        <span class="text-emerald-main font-semibold">Madina (Smena #14)</span>
+      </div>
+
+      <div class="h-4 w-px bg-[#27272A]"></div>
+
+      <!-- Semantic Status Badges (Emerald #10B981) + Subtle Offline Queue Example -->
+      <div class="flex items-center gap-2 text-[11px] font-medium">
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#1C1C21] text-zinc-300 border border-[#27272A]">
+          <span class="w-2 h-2 rounded-full bg-[#10B981] animate-pulse"></span>
+          USB Skaner
+        </span>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#1C1C21] text-zinc-300 border border-[#27272A]">
+          <span class="w-2 h-2 rounded-full bg-[#10B981]"></span>
+          USB Xprinter
+        </span>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#1C1C21] text-zinc-300 border border-[#27272A]">
+          <span class="w-2 h-2 rounded-full bg-[#10B981]"></span>
+          Onlayn
+        </span>
+        <!-- Subtle Queue Pill Example (Warning State) -->
+        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] bg-[#1C1C21] text-amber-400 border border-amber-900/60 text-[10px]">
+          <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+          2 ta navbatda
+        </span>
+      </div>
+    </div>
+
+    <!-- Right Zone: Held Carts button, Theme Toggle, Orange Ombor PIN Button -->
+    <div class="flex items-center gap-2.5">
+      <!-- Held carts button "Kechiktirilgan (1)" (blue info badge) -->
+      <button class="h-9 px-3 bg-[#1C1C21] hover:bg-zinc-800 text-zinc-300 border border-[#27272A] rounded-[8px] text-label-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer">
+        <span class="material-symbols-outlined text-[16px] text-sky-400">pause_circle</span>
+        <span>Kechiktirilgan</span>
+        <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-sky-950 text-sky-400 border border-sky-800">1</span>
+      </button>
+
+      <div class="h-4 w-px bg-[#27272A]"></div>
+
+      <!-- Light/Dark Theme toggle button (☀️ / 🌙) -->
+      <button onclick="window.location.href=&#39;../baribr_kassa_1024x768_barcode_first/code.html&#39;" class="w-9 h-9 rounded-[8px] bg-[#1C1C21] hover:bg-zinc-800 text-amber-400 flex items-center justify-center border border-[#27272A] transition-colors cursor-pointer" title="Kunduzgi rejimga o&#39;tish (Light Mode)">
+        <span class="material-symbols-outlined text-[18px]">light_mode</span>
+      </button>
+
+      <!-- Prominent Orange-accented button "📦 Ombor (PIN)" -->
+      <button onclick="window.location.href=&#39;../role_switch_pin_modal/code.html&#39;" class="h-9 px-3.5 bg-black hover:bg-[#1C1C21] active:scale-95 text-orange-main border-2 border-orange-main rounded-[8px] font-label text-label-md font-bold flex items-center gap-2 shadow-xs transition-all cursor-pointer">
+        <span class="material-symbols-outlined text-[18px] text-orange-main">inventory_2</span>
+        <span>📦 Ombor (PIN)</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN VIEWPORT: Left Rail (68px, #000000) + Center Catalog (56%) + Right Cart Dock (44%) -->
+  <div class="flex-1 flex overflow-hidden">
+
+    <!-- LEFT SLIM NAVIGATION RAIL (68px width, 12px vertical padding, 8px item gap, #000000) -->
+    <aside class="w-[68px] bg-[#000000] shrink-0 flex flex-col justify-between items-center py-3 z-10 border-r border-[#27272A]">
+      <div class="flex flex-col items-center gap-2 w-full px-2">
+        <!-- Top logo mark in Emerald Green -->
+        <div class="w-11 h-11 rounded-[10px] bg-[#121215] border border-emerald-main/50 flex items-center justify-center text-emerald-main font-bold text-[15px] mb-1">
+          <span class="material-symbols-outlined text-[24px]">point_of_sale</span>
+        </div>
+
+        <!-- Touch Icon Tabs (52x52px) -->
+        <!-- "Sotuv" (Active solid #10B981 pill) -->
+        <button class="w-[52px] h-[52px] rounded-[10px] flex flex-col items-center justify-center gap-0.5 bg-[#10B981] text-white shadow-sm cursor-pointer">
+          <span class="material-symbols-outlined text-[20px]">shopping_cart_checkout</span>
+          <span class="text-[9px] font-bold tracking-tight">Sotuv</span>
+        </button>
+
+        <!-- "X-Hisobot" -->
+        <button class="w-[52px] h-[52px] rounded-[10px] flex flex-col items-center justify-center gap-0.5 text-[#A1A1AA] hover:text-white hover:bg-[#121215] transition-colors cursor-pointer">
+          <span class="material-symbols-outlined text-[20px]">assignment</span>
+          <span class="text-[9px] font-medium">X-Hisob</span>
+        </button>
+
+        <!-- "Z-Hisobot" -->
+        <button class="w-[52px] h-[52px] rounded-[10px] flex flex-col items-center justify-center gap-0.5 text-[#A1A1AA] hover:text-white hover:bg-[#121215] transition-colors cursor-pointer">
+          <span class="material-symbols-outlined text-[20px]">task</span>
+          <span class="text-[9px] font-medium">Z-Hisob</span>
+        </button>
+
+        <!-- "Vozvrat" -->
+        <button class="w-[52px] h-[52px] rounded-[10px] flex flex-col items-center justify-center gap-0.5 text-[#A1A1AA] hover:text-white hover:bg-[#121215] transition-colors cursor-pointer">
+          <span class="material-symbols-outlined text-[20px]">keyboard_return</span>
+          <span class="text-[9px] font-medium">Vozvrat</span>
+        </button>
+
+        <!-- "Cheklar" -->
+        <button class="w-[52px] h-[52px] rounded-[10px] flex flex-col items-center justify-center gap-0.5 text-[#A1A1AA] hover:text-white hover:bg-[#121215] transition-colors cursor-pointer">
+          <span class="material-symbols-outlined text-[20px]">receipt</span>
+          <span class="text-[9px] font-medium">Cheklar</span>
+        </button>
+      </div>
+
+      <!-- Bottom: Lock / Exit icon -->
+      <div class="w-full px-2">
+        <button class="w-[52px] h-[52px] mx-auto rounded-[10px] flex flex-col items-center justify-center gap-0.5 text-[#A1A1AA] hover:text-red-400 hover:bg-[#121215] transition-colors cursor-pointer">
+          <span class="material-symbols-outlined text-[20px]">lock_open</span>
+          <span class="text-[9px]">Chiqish</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- CENTER PRODUCT CATALOG (56% width, 16px padding, 12px gap, Canvas #09090B) -->
+    <main class="w-[56%] flex flex-col min-w-0 bg-[#09090B] p-4 overflow-hidden border-r border-[#27272A]">
+
+      <!-- Search Bar (52px height, 16px padding, 10px radius, green focus border) -->
+      <div class="h-[52px] bg-[#121215] rounded-[10px] border border-[#27272A] focus-within:border-emerald-main px-4 flex items-center gap-3 shrink-0 mb-3 transition-colors shadow-xs">
+        <span class="material-symbols-outlined text-[22px] text-emerald-main">barcode_scanner</span>
+        <input type="text" placeholder="Shtrix-kod skanerlang yoki tovar nomini yozing..." class="flex-1 bg-transparent border-0 focus:ring-0 text-[#FAFAFA] text-[14px] font-medium placeholder:text-zinc-500 p-0" value autofocus>
+        <div class="flex items-center gap-1.5">
+          <kbd class="px-2 py-1 bg-[#1C1C21] border border-[#27272A] rounded-[6px] text-[11px] font-mono text-zinc-400 font-bold">F2</kbd>
+        </div>
+      </div>
+
+      <!-- Category Filter Pills (40px height, 8px gap) -->
+      <div class="flex items-center gap-2 overflow-x-auto pb-2 shrink-0">
+        <!-- "Barchasi" (Active solid #10B981) -->
+        <button class="h-10 px-4 rounded-[8px] text-label-sm font-bold bg-emerald-main text-white shadow-xs shrink-0 flex items-center gap-1.5 cursor-pointer">
+          <span>Barchasi</span>
+          <span class="px-1.5 py-0.2 rounded text-[10px] bg-emerald-800 text-white font-mono">48</span>
+        </button>
+        <button class="h-10 px-4 rounded-[8px] text-label-sm font-semibold bg-[#121215] text-[#FAFAFA] hover:bg-[#1C1C21] border border-[#27272A] shrink-0 flex items-center gap-1.5 cursor-pointer">
+          <span>Gazli ichimliklar</span>
+          <span class="text-[11px] text-zinc-500 font-mono">18</span>
+        </button>
+        <button class="h-10 px-4 rounded-[8px] text-label-sm font-semibold bg-[#121215] text-[#FAFAFA] hover:bg-[#1C1C21] border border-[#27272A] shrink-0 flex items-center gap-1.5 cursor-pointer">
+          <span>Suvlar</span>
+          <span class="text-[11px] text-zinc-500 font-mono">12</span>
+        </button>
+        <button class="h-10 px-4 rounded-[8px] text-label-sm font-semibold bg-[#121215] text-[#FAFAFA] hover:bg-[#1C1C21] border border-[#27272A] shrink-0 flex items-center gap-1.5 cursor-pointer">
+          <span>Energetiklar</span>
+          <span class="text-[11px] text-zinc-500 font-mono">6</span>
+        </button>
+        <button class="h-10 px-4 rounded-[8px] text-label-sm font-semibold bg-[#121215] text-[#FAFAFA] hover:bg-[#1C1C21] border border-[#27272A] shrink-0 flex items-center gap-1.5 cursor-pointer">
+          <span>Sharbatlar</span>
+          <span class="text-[11px] text-zinc-500 font-mono">9</span>
+        </button>
+      </div>
+
+      <!-- 4-Column Quick Beverage Tiles Grid (10px grid gap, 104px tile height, 12px internal padding, 10px radius) -->
+      <div class="flex-1 overflow-y-auto pr-1">
+        <div class="grid grid-cols-4 gap-2.5 pb-2">
+
+          <!-- Tile 1: "Coca-Cola 1.5L" | Green badge "48 dona" | Bold "13 000 so'm" -->
+          <div role="button" tabindex="0" class="h-[104px] p-3 bg-[#121215] hover:border-emerald-main active:scale-[0.98] border border-[#27272A] rounded-[10px] flex flex-col justify-between cursor-pointer transition-all shadow-xs">
+            <div class="flex items-start justify-between gap-1">
+              <span class="font-headline text-[13px] font-bold text-white leading-tight">
+                Coca-Cola 1.5L
+              </span>
+              <span class="px-2 py-0.5 rounded-[6px] text-[10px] font-mono font-bold bg-[#1C1C21] text-emerald-main border border-emerald-main/40 shrink-0">
+                48 dona
+              </span>
+            </div>
+            <div class="pt-2 border-t border-[#27272A] flex items-baseline justify-between">
+              <span class="font-mono text-[16px] font-bold text-white">
+                13 000 <span class="text-[11px] font-normal text-[#A1A1AA]">so&#39;m</span>
+              </span>
+              <span class="text-[10px] font-mono text-zinc-500">1.5L</span>
+            </div>
+          </div>
+
+          <!-- Tile 2: "Fanta Apelsin 1.5L" | Green badge "38 dona" | Bold "11 000 so'm" -->
+          <div role="button" tabindex="0" class="h-[104px] p-3 bg-[#121215] hover:border-emerald-main active:scale-[0.98] border border-[#27272A] rounded-[10px] flex flex-col justify-between cursor-pointer transition-all shadow-xs">
+            <div class="flex items-start justify-between gap-1">
+              <span class="font-headline text-[13px] font-bold text-white leading-tight">
+                Fanta Apelsin 1.5L
+              </span>
+              <span class="px-2 py-0.5 rounded-[6px] text-[10px] font-mono font-bold bg-[#1C1C21] text-emerald-main border border-emerald-main/40 shrink-0">
+                38 dona
+              </span>
+            </div>
+            <div class="pt-2 border-t border-[#27272A] flex items-baseline justify-between">
+              <span class="font-mono text-[16px] font-bold text-white">
+                11 000 <span class="text-[11px] font-normal text-[#A1A1AA]">so&#39;m</span>
+              </span>
+              <span class="text-[10px] font-mono text-zinc-500">1.5L</span>
+            </div>
+          </div>
+
+          <!-- Tile 3: "Hydrolife 0.5L" | Amber warning badge "5 dona (Kam!)" | Bold "3 000 so'm" -->
+          <div role="button" tabindex="0" class="h-[104px] p-3 bg-[#121215] hover:border-amber-400 active:scale-[0.98] border border-[#27272A] rounded-[10px] flex flex-col justify-between cursor-pointer transition-all shadow-xs">
+            <div class="flex items-start justify-between gap-1">
+              <span class="font-headline text-[13px] font-bold text-white leading-tight">
+                Hydrolife 0.5L
+              </span>
+              <span class="px-2 py-0.5 rounded-[6px] text-[10px] font-mono font-bold bg-amber-950/60 text-amber-400 border border-amber-600/70 shrink-0">
+                5 dona (Kam!)
+              </span>
+            </div>
+            <div class="pt-2 border-t border-[#27272A] flex items-baseline justify-between">
+              <span class="font-mono text-[16px] font-bold text-white">
+                3 000 <span class="text-[11px] font-normal text-[#A1A1AA]">so&#39;m</span>
+              </span>
+              <span class="text-[10px] font-mono text-zinc-500">0.5L</span>
+            </div>
+          </div>
+
+          <!-- Tile 4: "Flash Up 0.45L" | Green badge "120 dona" | Bold "9 500 so'm" -->
+          <div role="button" tabindex="0" class="h-[104px] p-3 bg-[#121215] hover:border-emerald-main active:scale-[0.98] border border-[#27272A] rounded-[10px] flex flex-col justify-between cursor-pointer transition-all shadow-xs">
+            <div class="flex items-start justify-between gap-1">
+              <span class="font-headline text-[13px] font-bold text-white leading-tight">
+                Flash Up 0.45L
+              </span>
+              <span class="px-2 py-0.5 rounded-[6px] text-[10px] font-mono font-bold bg-[#1C1C21] text-emerald-main border border-emerald-main/40 shrink-0">
+                120 dona
+              </span>
+            </div>
+            <div class="pt-2 border-t border-[#27272A] flex items-baseline justify-between">
+              <span class="font-mono text-[16px] font-bold text-white">
+                9 500 <span class="text-[11px] font-normal text-[#A1A1AA]">so&#39;m</span>
+              </span>
+              <span class="text-[10px] font-mono text-zinc-500">0.45L</span>
+            </div>
+          </div>
+
+          <!-- Tile 5: "Lipton Ice Tea 1L" | Red badge "0 dona (Tugagan)" (muted card) | "10 000 so'm" -->
+          <div role="button" tabindex="0" class="h-[104px] p-3 bg-[#121215]/50 border border-red-900/50 rounded-[10px] flex flex-col justify-between opacity-75 cursor-not-allowed transition-all">
+            <div class="flex items-start justify-between gap-1">
+              <span class="font-headline text-[13px] font-bold text-zinc-400 leading-tight">
+                Lipton Ice Tea 1L
+              </span>
+              <span class="px-2 py-0.5 rounded-[6px] text-[10px] font-mono font-bold bg-red-950/70 text-red-400 border border-red-800 shrink-0">
+                0 dona (Tugagan)
+              </span>
+            </div>
+            <div class="pt-2 border-t border-[#27272A] flex items-baseline justify-between">
+              <span class="font-mono text-[16px] font-bold text-zinc-400 line-through">
+                10 000 <span class="text-[11px] font-normal text-zinc-500">so&#39;m</span>
+              </span>
+              <span class="text-[10px] font-mono text-zinc-600">1L</span>
+            </div>
+          </div>
+
+          <!-- Tile 6: "Paket katta" | "Tezkor" | Bold "500 so'm" -->
+          <div role="button" tabindex="0" class="h-[104px] p-3 bg-[#121215] hover:border-emerald-main active:scale-[0.98] border border-[#27272A] rounded-[10px] flex flex-col justify-between cursor-pointer transition-all shadow-xs">
+            <div class="flex items-start justify-between gap-1">
+              <span class="font-headline text-[13px] font-bold text-white leading-tight">
+                Paket katta
+              </span>
+              <span class="px-2 py-0.5 rounded-[6px] text-[10px] font-mono font-bold bg-[#1C1C21] text-zinc-400 border border-[#27272A] shrink-0">
+                Tezkor
+              </span>
+            </div>
+            <div class="pt-2 border-t border-[#27272A] flex items-baseline justify-between">
+              <span class="font-mono text-[16px] font-bold text-white">
+                500 <span class="text-[11px] font-normal text-[#A1A1AA]">so&#39;m</span>
+              </span>
+              <span class="text-[10px] font-mono text-zinc-500">Dona</span>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </main>
+
+    <!-- RIGHT CART & CHECKOUT DOCK (44% width, 16px padding, 1px left border, #121215) -->
+    <section class="w-[44%] bg-[#121215] flex flex-col shrink-0">
+
+      <!-- Cart Header: "Joriy savat (3 ta)" + "+ Kechiktirish" + Red "Tozalash" icon -->
+      <div class="p-4 border-b border-[#27272A] flex items-center justify-between bg-[#121215]">
+        <div class="flex items-center gap-2">
+          <span class="font-headline text-[15px] font-bold text-white">Joriy savat</span>
+          <span class="px-2 py-0.5 rounded-[6px] text-label-xs font-bold bg-emerald-main text-white font-mono">3 ta</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button class="h-8 px-2.5 rounded-[6px] text-label-xs font-semibold bg-[#1C1C21] hover:bg-zinc-800 text-zinc-300 border border-[#27272A] flex items-center gap-1 transition-colors cursor-pointer">
+            <span class="material-symbols-outlined text-[14px]">pause</span>
+            <span>+ Kechiktirish</span>
+          </button>
+          <button class="w-8 h-8 rounded-[6px] text-red-400 hover:text-red-300 hover:bg-red-950/40 flex items-center justify-center transition-colors cursor-pointer" title="Savatni tozalash">
+            <span class="material-symbols-outlined text-[18px]">delete_sweep</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scrollable Cart Rows (10px 12px padding, 8px vertical gap, 10px radius) -->
+      <div class="flex-1 overflow-y-auto p-3 space-y-2">
+
+        <!-- Row 1 (active soft green tint): "Fanta Apelsin 1.5L", green tiny pill "Asl Belgisi ✓", segmented pill toggle ["Dona" | "Blok (6)"] with "Blok (6)" active in #10B981, 38x38px - 1 + touch buttons, bold "63 000 so'm", delete icon -->
+        <div class="p-3 rounded-[10px] bg-[rgba(16,185,129,0.08)] border border-emerald-main/40 transition-colors flex items-center justify-between gap-2">
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-2 mb-1">
+              <span class="font-headline text-[13px] font-bold text-white truncate">Fanta Apelsin 1.5L</span>
+              <span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-[#1C1C21] text-emerald-main border border-emerald-main/50 shrink-0">
+                Asl Belgisi ✓
+              </span>
+            </div>
+            <!-- Segmented Pill Toggle: ["Dona" | "Blok (6)"] ("Blok (6)" active in #10B981) -->
+            <div class="flex items-center gap-2">
+              <div class="inline-flex rounded-[6px] border border-[#27272A] bg-[#1C1C21] p-0.5 text-[11px]">
+                <button class="px-2 py-0.5 rounded text-zinc-400 hover:text-white">Dona</button>
+                <button class="px-2 py-0.5 rounded bg-emerald-main text-white font-bold">Blok (6)</button>
+              </div>
+              <span class="font-mono text-[12px] text-zinc-400">63 000 so&#39;m/blok</span>
+            </div>
+          </div>
+
+          <!-- 38x38px touch buttons: - 1 + -->
+          <div class="flex items-center gap-1 bg-[#1C1C21] p-1 rounded-[8px] border border-[#27272A]">
+            <button class="w-[38px] h-[38px] rounded-[6px] bg-[#121215] hover:bg-zinc-800 text-white font-bold text-[18px] flex items-center justify-center cursor-pointer">−</button>
+            <span class="w-8 text-center font-mono text-[15px] font-bold text-white">1</span>
+            <button class="w-[38px] h-[38px] rounded-[6px] bg-[#121215] hover:bg-zinc-800 text-white font-bold text-[18px] flex items-center justify-center cursor-pointer">+</button>
+          </div>
+
+          <!-- Line total & Delete icon -->
+          <div class="text-right pl-2 shrink-0">
+            <div class="font-mono text-[16px] font-bold text-white">63 000</div>
+            <button class="text-red-400 hover:text-red-300 transition-colors p-1 cursor-pointer">
+              <span class="material-symbols-outlined text-[18px]">delete</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Row 2: "Hydrolife 0.5L", ["Dona" | "Blok (12)"] ("Dona" active), - 2 +, "6 000 so'm" -->
+        <div class="p-3 rounded-[10px] bg-[#1C1C21] border border-[#27272A] hover:border-zinc-700 transition-colors flex items-center justify-between gap-2">
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-2 mb-1">
+              <span class="font-headline text-[13px] font-bold text-white truncate">Hydrolife 0.5L</span>
+              <span class="px-1.5 py-0.2 rounded text-[10px] font-bold bg-[#121215] text-emerald-main border border-emerald-main/40 shrink-0">
+                Asl Belgisi ✓
+              </span>
+            </div>
+            <!-- Toggle: "Dona" active in #10B981 -->
+            <div class="flex items-center gap-2">
+              <div class="inline-flex rounded-[6px] border border-[#27272A] bg-[#121215] p-0.5 text-[11px]">
+                <button class="px-2 py-0.5 rounded bg-emerald-main text-white font-bold">Dona</button>
+                <button class="px-2 py-0.5 rounded text-zinc-400 hover:text-white">Blok (12)</button>
+              </div>
+              <span class="font-mono text-[12px] text-zinc-400">3 000 so&#39;m/dona</span>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1 bg-[#121215] p-1 rounded-[8px] border border-[#27272A]">
+            <button class="w-[38px] h-[38px] rounded-[6px] bg-[#1C1C21] hover:bg-zinc-800 text-white font-bold text-[18px] flex items-center justify-center cursor-pointer">−</button>
+            <span class="w-8 text-center font-mono text-[15px] font-bold text-white">2</span>
+            <button class="w-[38px] h-[38px] rounded-[6px] bg-[#1C1C21] hover:bg-zinc-800 text-white font-bold text-[18px] flex items-center justify-center cursor-pointer">+</button>
+          </div>
+
+          <div class="text-right pl-2 shrink-0">
+            <div class="font-mono text-[16px] font-bold text-white">6 000</div>
+            <button class="text-red-400 hover:text-red-300 transition-colors p-1 cursor-pointer">
+              <span class="material-symbols-outlined text-[18px]">delete</span>
+            </button>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Bottom Checkout Card (16px padding, 12px radius, elevated surface #1C1C21) -->
+      <div class="p-4 bg-[#1C1C21] border-t border-[#27272A] rounded-t-[12px] space-y-3 shrink-0">
+
+        <!-- Action Row: "+ Chegirma" & "+ Mijoz (Nasiya)" -->
+        <div class="grid grid-cols-2 gap-2">
+          <button class="h-9 px-3 rounded-[8px] bg-[#121215] hover:bg-zinc-800 border border-[#27272A] text-zinc-300 font-label text-label-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
+            <span class="material-symbols-outlined text-[16px] text-emerald-main">percent</span>
+            <span>+ Chegirma</span>
+          </button>
+          <button class="h-9 px-3 rounded-[8px] bg-[#121215] hover:bg-zinc-800 border border-[#27272A] text-zinc-300 font-label text-label-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
+            <span class="material-symbols-outlined text-[16px] text-emerald-main">person_add</span>
+            <span>+ Mijoz (Nasiya)</span>
+          </button>
+        </div>
+
+        <!-- Summary Rows: Chegirma & huge bold JAMI: 69 000 so'm (28px bold tabular numerals) -->
+        <div class="bg-[#121215] p-3 rounded-[10px] border border-[#27272A] space-y-1">
+          <div class="flex justify-between text-body-sm text-[#A1A1AA]">
+            <span>Chegirma:</span>
+            <span class="font-mono text-emerald-main font-semibold">0 so&#39;m</span>
+          </div>
+          <div class="pt-1.5 border-t border-[#27272A] flex items-baseline justify-between">
+            <span class="font-headline text-[16px] font-bold text-white uppercase tracking-tight">JAMI:</span>
+            <div class="text-right">
+              <span class="font-mono text-[28px] font-bold text-white tracking-tight">69 000</span>
+              <span class="text-[13px] font-medium text-[#A1A1AA] ml-1">so&#39;m</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Payment Method Segmented Chips (44px height, 8px gap) -->
+        <div class="grid grid-cols-4 gap-2 font-label">
+          <!-- "Naqd" (Active #10B981) -->
+          <button class="h-[44px] rounded-[8px] bg-[#10B981] text-white font-bold flex items-center justify-center gap-1 shadow-sm cursor-pointer">
+            <span class="material-symbols-outlined text-[16px]">payments</span>
+            <span class="text-label-xs">Naqd</span>
+          </button>
+          <button class="h-[44px] rounded-[8px] bg-[#121215] hover:bg-zinc-800 border border-[#27272A] text-zinc-300 font-semibold flex items-center justify-center gap-1 cursor-pointer">
+            <span class="material-symbols-outlined text-[16px] text-zinc-400">qr_code_2</span>
+            <span class="text-label-xs">Karta / QR</span>
+          </button>
+          <button class="h-[44px] rounded-[8px] bg-[#121215] hover:bg-zinc-800 border border-[#27272A] text-zinc-300 font-semibold flex items-center justify-center gap-1 cursor-pointer">
+            <span class="material-symbols-outlined text-[16px] text-zinc-400">receipt_long</span>
+            <span class="text-label-xs">Nasiya</span>
+          </button>
+          <button class="h-[44px] rounded-[8px] bg-[#121215] hover:bg-zinc-800 border border-[#27272A] text-zinc-300 font-semibold flex items-center justify-center gap-1 cursor-pointer">
+            <span class="material-symbols-outlined text-[16px] text-zinc-400">pie_chart</span>
+            <span class="text-label-xs">Aralash</span>
+          </button>
+        </div>
+
+        <!-- Massive Primary CTA Button (62px height, 12px radius, solid #10B981) -->
+        <button onclick="alert(&#39;Xprinter termal chek chiqarilmoqda... Jami: 69 000 so\&#39;m&#39;);" class="w-full h-[62px] bg-[#10B981] hover:bg-[#059669] active:scale-[0.99] text-white rounded-[12px] font-headline text-[16px] font-bold flex items-center justify-center gap-3 shadow-lg transition-all cursor-pointer">
+          <span class="material-symbols-outlined text-[24px]">print</span>
+          <span>CHEK CHIQARISH (F12) • XPRINTER</span>
+        </button>
+
+      </div>
+    </section>
+
+  </div>
+
+
+
+</body></html>

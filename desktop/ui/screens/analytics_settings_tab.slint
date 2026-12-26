@@ -1,0 +1,643 @@
+// Ombor -> Sozlamalar (board O14): a hub with seven sections. "Foydalanuvchilar va PIN" opens the Xodimlar screen (O15).
+import { Theme, Validation, ReceiptCfg, KeyboardCtl } from "../theme.slint";
+import { DevicesState, SyncHealth } from "../devices.slint";
+import { UzPhoneInput } from "../components/uz_phone_input.slint";
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on: false;
+    in property <length> min-w: 0px;
+    callback clicked();
+    height: 40px;
+    min-width: root.min-w;
+    border-radius: 20px;
+    background: root.on ? #C2410C : Theme.k-key-bg;
+    border-width: root.on ? 0px : 1.5px;
+    border-color: Theme.k-border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 16px;
+        Text { text: root.label; font-size: 13px; font-weight: 700; color: root.on ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in property <bool> on: false;
+    callback clicked();
+    width: 52px;
+    height: 30px;
+    border-radius: 15px;
+    background: root.on ? Theme.k-green : (Theme.dark-mode ? #3F3F4A : #CBD2DC);
+    TouchArea { x: -4px; y: -6px; width: parent.width + 8px; height: parent.height + 12px; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 24px; height: 24px; border-radius: 12px; background: #FFFFFF;
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> detail: "";
+    in property <bool> on: false;
+    in property <bool> last: false;
+    callback clicked();
+    height: 50px;
+    HorizontalLayout {
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.title; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+            if root.detail != "": Text { text: root.detail; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+        }
+        Toggle { y: (parent.height - self.height) / 2; on: root.on; clicked => { root.clicked(); } }
+    }
+    if !root.last: Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+}
+
+// Label above a 48px field (board .fld / .inp).
+component SField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder: "";
+    in-out property <string> value;
+    in property <bool> secret: false;
+    in property <bool> elide-label: true;
+    // number-only field (phone, PIN): the on-screen keyboard opens in its numeric layout
+    in property <bool> numeric: false;
+    callback focused(length);
+    spacing: 4px;
+    Text { text: root.label; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; overflow: elide; }
+    Rectangle {
+        height: 48px; border-radius: 12px; clip: true;
+        background: fi.has-focus ? Theme.ombor-accent-soft : Theme.k-key-bg;
+        border-width: fi.has-focus ? 2.5px : 1.5px;
+        border-color: fi.has-focus ? #C2410C : Theme.k-border;
+        TouchArea { clicked => { fi.focus(); } }
+        if root.value == "": Text { x: 14px; width: parent.width - 28px; height: parent.height; text: root.placeholder; color: Theme.k-muted; font-size: 15px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+        fi := TextInput {
+            x: 14px; width: parent.width - 28px; height: parent.height;
+            text <=> root.value;
+            input-type: root.secret ? InputType.password : InputType.text;
+            font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
+            changed has-focus => {
+                if (self.has-focus) {
+                    KeyboardCtl.numeric = root.numeric;
+                    KeyboardCtl.open = true;
+                    root.focused(root.absolute-position.y);
+                }
+            }
+        }
+    }
+}
+
+// Value box with "-" and "+" (kassa number, copies): board .inp holding a number.
+component StepField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> text;
+    callback minus();
+    callback plus();
+    spacing: 4px;
+    Text { text: root.label; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; overflow: elide; }
+    Rectangle {
+        height: 48px; border-radius: 12px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+        HorizontalLayout {
+            padding-left: 14px; padding-right: 6px; spacing: 4px;
+            Text { horizontal-stretch: 1; text: root.text; font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; }
+            Rectangle {
+                width: 40px; height: 40px; y: (parent.height - self.height) / 2; border-radius: 10px; background: Theme.k-field-bg;
+                TouchArea { mouse-cursor: pointer; clicked => { root.minus(); } }
+                Rectangle { width: 12px; height: 2px; background: Theme.k-text; }
+            }
+            Rectangle {
+                width: 40px; height: 40px; y: (parent.height - self.height) / 2; border-radius: 10px; background: Theme.k-field-bg;
+                TouchArea { mouse-cursor: pointer; clicked => { root.plus(); } }
+                Rectangle { width: 12px; height: 2px; background: Theme.k-text; }
+                Rectangle { width: 2px; height: 12px; background: Theme.k-text; }
+            }
+        }
+    }
+}
+
+component BigButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> outline: false;
+    in property <bool> danger: false;
+    in property <bool> disabled: false;
+    callback clicked();
+    height: 52px;
+    border-radius: 14px;
+    background: root.disabled ? Theme.k-border : (root.outline || root.danger ? Theme.k-key-bg : #C2410C);
+    border-width: root.outline || root.danger ? 1.5px : 0px;
+    border-color: root.danger ? #FCA5A5 : (Theme.dark-mode ? #7C2D12 : #FDBA74);
+    TouchArea { enabled: !root.disabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text {
+        text: root.label;
+        font-size: 16px; font-weight: 800;
+        color: root.danger ? (Theme.dark-mode ? #FCA5A5 : #B91C1C) : (root.outline ? #C2410C : #FFFFFF);
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+component SectionRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> on: false;
+    in property <bool> danger: false;
+    in property <bool> last: false;
+    callback clicked();
+    height: 52px;
+    background: root.on ? Theme.ombor-accent-soft : transparent;
+    if root.on: Rectangle { x: 0px; width: 4px; background: #C2410C; }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px;
+        Text {
+            horizontal-stretch: 1; text: root.label; font-size: 14px; font-weight: root.on ? 800 : 600;
+            color: root.danger ? (Theme.dark-mode ? #FCA5A5 : #B91C1C) : Theme.k-text;
+            vertical-alignment: center; overflow: elide;
+        }
+        Path {
+            width: 8px; height: 12px; y: (parent.height - self.height) / 2;
+            viewbox-width: 8; viewbox-height: 12;
+            stroke: #8B97A8; stroke-width: 1.8px; fill: transparent;
+            commands: "M1.5 1.5 L6.5 6 L1.5 10.5";
+        }
+    }
+    if !root.last: Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+}
+
+export component SettingsTab inherits Rectangle {
+    callback backup-now();
+    in property <string> db-path-text: "";
+    callback exit-app();
+    in property <bool> keyboard-open: false;
+    callback open-qr-pairing();
+    callback open-staff();
+    callback open-license();
+    in property <string> license-text: "";
+    callback link-account(string, string, string, string);
+    in-out property <string> account-phone: "";
+    in-out property <string> account-pass: "";
+    in-out property <string> account-pass2: "";
+    in-out property <string> account-store: "";
+    in property <string> account-status: "";
+    in property <bool> account-status-error: false;
+    in property <bool> account-busy: false;
+    in property <string> account-linked-phone: "";
+    // 0 Do'kon, 1 Kassa va printer, 2 Qurilmalar, 3 Foydalanuvchilar (opens Xodimlar), 4 Telefon, 5 Zaxira, 6 Xavfli zona
+    in-out property <int> section: 1;
+    init => { root.section = ReceiptCfg.start-section; }
+    private property <bool> reset-armed: false;
+    // the word the owner types to confirm wiping the database
+    private property <string> reset-word: "";
+    callback reset-database(string);
+    callback save-settings(string, string, string, string, string, string);
+    in-out property <string> set-new-pin: "";
+    in property <bool> ombor-pin-is-set: false;
+    in-out property <string> set-owner-name: "Do'kon egasi";
+    in-out property <string> set-owner-phone: "";
+    in-out property <string> set-printer-name: "XP-80C";
+    in-out property <string> set-store-name: "Bari Biz!";
+    in-out property <string> set-sync-url: "https://pos.baribiz.uz";
+
+    // Scrolls so the field whose window y is `field-y` sits just under the top edge when the keyboard is up.
+    function reveal(field-y: length) {
+        if (root.keyboard-open) {
+            set-flick.content-y = -Math.max(0px, Math.min(field-y - set-col.absolute-position.y - 40px, set-col.preferred-height - set-flick.height));
+        }
+    }
+
+    function open-section(i: int) {
+        root.reset-armed = false;
+        if (i == 3) {
+            root.open-staff();
+        } else {
+            root.section = i;
+            set-flick.content-y = 0px;
+            if (i == 2) {
+                DevicesState.refresh();
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+
+        Text { height: 44px; text: "Sozlamalar"; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // Section list
+            Rectangle {
+                width: 230px;
+                border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft; clip: true;
+                VerticalLayout {
+                    alignment: start;
+                    SectionRow { label: "Do'kon ma'lumotlari"; on: root.section == 0; clicked => { root.open-section(0); } }
+                    SectionRow { label: "Kassa va printer"; on: root.section == 1; clicked => { root.open-section(1); } }
+                    SectionRow { label: "Qurilmalar"; on: root.section == 2; clicked => { root.open-section(2); } }
+                    SectionRow { label: "Foydalanuvchilar va PIN"; on: root.section == 3; clicked => { root.open-section(3); } }
+                    SectionRow { label: "Telefon bilan kirish"; on: root.section == 4; clicked => { root.open-section(4); } }
+                    SectionRow { label: "Zaxira nusxa"; on: root.section == 5; clicked => { root.open-section(5); } }
+                    SectionRow { label: SyncHealth.failed-count > 0 ? "Sinxronizatsiya (" + SyncHealth.failed-count + ")" : "Sinxronizatsiya"; on: root.section == 7; clicked => { root.open-section(7); } }
+                    SectionRow { label: "Xavfli zona"; danger: true; on: root.section == 6; last: true; clicked => { root.open-section(6); } }
+                }
+            }
+
+            // Section content
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft; clip: true;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 14px;
+
+                    set-flick := Flickable {
+                        vertical-stretch: 1;
+                        content-height: set-col.preferred-height;
+
+                        set-col := VerticalLayout {
+                            width: parent.width;
+                            spacing: 14px;
+                            alignment: start;
+
+                            // ---------------------------------------------------------- 0: Do'kon ma'lumotlari
+                            if root.section == 0: Text { text: "Do'kon ma'lumotlari"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                            if root.section == 0: HorizontalLayout {
+                                spacing: 12px;
+                                SField { horizontal-stretch: 1; label: "DO'KON NOMI (CHEKDA CHIQADI)"; value <=> root.set-store-name; focused(y) => { root.reveal(y); } }
+                                SField { horizontal-stretch: 1; label: "DO'KON EGASI ISMI"; value <=> root.set-owner-name; focused(y) => { root.reveal(y); } }
+                            }
+                            if root.section == 0: HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 4px;
+                                    Text { text: "DO'KON EGASI TELEFONI"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; }
+                                    UzPhoneInput {
+                                        height: 48px;
+                                        radius: 12px;
+                                        font-size: 15px;
+                                        badge-width: 52px;
+                                        badge-height: 30px;
+                                        badge-font-size: 13px;
+                                        bg-color: Theme.k-key-bg;
+                                        text-color: Theme.k-text;
+                                        default-border-color: Theme.k-border;
+                                        text <=> root.set-owner-phone;
+                                        focus-changed(f) => { if (f) { root.reveal(self.absolute-position.y); } }
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 4px;
+                                    Text { text: "EGASI PIN-KODI (4 RAQAM)"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; }
+                                    Rectangle {
+                                        height: 48px; border-radius: 12px; clip: true;
+                                        background: st-pin-in.has-focus ? Theme.ombor-accent-soft : Theme.k-key-bg;
+                                        border-width: st-pin-in.has-focus ? 2.5px : 1.5px;
+                                        border-color: st-pin-in.has-focus ? #C2410C : Theme.k-border;
+                                        TouchArea { clicked => { st-pin-in.focus(); } }
+                                        if root.set-new-pin == "": Text {
+                                            x: 14px; width: parent.width - 28px; height: parent.height;
+                                            text: root.ombor-pin-is-set ? "PIN o'rnatilgan (bo'sh = eski)" : "PIN o'rnatilmagan";
+                                            color: Theme.k-muted; font-size: 14px; font-weight: 500; vertical-alignment: center; overflow: elide;
+                                        }
+                                        FocusScope {
+                                            x: 14px; width: parent.width - 28px; height: parent.height;
+                                            capture-key-pressed(event) => {
+                                                if (event.text == Key.Backspace || event.text == Key.Delete
+                                                    || event.text == Key.LeftArrow || event.text == Key.RightArrow
+                                                    || event.text == Key.Home || event.text == Key.End
+                                                    || event.text == Key.Tab || event.text == Key.Return
+                                                    || event.modifiers.control) {
+                                                    return reject;
+                                                }
+                                                if (!Validation.is-digit-key(event.text)) {
+                                                    return accept;
+                                                }
+                                                if (Validation.digits-count(root.set-new-pin) >= 4) {
+                                                    return accept;
+                                                }
+                                                return reject;
+                                            }
+                                            st-pin-in := TextInput {
+                                                width: parent.width; height: parent.height; text <=> root.set-new-pin; input-type: InputType.password;
+                                                color: #C2410C; font-size: 15px; font-weight: 800; vertical-alignment: center; single-line: true;
+                                                changed has-focus => {
+                                                    if (self.has-focus) {
+                                                        KeyboardCtl.numeric = true;
+                                                        KeyboardCtl.open = true;
+                                                        root.reveal(self.absolute-position.y);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.section == 0: SField { label: "SERVER MANZILI (SINXRONLASH)"; value <=> root.set-sync-url; placeholder: "https://pos.baribiz.uz"; focused(y) => { root.reveal(y); } }
+                            if root.section == 0: Rectangle {
+                                height: 52px; border-radius: 12px; background: Theme.k-field-bg;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.open-license(); } }
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 14px; spacing: 10px;
+                                    Text { text: "Litsenziya"; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                                    Text { horizontal-stretch: 1; text: root.license-text; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; }
+                                    Text { text: "Ochish"; font-size: 13px; font-weight: 800; color: #C2410C; vertical-alignment: center; }
+                                }
+                            }
+                            if root.section == 0: VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "Tariflar va obunalar"; font-size: 14px; font-weight: 800; color: Theme.k-text; }
+                                Text { text: "Bepul (hozir mavjud): savdo, ombor, kirim, qarz daftari, telefon ilova."; font-size: 12px; font-weight: 600; color: Theme.k-text; wrap: word-wrap; }
+                                Text { text: "Biznes (tez orada): hisobotlar va mahsulot tahlili."; font-size: 12px; font-weight: 600; color: Theme.k-text; wrap: word-wrap; }
+                                Text { text: "AI (qisman, kengaytirilmoqda): chekdan kirim va AI nazorat."; font-size: 12px; font-weight: 600; color: Theme.k-text; wrap: word-wrap; }
+                                Text { text: "Pullik tariflar narxi hali e'lon qilinmagan. Hozir asosiy POS bepul. Batafsil: baribiz.uz"; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                            }
+                            if root.section == 0: VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "Biz bilan aloqa"; font-size: 14px; font-weight: 800; color: Theme.k-text; }
+                                Text { text: "Telefon: +998 93 558 03 11    Telegram: @Baxrom0311"; font-size: 13px; font-weight: 700; color: Theme.k-green; wrap: word-wrap; }
+                            }
+                            if root.section == 0: BigButton { outline: true; label: "Dasturni yopish"; clicked => { root.exit-app(); } }
+
+                            // ---------------------------------------------------------- 1: Kassa va printer
+                            if root.section == 1: Text { text: "Kassa va printer"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                            if root.section == 1: HorizontalLayout {
+                                spacing: 12px;
+                                StepField {
+                                    width: 150px;
+                                    label: "KASSA RAQAMI (1–99)";
+                                    text: ReceiptCfg.kassa-no;
+                                    minus => { ReceiptCfg.kassa-no = Math.max(1, ReceiptCfg.kassa-no - 1); }
+                                    plus => { ReceiptCfg.kassa-no = Math.min(99, ReceiptCfg.kassa-no + 1); }
+                                }
+                                SField { horizontal-stretch: 1; label: "PRINTER NOMI (WINDOWS)"; value <=> ReceiptCfg.printer; focused(y) => { root.reveal(y); } }
+                                VerticalLayout {
+                                    width: 120px; spacing: 4px;
+                                    Text { text: " "; font-size: 11px; }
+                                    BigButton { height: 48px; label: "Test chek"; outline: true; clicked => { ReceiptCfg.print-test(); } }
+                                }
+                            }
+                            if root.section == 1 && ReceiptCfg.printers.length > 0: HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                for name in ReceiptCfg.printers: Chip { label: name; on: ReceiptCfg.printer == name; clicked => { ReceiptCfg.printer = name; } }
+                            }
+                            if root.section == 1: VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "QOG'OZ KENGLIGI"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; }
+                                HorizontalLayout {
+                                    spacing: 8px; alignment: start;
+                                    Chip { label: "58 mm"; on: ReceiptCfg.paper == "58"; clicked => { ReceiptCfg.paper = "58"; } }
+                                    Chip { label: "80 mm"; on: ReceiptCfg.paper == "80"; clicked => { ReceiptCfg.paper = "80"; } }
+                                    Chip { label: "Printerlarni qidirish"; clicked => { ReceiptCfg.refresh-printers(); } }
+                                }
+                            }
+                            if root.section == 1: HorizontalLayout {
+                                spacing: 12px;
+                                StepField {
+                                    width: 150px;
+                                    label: "NUSXA SONI";
+                                    text: ReceiptCfg.copies;
+                                    minus => { ReceiptCfg.copies = ReceiptCfg.copies == "3" ? "2" : "1"; }
+                                    plus => { ReceiptCfg.copies = ReceiptCfg.copies == "1" ? "2" : "3"; }
+                                }
+                                SField { horizontal-stretch: 1; label: "DO'KON MANZILI (CHEKDA)"; value <=> ReceiptCfg.address; focused(y) => { root.reveal(y); } }
+                            }
+                            if root.section == 1: SField { label: "CHEK OXIRIDAGI YOZUV"; value <=> ReceiptCfg.footer; focused(y) => { root.reveal(y); } }
+                            if root.section == 1: VerticalLayout {
+                                spacing: 2px;
+                                ToggleRow {
+                                    title: "Sotuvdan keyin avtomatik chop etish";
+                                    detail: "Kassirda chek ko'rinmaydi, to'g'ridan-to'g'ri printerga ketadi";
+                                    on: ReceiptCfg.auto-print;
+                                    clicked => { ReceiptCfg.auto-print = !ReceiptCfg.auto-print; }
+                                }
+                                ToggleRow { title: "Qog'ozni kesish"; on: ReceiptCfg.cut; clicked => { ReceiptCfg.cut = !ReceiptCfg.cut; } }
+                                ToggleRow { title: "Pul tortmasini ochish"; on: ReceiptCfg.drawer; clicked => { ReceiptCfg.drawer = !ReceiptCfg.drawer; } }
+                                ToggleRow {
+                                    title: "Tarozi yorlig'i shtrix-kodi";
+                                    detail: "2 PPPPP VVVVV K: SKU raqami va vazn (gramm) shtrix-kodda";
+                                    on: ReceiptCfg.scale-barcodes;
+                                    clicked => { ReceiptCfg.scale-barcodes = !ReceiptCfg.scale-barcodes; }
+                                }
+                                ToggleRow {
+                                    title: "Chekda kirill harflar (CP866)";
+                                    detail: "O'chiq bo'lsa, kirill matn lotinga o'giriladi";
+                                    on: ReceiptCfg.encoding == "cp866";
+                                    last: true;
+                                    clicked => { ReceiptCfg.encoding = ReceiptCfg.encoding == "cp866" ? "translit" : "cp866"; }
+                                }
+                            }
+                            if root.section == 1: Text { text: "Do'kon profili — " + ReceiptCfg.profile-summary; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+
+                            // ---------------------------------------------------------- 2: Qurilmalar
+                            if root.section == 2: HorizontalLayout {
+                                height: 44px; spacing: 10px;
+                                Text { horizontal-stretch: 1; text: "Ulangan qurilmalar"; font-size: 18px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                                Chip { y: 2px; label: DevicesState.busy ? "..." : "Yangilash"; clicked => { DevicesState.refresh(); } }
+                                if DevicesState.rows.length > 1: Rectangle {
+                                    y: 2px; height: 40px; width: 150px; border-radius: 20px; background: Theme.k-key-bg; border-width: 1.5px; border-color: #FCA5A5;
+                                    TouchArea { mouse-cursor: pointer; clicked => { DevicesState.confirm-id = ""; DevicesState.confirm-others = true; } }
+                                    Text { text: "Boshqalarini uzish"; font-size: 13px; font-weight: 700; color: Theme.dark-mode ? #FCA5A5 : #B91C1C; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                            }
+                            if root.section == 2 && DevicesState.confirm-others: Rectangle {
+                                height: 56px; border-radius: 12px; background: Theme.k-field-bg; border-width: 1.5px; border-color: #FCA5A5;
+                                HorizontalLayout {
+                                    padding-left: 12px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 8px;
+                                    Text { horizontal-stretch: 1; text: "Shu kassadan boshqa barcha qurilmalar uzilsinmi?"; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; wrap: word-wrap; }
+                                    Rectangle {
+                                        width: 100px; height: 44px; border-radius: 12px; background: #B91C1C;
+                                        TouchArea { mouse-cursor: pointer; clicked => { DevicesState.confirm-others = false; DevicesState.revoke-others(); } }
+                                        Text { text: "Ha, uzish"; color: #FFFFFF; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                    Rectangle {
+                                        width: 70px; height: 44px; border-radius: 12px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                                        TouchArea { mouse-cursor: pointer; clicked => { DevicesState.confirm-others = false; } }
+                                        Text { text: "Yo'q"; color: Theme.k-text; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                            if root.section == 2 && DevicesState.status != "": Text {
+                                text: DevicesState.status;
+                                font-size: 12px; font-weight: 700; wrap: word-wrap;
+                                color: DevicesState.status-error ? Theme.danger : Theme.k-muted;
+                            }
+                            if root.section == 2: VerticalLayout {
+                                for row in DevicesState.rows: Rectangle {
+                                    height: DevicesState.confirm-id == row.id && row.id != "" ? 112px : 64px;
+                                    VerticalLayout {
+                                        padding-top: 8px; padding-bottom: 4px; spacing: 4px;
+                                        HorizontalLayout {
+                                            height: 48px; spacing: 12px;
+                                            Rectangle {
+                                                width: 40px; height: 40px; y: (parent.height - self.height) / 2; border-radius: 20px;
+                                                background: row.kind == 0 ? Theme.k-green-soft : Theme.k-field-bg;
+                                                Text { text: row.kind == 0 ? "T" : (row.kind == 1 ? "K" : "?"); color: row.kind == 0 ? Theme.k-green : Theme.k-text; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1; alignment: center;
+                                                HorizontalLayout {
+                                                    spacing: 8px; alignment: start;
+                                                    Text { text: row.title; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                                    if row.current: Rectangle {
+                                                        width: 44px; height: 20px; border-radius: 6px; background: Theme.k-green-soft;
+                                                        Text { text: "Siz"; color: Theme.k-green; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                                    }
+                                                }
+                                                Text { text: row.kind-text + (row.via != "" ? " · " + row.via : "") + " · " + row.last-seen; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                            }
+                                            if row.can-revoke: Rectangle {
+                                                width: 84px; height: 40px; y: (parent.height - self.height) / 2; border-radius: 12px;
+                                                background: Theme.k-key-bg; border-width: 1.5px; border-color: #FCA5A5;
+                                                TouchArea { mouse-cursor: pointer; clicked => { DevicesState.confirm-others = false; DevicesState.confirm-id = row.id; } }
+                                                Text { text: "Uzish"; color: Theme.dark-mode ? #FCA5A5 : #B91C1C; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                        }
+                                        if DevicesState.confirm-id == row.id && row.id != "": HorizontalLayout {
+                                            height: 44px; spacing: 8px;
+                                            Text { horizontal-stretch: 1; text: row.current ? "Bu kassaning o'zi. Uzilsinmi?" : "Bu qurilma uzilsinmi?"; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                            Rectangle {
+                                                width: 100px; height: 44px; border-radius: 12px; background: #B91C1C;
+                                                TouchArea { mouse-cursor: pointer; clicked => { DevicesState.confirm-id = ""; DevicesState.revoke(row.id); } }
+                                                Text { text: "Ha, uzish"; color: #FFFFFF; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                            Rectangle {
+                                                width: 70px; height: 44px; border-radius: 12px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                                                TouchArea { mouse-cursor: pointer; clicked => { DevicesState.confirm-id = ""; } }
+                                                Text { text: "Yo'q"; color: Theme.k-text; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                }
+                            }
+                            if root.section == 2 && DevicesState.rows.length == 0 && DevicesState.status == "": Text {
+                                text: "Qurilmalar ro'yxati yuklanmoqda...";
+                                font-size: 13px; font-weight: 600; color: Theme.k-muted;
+                            }
+
+                            // ---------------------------------------------------------- 4: Telefon bilan kirish
+                            if root.section == 4: Text { text: "Telefon bilan kirish"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                            if root.section == 4: Text {
+                                text: root.account-linked-phone != "" ? "Bog'langan: " + root.account-linked-phone : "Telefon ilovasida QR-kodsiz kirish uchun raqam va parol belgilang.";
+                                font-size: 13px; font-weight: 600; color: root.account-linked-phone != "" ? Theme.k-green : Theme.k-muted; wrap: word-wrap;
+                            }
+                            if root.section == 4: Rectangle {
+                                height: 48px; border-radius: 12px; background: Theme.k-green-soft; border-width: 1.5px; border-color: Theme.k-green;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.open-qr-pairing(); } }
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 14px;
+                                    Text { horizontal-stretch: 1; text: "Mobil ilovani QR-kod orqali ulash"; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                                    Text { text: "QR ochish"; font-size: 13px; font-weight: 800; color: Theme.k-green; vertical-alignment: center; }
+                                }
+                            }
+                            if root.section == 4: HorizontalLayout {
+                                spacing: 12px;
+                                SField { horizontal-stretch: 1; label: "TELEFON (+998 XX XXX XX XX)"; numeric: true; value <=> root.account-phone; focused(y) => { root.reveal(y); } }
+                                SField { horizontal-stretch: 1; label: "DO'KON NOMI (IXTIYORIY)"; value <=> root.account-store; focused(y) => { root.reveal(y); } }
+                            }
+                            if root.section == 4: HorizontalLayout {
+                                spacing: 12px;
+                                SField { horizontal-stretch: 1; label: "PAROL (KAMIDA 8 BELGI)"; value <=> root.account-pass; secret: true; focused(y) => { root.reveal(y); } }
+                                SField { horizontal-stretch: 1; label: "PAROLNI TAKRORLANG"; value <=> root.account-pass2; secret: true; focused(y) => { root.reveal(y); } }
+                            }
+
+                            // ---------------------------------------------------------- 5: Zaxira nusxa
+                            if root.section == 5: Text { text: "Zaxira nusxa"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                            if root.section == 5: Text {
+                                text: "Bazaning to'liq nusxasi shu kompyuterdagi zaxira papkasiga yoziladi. Z-hisobot yopilganda ham avtomatik nusxa olinadi.";
+                                font-size: 13px; color: Theme.k-muted; wrap: word-wrap;
+                            }
+                            if root.section == 5: BigButton { label: "BAZANI ZAXIRALASH"; clicked => { root.backup-now(); } }
+                            if root.section == 5: Rectangle {
+                                height: 62px; border-radius: 12px; background: Theme.k-field-bg;
+                                VerticalLayout {
+                                    padding-left: 14px; padding-right: 14px; alignment: center; spacing: 2px;
+                                    Text { text: "LOKAL SQLITE BAZA (OFLAYN)"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-green; }
+                                    Text { text: root.db-path-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                }
+                            }
+
+                            // ---------------------------------------------------------- 7: Sinxronizatsiya
+                            if root.section == 7: Text { text: "Sinxronizatsiya"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                            if root.section == 7: Text {
+                                text: "Yuborilmagan: " + SyncHealth.pending-count + " ta. Serverga o'tmagan (xato) hodisalar: " + SyncHealth.failed-count + " ta.";
+                                font-size: 13px; font-weight: 600; color: Theme.k-muted; wrap: word-wrap;
+                            }
+                            if root.section == 7 && SyncHealth.failed-count > 0: Text {
+                                text: "Oxirgi xato: " + (SyncHealth.failed-reason == "" ? "noma'lum" : SyncHealth.failed-reason);
+                                font-size: 12px; color: Theme.k-muted; wrap: word-wrap;
+                            }
+                            if root.section == 7 && SyncHealth.failed-count > 0: BigButton { label: "QAYTA URINISH"; clicked => { SyncHealth.retry(); } }
+                            if root.section == 7 && SyncHealth.status != "": Text {
+                                text: SyncHealth.status; font-size: 12px; font-weight: 700; color: Theme.k-green; wrap: word-wrap;
+                            }
+
+                            // ---------------------------------------------------------- 6: Xavfli zona
+                            if root.section == 6: Text { text: "Xavfli zona"; font-size: 18px; font-weight: 800; color: Theme.dark-mode ? #FCA5A5 : #B91C1C; }
+                            if root.section == 6: Text {
+                                text: "Bu amallar qaytarilmaydi. Bazani nolga tushirishdan oldin zaxira nusxa oling.";
+                                font-size: 13px; color: Theme.k-muted; wrap: word-wrap;
+                            }
+                            if root.section == 6 && root.reset-armed: Text {
+                                text: "Hamma ma'lumot o'chadi (zaxira nusxa avval olinadi). Tasdiqlash uchun pastga NOLGA deb yozing.";
+                                font-size: 12px; font-weight: 700; color: Theme.dark-mode ? #FCA5A5 : #B91C1C; wrap: word-wrap;
+                            }
+                            if root.section == 6 && root.reset-armed: SField { label: "TASDIQLASH SO'ZI"; placeholder: "NOLGA"; value <=> root.reset-word; focused(y) => { root.reveal(y); } }
+                            if root.section == 6: BigButton {
+                                danger: true;
+                                disabled: root.reset-armed && root.reset-word.to-uppercase() != "NOLGA";
+                                label: root.reset-armed ? "TASDIQLASH: NOLGA TUSHIRISH" : "BAZANI NOLGA TUSHIRISH";
+                                clicked => {
+                                    if (!root.reset-armed) {
+                                        root.reset-armed = true;
+                                        root.reset-word = "";
+                                    } else {
+                                        root.reset-armed = false;
+                                        root.reset-database(root.reset-word);
+                                        root.reset-word = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Results of the pinned buttons are shown right above them (always in view)
+                    if root.section == 1 && ReceiptCfg.status != "": Text {
+                        text: ReceiptCfg.status;
+                        color: ReceiptCfg.status-error ? Theme.danger : Theme.k-green;
+                        font-size: 13px; font-weight: 700; wrap: word-wrap;
+                    }
+                    if root.section == 4 && root.account-status != "": Text {
+                        text: root.account-status;
+                        color: root.account-status-error ? #DC2626 : Theme.k-green;
+                        font-size: 13px; font-weight: 700; wrap: word-wrap;
+                    }
+                    if root.section == 4: BigButton {
+                        label: root.account-busy ? "Yuborilmoqda..." : "Hisob yaratish / do'konni bog'lash";
+                        disabled: root.account-busy;
+                        clicked => { root.link-account(root.account-phone, root.account-pass, root.account-pass2, root.account-store != "" ? root.account-store : root.set-store-name); }
+                    }
+
+                    // Pinned save button (board: SAQLASH at the bottom of the card)
+                    if root.section == 0: BigButton {
+                        label: "SAQLASH";
+                        clicked => { root.save-settings(root.set-store-name, root.set-owner-name, root.set-owner-phone, root.set-new-pin, ReceiptCfg.printer, root.set-sync-url); }
+                    }
+                    if root.section == 1: HorizontalLayout {
+                        spacing: 10px;
+                        BigButton { width: 170px; label: "Test chek"; outline: true; clicked => { ReceiptCfg.print-test(); } }
+                        BigButton {
+                            horizontal-stretch: 1;
+                            label: "SAQLASH";
+                            clicked => { root.set-printer-name = ReceiptCfg.printer; ReceiptCfg.save(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

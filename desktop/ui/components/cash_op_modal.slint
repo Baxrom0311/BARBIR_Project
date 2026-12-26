@@ -1,0 +1,278 @@
+import { Theme } from "../theme.slint";
+import { ShiftBar, SwCard, SwTh, SwBtn, SwChip, SwKeypad, SwInput, SwGlyph } from "shift_widgets.slint";
+
+// Boards K9 (cash out / in without a sale) and K10 (hand cash to another cashier; the receiver types their PIN here).
+export component CashOpModal inherits Rectangle {
+    in-out property <int> mode: 0; // 0 take out, 1 put in, 2 hand to another cashier
+    in-out property <int> reason: 0;
+    in-out property <int> receiver: 0;
+    // which field the keypad types into in mode 2: 0 amount, 1 receiver PIN
+    in-out property <int> field: 0;
+    in-out property <string> note: "";
+    in property <string> amount-text: "";
+    in property <string> expected-text: "";
+    in property <string> after-text: "";
+    in property <string> error-text: "";
+    in property <[string]> receivers: [];
+    in property <[string]> receiver-info: [];
+    in property <string> receiver-name: "";
+    in property <string> my-name: "";
+    in property <string> my-after-text: "";
+    in property <string> rec-expected-text: "";
+    in property <string> rec-after-text: "";
+    in property <int> pin-length: 0;
+    in property <string> app-version: "v1.0.12";
+    in property <string> clock-text: "";
+
+    callback key(string);
+    callback confirm();
+    callback cancel();
+    callback mode-changed();
+    callback request-keyboard(bool);
+
+    property <[string]> out-row1: ["Inkassatsiya (egasiga topshirish)", "Mayda pul olish", "Xarajat (yo'l kira, suv)"];
+    property <[string]> out-row2: ["Ta'minotchiga to'lov", "Boshqa"];
+    property <[string]> in-reasons: ["Mayda pul", "Egasi berdi", "Boshqa"];
+    property <[string]> transfer-reasons: ["Mayda pul", "Qaytim uchun", "Boshqa"];
+    property <bool> has-receiver: root.receivers.length > 0;
+
+    background: Theme.canvas-bg;
+    TouchArea {}
+
+    VerticalLayout {
+        ShiftBar { app-version: root.app-version; clock-text: root.clock-text; }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding: 16px;
+            spacing: 16px;
+
+            // ------------------------------------------------------------ left
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 12px;
+                alignment: start;
+                Text { text: root.mode == 2 ? "Kassirga pul uzatish" : "Kassadan pul chiqarish / qo'yish"; font-size: 24px; font-weight: 800; color: Theme.k-text; }
+                Text {
+                    text: root.mode == 2
+                        ? "Mayda pul yoki qaytim uchun pul kerak bo'lsa, ikkala smena ham yozib boriladi, shunda hech kimning hisobi buzilmaydi."
+                        : "Savdo emas, lekin tortmadagi naqd pul o'zgaradi. Smena hisobotida alohida ko'rinadi.";
+                    font-size: 14px;
+                    color: Theme.k-muted;
+                    wrap: word-wrap;
+                }
+
+                // what to do: out / in / hand over
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 52px;
+                    for t[i] in ["Pul CHIQARISH", "Pul QO'YISH", "Kassirga uzatish"]: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 52px;
+                        border-radius: 26px;
+                        background: root.mode == i ? (i == 0 ? #B91C1C : (i == 1 ? #C2410C : Theme.k-green)) : Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: root.mode == i ? (i == 0 ? #B91C1C : (i == 1 ? #C2410C : Theme.k-green)) : Theme.k-border;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.mode = i; root.reason = 0; root.receiver = 0; root.field = 0; root.mode-changed(); }
+                        }
+                        Text { text: t; font-size: 13px; font-weight: 700; color: root.mode == i ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+
+                // K10: from -> to
+                if root.mode == 2: HorizontalLayout {
+                    spacing: 10px;
+                    height: 74px;
+                    SwCard {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+                            SwTh { text: "KIMDAN (SIZ)"; }
+                            Text { text: root.my-name; font-size: 18px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                            Text { text: "Kutilgan naqd " + root.expected-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                        }
+                    }
+                    SwGlyph { name: "arrow_forward"; size: 24px; glyph-color: Theme.k-muted; y: (parent.height - self.height) / 2; }
+                    SwCard {
+                        horizontal-stretch: 1;
+                        border-width: 2.5px;
+                        border-color: Theme.k-green;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { if root.receivers.length > 1 { root.receiver = Math.mod(root.receiver + 1, root.receivers.length); root.mode-changed(); } }
+                        }
+                        VerticalLayout {
+                            padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+                            SwTh { text: root.receivers.length > 1 ? "KIMGA (bosing: boshqasi)" : "KIMGA"; }
+                            Text { text: root.has-receiver ? root.receivers[Math.min(root.receiver, root.receivers.length - 1)] : "—"; font-size: 18px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                            Text { text: root.has-receiver ? root.receiver-info[Math.min(root.receiver, root.receiver-info.length - 1)] : "Hozir boshqa ochiq smena yo'q"; font-size: 12px; color: root.has-receiver ? Theme.k-muted : #B91C1C; overflow: elide; }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    SwTh { text: "SABAB"; }
+                    if root.mode == 0: VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for r[i] in root.out-row1: SwChip {
+                                label: r;
+                                on: root.reason == i;
+                                clicked => { root.reason = i; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for r[i] in root.out-row2: SwChip {
+                                label: r;
+                                on: root.reason == i + 3;
+                                clicked => { root.reason = i + 3; }
+                            }
+                        }
+                    }
+                    if root.mode != 0: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for r[i] in root.mode == 1 ? root.in-reasons : root.transfer-reasons: SwChip {
+                            label: r;
+                            on: root.reason == i;
+                            clicked => { root.reason = i; }
+                        }
+                    }
+                }
+
+                if root.mode != 2: VerticalLayout {
+                    spacing: 4px;
+                    SwTh { text: "Izoh"; letter-spacing: 0px; }
+                    SwInput {
+                        value <=> root.note;
+                        placeholder: "Masalan: yo'l kira, kuryer uchun";
+                        wants-keyboard(n) => { root.request-keyboard(n); }
+                    }
+                }
+
+                if root.mode != 2: SwCard {
+                    height: 126px;
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: "Hozir tortmada (kutilgan)"; font-size: 14px; color: Theme.k-muted; }
+                            Text { text: root.expected-text; font-size: 14px; font-weight: 700; color: Theme.k-text; }
+                        }
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: root.mode == 0 ? "Chiqariladi" : "Qo'yiladi"; font-size: 14px; color: Theme.k-muted; }
+                            Text {
+                                text: (root.mode == 0 ? "− " : "+ ") + (root.amount-text == "" ? "0" : root.amount-text);
+                                font-size: 14px; font-weight: 700;
+                                color: root.mode == 0 ? #B91C1C : #166534;
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.k-border-soft; }
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: root.mode == 0 ? "Qoladi" : "Bo'ladi"; font-size: 16px; font-weight: 700; color: Theme.k-text; }
+                            Text { text: root.after-text; font-size: 16px; font-weight: 700; color: Theme.k-text; }
+                        }
+                    }
+                }
+
+                if root.mode == 2: SwCard {
+                    height: 118px;
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        spacing: 6px;
+                        SwTh { text: "NATIJA"; }
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: root.my-name + " kutilgan naqdi"; font-size: 14px; color: Theme.k-text; }
+                            Text { text: root.expected-text; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                            SwGlyph { name: "arrow_forward"; size: 14px; glyph-color: Theme.k-text; y: (parent.height - self.height) / 2; }
+                            Text { text: root.my-after-text; font-size: 14px; font-weight: 700; color: #B91C1C; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: (root.receiver-name != "" ? root.receiver-name : "Qabul qiluvchi") + " kutilgan naqdi"; font-size: 14px; color: Theme.k-text; }
+                            Text { text: root.rec-expected-text; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                            SwGlyph { name: "arrow_forward"; size: 14px; glyph-color: Theme.k-text; y: (parent.height - self.height) / 2; }
+                            Text { text: root.rec-after-text; font-size: 14px; font-weight: 700; color: #166534; vertical-alignment: center; }
+                        }
+                        Text { text: "Ikkala smena hisobotida \"Kassirlar o'rtasida uzatma\" qatori bo'ladi."; font-size: 12px; color: Theme.k-muted; }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+                if root.error-text != "": Text { text: root.error-text; font-size: 13px; font-weight: 700; color: #B91C1C; wrap: word-wrap; }
+                if root.mode == 2: Rectangle {
+                    height: 42px;
+                    border-radius: 12px;
+                    background: Theme.k-green-soft;
+                    border-width: 1.5px;
+                    border-color: #6EE7B7;
+                    Text { x: 14px; width: parent.width - 28px; text: "Uzatma faqat qabul qiluvchi PIN bilan tasdiqlagandan keyin amalga oshadi."; font-size: 13px; font-weight: 600; color: #065F46; vertical-alignment: center; overflow: elide; }
+                }
+            }
+
+            // ------------------------------------------------------------ right
+            VerticalLayout {
+                width: 340px;
+                spacing: 12px;
+                alignment: start;
+                SwCard {
+                    height: 90px;
+                    border-width: root.mode == 2 && root.field == 0 ? 2.5px : 1.5px;
+                    border-color: root.mode == 2 && root.field == 0 ? Theme.k-green : Theme.k-border-soft;
+                    TouchArea { clicked => { root.field = 0; } }
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        SwTh { text: "SUMMA"; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            Text { text: root.amount-text == "" ? "0" : root.amount-text; font-size: 36px; font-weight: 800; color: root.amount-text == "" ? Theme.k-muted : Theme.k-text; vertical-alignment: bottom; }
+                            Text { text: "so'm"; font-size: 14px; color: Theme.k-muted; vertical-alignment: bottom; }
+                        }
+                    }
+                }
+                SwKeypad { key(k) => { root.key(k); } }
+
+                if root.mode == 2: SwCard {
+                    height: 66px;
+                    border-width: root.field == 1 ? 2.5px : 1.5px;
+                    border-color: root.field == 1 ? Theme.k-green : Theme.k-border-soft;
+                    TouchArea { clicked => { root.field = 1; } }
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            SwTh { text: (root.receiver-name != "" ? root.receiver-name.to-uppercase() : "QABUL QILUVCHI") + " PIN-KODI"; }
+                            Text { text: "qabul qilganini tasdiqlaydi"; font-size: 12px; color: Theme.k-muted; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: 8px;
+                            for i in 4: Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 18px; height: 18px; border-radius: 9px;
+                                background: i < root.pin-length ? Theme.k-text : Theme.k-border;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+                SwBtn {
+                    height: root.mode == 2 ? 56px : 64px;
+                    font-size: root.mode == 2 ? 16px : 18px;
+                    kind: root.mode == 0 ? 2 : 0;
+                    label: root.mode == 0 ? "PUL CHIQARISH" : (root.mode == 1 ? "PUL QO'YISH" : "UZATISH");
+                    clicked => { root.confirm(); }
+                }
+                SwBtn { height: 52px; kind: 1; font-size: 15px; label: "Bekor qilish"; clicked => { root.cancel(); } }
+            }
+        }
+    }
+}

@@ -1,0 +1,70 @@
+[package]
+name = "baribr-pos"
+version = "1.1.0"
+edition = "2021"
+description = "Bari Biz! — Offline-first Native Windows POS & Warehouse Management System"
+
+[[bin]]
+name = "BariBiz"
+path = "src/main.rs"
+
+[dependencies]
+slint = "1.9"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serialport = "4"
+qrcode = { version = "0.14", default-features = false }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.10"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.9"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+# Keep Slint, SQLite, and graphics dependencies fast (60 FPS) even in dev mode!
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+# Quick builds for trying a change on the till (exe.yml): no LTO, parallel codegen. Customer releases use `release`.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
+
+[dev-dependencies]
+# Headless Slint platform: lets tests drive the real MainWindow callbacks (PIN sign-in, shifts, cash operations).
+i-slint-backend-testing = "=1.19.0"

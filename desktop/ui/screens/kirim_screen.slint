@@ -1,0 +1,522 @@
+import { Theme, SupplierRow, KirimLineRow, KirimPickRow } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { Th, FieldInput, ChipBtn, BoardBtn, BoardCard } from "../components/ombor_form.slint";
+
+// O4: Kirim (partiya). One delivery from one supplier = one partiya: add every product line, then save once.
+export component KirimScreen inherits Rectangle {
+    in property <[SupplierRow]> suppliers: [];
+
+    // search
+    in-out property <string> search-text;
+    in property <[KirimPickRow]> results: [];
+
+    // the line being typed
+    in property <string> sel-id;
+    in property <string> sel-name;
+    in property <string> sel-info;
+    in property <bool> sel-expiring: false;
+    in property <bool> has-pack: true;
+    in-out property <string> packs;
+    in-out property <string> units;
+    in-out property <bool> by-pack: true;
+    in-out property <string> cost;
+    in-out property <string> expiry;
+    in property <string> total-text: "0 dona";
+    in property <string> conv-label: "1 DONA";
+    in property <string> conv-text: "0";
+    in property <bool> weighed: false;
+    in property <string> unit: "kg";
+
+    // the partiya
+    in property <[KirimLineRow]> lines: [];
+    in property <string> batch-head: "PARTIYA · BO'SH";
+    in property <string> batch-time;
+    in property <string> batch-total: "0";
+    in-out property <string> supplier;
+    in-out property <string> paid;
+    in property <int> debt-kind: 0; // 0 none, 1 debt, 2 paid, 3 overpaid
+    in property <string> debt-text;
+    in property <string> error-text;
+    // Unknown scanned code: shows a real "+ Yangi mahsulot" button
+    in property <string> unknown-code;
+    // Focus requests from Rust: after a pick the quantity gets the cursor, after "qo'shish" the scan box does.
+    in property <int> focus-tick: 0;
+    in property <int> focus-target: 0; // 0 scan box, 1 blok, 2 dona/kg, 3 narx
+    // The field the number keypad types into (-1 = none): 0 narx, 1 to'landi, 2 muddat, 3 blok, 4 dona/kg
+    in-out property <int> active: -1;
+    // The first keypad key after focusing a field replaces its old value
+    in-out property <bool> fresh: true;
+
+    callback search-changed(string);
+    callback search-submitted(string);
+    callback pick(string);
+    callback field-edited(int, string); // 0 cost, 1 paid, 2 expiry, 3 blok, 4 dona/kg
+    callback recalc();
+    callback add-line();
+    callback remove-line(int);
+    callback pay-all();
+    callback save-batch();
+    callback key(int, string, bool);
+    callback new-product();
+
+    property <[string]> keys-top: ["1", "2", "3", "4", "5", "6", "7"];
+    property <[string]> keys-bottom: ["8", "9", "0", ",", "back"];
+
+    background: transparent;
+
+    function do-focus(t: int) {
+        if (t == 1 && root.sel-id != "") { packs-in.take-focus(); }
+        else if (t == 2 && root.sel-id != "") { units-in.take-focus(); }
+        else if (t == 3 && root.sel-id != "") { cost-in.take-focus(); }
+        else { search-input.focus(); }
+    }
+    // Enter / "Keyingi": blok or dona -> narx -> the line is added (and the scan box gets the cursor back)
+    function advance(src: int) {
+        if (src == 3 || src == 4) { cost-in.take-focus(); }
+        else if (src == 0 || src == 2) { root.add-line(); }
+    }
+    function press(k: string) {
+        if (root.active >= 0) {
+            root.key(root.active, k, root.fresh);
+            root.fresh = false;
+        }
+    }
+
+    init => { root.do-focus(root.focus-target); }
+    changed focus-tick => { root.do-focus(root.focus-target); }
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 44px;
+            spacing: 12px;
+            Text { text: "Kirim (partiya)"; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+            Text { text: "Bir ta'minotchidan kelgan hamma tovarni bitta partiyaga yig'ing"; font-size: 13px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // ---------------- left: the line being typed ----------------
+            BoardCard {
+                horizontal-stretch: 1;
+                min-width: 0px;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    // search: scanner or name
+                    Rectangle {
+                        height: 48px;
+                        border-radius: 24px;
+                        background: Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: search-input.has-focus ? Theme.ombor-accent : Theme.k-border;
+                        if root.search-text == "": Text {
+                            x: 18px; width: parent.width - 36px; height: parent.height;
+                            text: "Tovarni skanerlang yoki nomini yozing…";
+                            font-size: 15px; font-weight: 500; color: Theme.k-muted; vertical-alignment: center; overflow: elide;
+                        }
+                        search-input := TextInput {
+                            x: 18px; width: parent.width - 36px; height: parent.height;
+                            text <=> root.search-text;
+                            font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
+                            edited => { root.search-changed(self.text); }
+                            accepted => { root.search-submitted(self.text); }
+                            changed has-focus => { if (self.has-focus) { root.active = -1; } }
+                        }
+                    }
+
+                    // unknown barcode: a real button instead of a hint
+                    if root.unknown-code != "": Rectangle {
+                        height: 48px;
+                        border-radius: 12px;
+                        background: Theme.ombor-accent;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.new-product(); } }
+                        Text { text: "+ Yangi mahsulot  «" + root.unknown-code + "»"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                    }
+
+                    // the chosen product
+                    Rectangle {
+                        height: 60px;
+                        border-radius: 12px;
+                        background: root.sel-id != "" ? (Theme.dark-mode ? #271406 : #FFF7ED) : Theme.k-field-bg;
+                        border-width: 1.5px;
+                        border-color: root.sel-id != "" ? #FDBA74 : Theme.k-border-soft;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: root.sel-id != "" ? root.sel-name : "Tovar tanlanmagan";
+                                    font-size: 16px; font-weight: 800;
+                                    color: root.sel-id != "" ? Theme.k-text : Theme.k-muted;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: root.sel-id != "" ? root.sel-info : "Shtrix-kodni skanerlang yoki yuqoridan qidirib tanlang";
+                                    font-size: 12px; color: Theme.k-muted; overflow: elide;
+                                }
+                            }
+                            if root.sel-expiring: Rectangle {
+                                width: expiring-text.preferred-width + 16px;
+                                height: 21px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                background: Theme.dark-mode ? #2A1F08 : #FEF3C7;
+                                expiring-text := Text { text: "Muddati yaqin"; font-size: 11px; font-weight: 700; color: Theme.dark-mode ? #FCD34D : #92400E; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+
+                    Th { text: "MIQDOR"; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: stretch;
+                        VerticalLayout {
+                            visible: root.has-pack;
+                            horizontal-stretch: root.has-pack ? 1 : 0;
+                            max-width: root.has-pack ? 100000px : 0px;
+                            spacing: 4px;
+                            Th { text: "Blok"; }
+                            packs-in := FieldInput {
+                                text <=> root.packs;
+                                placeholder: "0";
+                                input-type: InputType.number;
+                                auto-kb: false;
+                                select-on-focus: true;
+                                edited(t) => { root.fresh = false; root.field-edited(3, t); }
+                                accepted(t) => { root.advance(3); }
+                                focused => { root.active = 3; root.fresh = true; }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Th { text: root.weighed ? "Miqdor (" + root.unit + ")" : (root.has-pack ? "+ Dona" : "Dona"); }
+                            units-in := FieldInput {
+                                text <=> root.units;
+                                placeholder: root.weighed ? "12,5" : "0";
+                                suffix: root.weighed ? root.unit : "";
+                                input-type: root.weighed ? InputType.text : InputType.number;
+                                auto-kb: false;
+                                select-on-focus: true;
+                                edited(t) => { root.fresh = false; root.field-edited(4, t); }
+                                accepted(t) => { root.advance(4); }
+                                focused => { root.active = 4; root.fresh = true; }
+                            }
+                        }
+                        VerticalLayout {
+                            width: 120px;
+                            spacing: 4px;
+                            Th { text: "JAMI"; }
+                            Text { height: 48px; text: root.total-text; font-size: 22px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                        }
+                    }
+
+                    Th { text: "NARX"; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: stretch;
+                        if root.has-pack: HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: end;
+                                ChipBtn { label: "1 blok narxi"; on: root.by-pack; clicked => { root.by-pack = true; root.recalc(); } }
+                            }
+                            VerticalLayout {
+                                alignment: end;
+                                ChipBtn { label: "1 dona narxi"; on: !root.by-pack; clicked => { root.by-pack = false; root.recalc(); } }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Th { text: "Narx"; }
+                            cost-in := FieldInput {
+                                text <=> root.cost;
+                                placeholder: "0";
+                                suffix: root.weighed ? "so'm/" + root.unit : "so'm";
+                                grouped: true;
+                                input-type: InputType.number;
+                                auto-kb: false;
+                                select-on-focus: true;
+                                edited(t) => { root.fresh = false; root.field-edited(0, t); }
+                                accepted(t) => { root.advance(0); }
+                                focused => { root.active = 0; root.fresh = true; }
+                            }
+                        }
+                        VerticalLayout {
+                            width: 100px;
+                            spacing: 4px;
+                            Th { text: root.conv-label; }
+                            Text { height: 48px; text: root.conv-text; font-size: 15px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; overflow: elide; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Th { text: "Yaroqlilik muddati"; }
+                            FieldInput {
+                                text <=> root.expiry;
+                                placeholder: "KK.OO.YYYY (ixtiyoriy)";
+                                grouped: true;
+                                input-type: InputType.number;
+                                auto-kb: false;
+                                select-on-focus: true;
+                                edited(t) => { root.fresh = false; root.field-edited(2, t); }
+                                accepted(t) => { root.advance(2); }
+                                focused => { root.active = 2; root.fresh = true; }
+                            }
+                        }
+                        VerticalLayout {
+                            width: 200px;
+                            spacing: 4px;
+                            Th { text: " "; }
+                            BoardBtn { height: 48px; label: "+ Partiyaga qo'shish"; font-size: 13px; border-radius: 12px; clicked => { root.add-line(); } }
+                        }
+                    }
+
+                    // number keypad: types into the field that has the cursor (blok, dona, narx, muddat)
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for k in root.keys-top: Rectangle {
+                                horizontal-stretch: 1;
+                                height: 44px;
+                                border-radius: 10px;
+                                background: kt-ta.pressed ? Theme.k-field-bg : Theme.k-key-bg;
+                                border-width: 1.5px;
+                                border-color: Theme.k-border;
+                                kt-ta := TouchArea { mouse-cursor: pointer; clicked => { root.press(k); } }
+                                Text { text: k; font-size: 19px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for k in root.keys-bottom: Rectangle {
+                                horizontal-stretch: 1;
+                                height: 44px;
+                                border-radius: 10px;
+                                background: kb-ta.pressed ? Theme.k-field-bg : Theme.k-key-bg;
+                                border-width: 1.5px;
+                                border-color: Theme.k-border;
+                                opacity: (k == "," && !root.weighed) ? 0.35 : 1.0;
+                                kb-ta := TouchArea { enabled: k != "," || root.weighed; mouse-cursor: pointer; clicked => { root.press(k); } }
+                                if k == "back": Icon { name: "backspace"; size: 22px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                                if k != "back": Text { text: k; font-size: 19px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 2;
+                                height: 44px;
+                                border-radius: 10px;
+                                background: Theme.ombor-accent;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.advance(root.active); } }
+                                Text { text: (root.active == 0 || root.active == 2) ? "Qo'shish" : "Keyingi"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+
+                // search results float over the card
+                if root.results.length > 0: Rectangle {
+                    x: 16px;
+                    y: 16px + 48px + 4px;
+                    width: parent.width - 32px;
+                    height: root.results.length * 52px + 4px;
+                    border-radius: 12px;
+                    background: Theme.k-key-bg;
+                    border-width: 1.5px;
+                    border-color: Theme.k-border;
+                    drop-shadow-blur: 16px;
+                    drop-shadow-color: #00000033;
+                    drop-shadow-offset-y: 4px;
+                    clip: true;
+                    VerticalLayout {
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+                        for r in root.results: Rectangle {
+                            height: 52px;
+                            background: hit-ta.has-hover ? Theme.k-field-bg : transparent;
+                            hit-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick(r.id); } }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
+                                    Text { text: r.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                    Text { text: r.sub; font-size: 11px; color: Theme.k-muted; overflow: elide; }
+                                }
+                                Text { text: r.stock; font-size: 12px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------- right: the partiya ----------------
+            VerticalLayout {
+                width: 300px;
+                spacing: 12px;
+
+                BoardCard {
+                    vertical-stretch: 1;
+                    clip: true;
+                    VerticalLayout {
+                        Rectangle {
+                            height: 41px;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                Th { text: root.batch-head; vertical-alignment: center; horizontal-stretch: 1; }
+                                Text { text: root.batch-time; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        }
+
+                        if root.lines.length == 0: Rectangle {
+                            vertical-stretch: 1;
+                            Text { text: "Partiya bo'sh"; font-size: 14px; font-weight: 600; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        if root.lines.length > 0: Flickable {
+                            vertical-stretch: 1;
+                            viewport-height: lines-col.preferred-height;
+                            lines-col := VerticalLayout {
+                                alignment: start;
+                                for ln[i] in root.lines: Rectangle {
+                                    height: ln.expiry-text == "" ? 58px : 74px;
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        spacing: 6px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            alignment: center;
+                                            Text { text: ln.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                            Text { text: ln.detail; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                                            if ln.expiry-text != "": Text { text: ln.expiry-text; font-size: 11px; font-weight: 700; color: Theme.dark-mode ? #FCD34D : #92400E; overflow: elide; }
+                                        }
+                                        Text { width: 84px; text: ln.total-text; font-size: 14px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                        Rectangle {
+                                            width: 36px;
+                                            height: 36px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 18px;
+                                            background: Theme.k-key-bg;
+                                            border-width: 1.5px;
+                                            border-color: #FCA5A5;
+                                            TouchArea { mouse-cursor: pointer; clicked => { root.remove-line(i); } }
+                                            Icon { name: "close"; size: 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: #B91C1C; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 60px;
+                            Rectangle { y: 0px; height: 1px; background: Theme.k-border-soft; }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 6px;
+                                Th { text: "JAMI"; vertical-alignment: center; horizontal-stretch: 1; }
+                                Text { text: root.batch-total; font-size: 26px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                                Text { text: "so'm"; font-size: 13px; color: Theme.k-muted; vertical-alignment: bottom; y: 0px; height: parent.height - 14px; }
+                            }
+                        }
+                    }
+                }
+
+                BoardCard {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            Th { text: "Ta'minotchi"; }
+                            FieldInput {
+                                text <=> root.supplier;
+                                placeholder: "Ta'minotchi nomi";
+                            }
+                            if root.suppliers.length > 0 && root.supplier == "": HorizontalLayout {
+                                height: 32px;
+                                spacing: 6px;
+                                padding-top: 4px;
+                                for sup[si] in root.suppliers: Rectangle {
+                                    visible: si < 3;
+                                    width: si < 3 ? Math.min(sup-t.preferred-width + 20px, 120px) : 0px;
+                                    height: 28px;
+                                    border-radius: 14px;
+                                    background: Theme.k-field-bg;
+                                    border-width: 1px;
+                                    border-color: Theme.k-border;
+                                    clip: true;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.supplier = sup.name; } }
+                                    sup-t := Text { x: 10px; width: parent.width - 20px; text: sup.name; font-size: 12px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: stretch;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Th { text: "To'landi (bo'sh = qarz)"; overflow: elide; }
+                                FieldInput {
+                                    text <=> root.paid;
+                                    placeholder: "0";
+                                    grouped: true;
+                                    input-type: InputType.number;
+                                    edited(t) => { root.field-edited(1, t); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: end;
+                                ChipBtn { label: "Hammasi"; height: 48px; width: 96px; clicked => { root.pay-all(); } }
+                            }
+                        }
+                        if root.debt-text != "": Text {
+                            text: root.debt-text;
+                            font-size: 12px;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                            color: root.debt-kind == 1 ? (Theme.dark-mode ? #FCD34D : #92400E) : (root.debt-kind == 2 ? (Theme.dark-mode ? #4ADE80 : #166534) : #B91C1C);
+                        }
+                    }
+                }
+
+                if root.error-text != "": Text {
+                    text: root.error-text;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #B91C1C;
+                    wrap: word-wrap;
+                }
+                BoardBtn { label: "KIRIMNI SAQLASH"; dim: root.lines.length == 0; clicked => { root.save-batch(); } }
+            }
+        }
+    }
+}

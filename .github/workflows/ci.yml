@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    # Real PostgreSQL so the *_pg_test.go tests (sync projection, stock rules, ledger, tenant isolation,
+    # shifts, sessions, migrations) run instead of skipping.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: baribr
+          POSTGRES_PASSWORD: baribr
+          POSTGRES_DB: baribr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U baribr -d baribr_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BARIBR_TEST_DATABASE_URL: postgres://baribr:baribr@localhost:5432/baribr_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      # -p 1: the PostgreSQL tests of different packages share one database and TRUNCATE common tables.
+      - run: go test -p 1 ./...
+
+  desktop:
+    # Windows is the real target platform (winspool printer, registry fingerprint).
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      # Tests prove the Windows-only code compiles; the optimized release build is made by the release flow.
+      - run: cargo test --locked
+
+  # Manual: builds the optimized Windows exe and publishes it as a downloadable artifact.
+  windows-exe:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - run: cargo build --release --locked
+      # Always writes BariBiz.exe.sha256. Signs the exe (BariBiz.exe.sig) ONLY when the repository secret
+      # UPDATE_SIGNING_KEY exists; without it the signing step is skipped (see docs/RELEASING.md).
+      - name: Checksum and optional Ed25519 signature
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          (cd target/release && sha256sum BariBiz.exe > BariBiz.exe.sha256)
+          if [ -n "$UPDATE_SIGNING_KEY" ]; then
+            bash ../scripts/sign_update.sh target/release/BariBiz.exe "$ver"
+          else
+            echo "UPDATE_SIGNING_KEY not set: release is not signed"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BariBiz-windows
+          path: |
+            desktop/target/release/BariBiz.exe
+            desktop/target/release/BariBiz.exe.sha256
+            desktop/target/release/BariBiz.exe.sig
+          if-no-files-found: error
+          retention-days: 14
+
+  version-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer AppVersion must match desktop/Cargo.toml
+        run: |
+          iss=$(grep -oP '#define MyAppVersion "\K[^"]+' installer/BariBiz.iss)
+          cargo=$(grep -m1 -oP '^version = "\K[^"]+' desktop/Cargo.toml)
+          lock=$(grep -A1 '^name = "baribr-pos"' desktop/Cargo.lock | grep -oP '^version = "\K[^"]+')
+          echo "iss=$iss cargo=$cargo lock=$lock"
+          test "$iss" = "$cargo"
+          test "$lock" = "$cargo"
+
+  mobile:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test

@@ -1,0 +1,312 @@
+// Ombor -> AI yordamchi (board O13, owner only): a plain chat. Proposed actions wait for the owner's confirmation.
+import { Theme, ChatRow, AssistantActionRow, AssistantLogRow, KvRow, KeyboardCtl } from "../theme.slint";
+
+component QuickChip inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 40px;
+    border-radius: 20px;
+    background: Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: Theme.k-border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 16px;
+        Text { text: root.label; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+    }
+}
+
+component PermRow inherits Rectangle {
+    in property <string> title;
+    in property <string> badge;
+    in property <string> detail;
+    in property <int> tone: 0; // 0 = green, 1 = amber, 2 = red
+    in property <bool> last: false;
+    height: 66px;
+    VerticalLayout {
+        padding-top: 10px; padding-bottom: 10px;
+        alignment: start;
+        spacing: 3px;
+        HorizontalLayout {
+            height: 22px;
+            Text { text: root.title; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: bt.preferred-width + 16px; height: 20px; y: 1px;
+                border-radius: 6px;
+                background: root.tone == 0 ? (Theme.dark-mode ? #0B261D : #DCFCE7) : (root.tone == 1 ? (Theme.dark-mode ? #2A1F08 : #FEF3C7) : (Theme.dark-mode ? #3B1212 : #FEE2E2));
+                bt := Text {
+                    text: root.badge; font-size: 11px; font-weight: 700;
+                    color: root.tone == 0 ? (Theme.dark-mode ? #4ADE80 : #166534) : (root.tone == 1 ? (Theme.dark-mode ? #FCD34D : #92400E) : (Theme.dark-mode ? #FCA5A5 : #B91C1C));
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+        }
+        Text { text: root.detail; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+    }
+    if !root.last: Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+}
+
+export component AssistantScreen inherits Rectangle {
+    in property <[ChatRow]> messages: [];
+    in property <[AssistantActionRow]> actions: [];
+    in property <bool> busy: false;
+    in property <string> error-text: "";
+    in-out property <string> draft: "";
+    // the card whose confirmation failed (it stays, with the reason, and can be retried)
+    in property <string> failed-id: "";
+    in property <string> failed-text: "";
+    callback send();
+    callback confirm(string);
+    callback dismiss(string);
+    callback clear-chat();
+    // Amallar jurnali: what the AI proposed and what the owner did with it
+    in property <[AssistantLogRow]> log: [];
+    callback open-log();
+    in-out property <bool> log-open: false;
+
+    private property <int> msg-count: root.messages.length + root.actions.length + (root.busy ? 1 : 0);
+    changed msg-count => { msgs-flick.content-y = Math.min(0px, msgs-flick.height - msgs-col.preferred-height - 32px); }
+
+    function ask(question: string) {
+        if (!root.busy) {
+            root.draft = question;
+            root.send();
+        }
+    }
+
+    VerticalLayout {
+        padding-left: 12px; padding-right: 12px; padding-bottom: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 44px;
+            spacing: 12px;
+            Text { text: "AI yordamchi"; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+            Text { horizontal-stretch: 1; text: "Savol bering yoki buyruq yozing. U POSning hamma bo'limini ko'radi va boshqara oladi."; font-size: 13px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; }
+            if root.messages.length > 0: Rectangle {
+                width: 100px; height: 40px; y: 2px; border-radius: 20px;
+                background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                TouchArea { mouse-cursor: pointer; clicked => { root.clear-chat(); } }
+                Text { text: "Tozalash"; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // Chat card
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft;
+                clip: true;
+                VerticalLayout {
+                    msgs-flick := Flickable {
+                        vertical-stretch: 1;
+                        content-height: msgs-col.preferred-height + 32px;
+                        msgs-col := VerticalLayout {
+                            x: 16px; y: 16px;
+                            width: parent.width - 32px;
+                            spacing: 12px;
+                            alignment: start;
+                            if root.messages.length == 0 && root.actions.length == 0: Text {
+                                text: "Savol bering, masalan: \"Bugun nima kam qoldi?\", \"Qaysi tovar sotilmayapti?\", \"Coca-Cola narxini 13 000 qil\".";
+                                font-size: 14px; color: Theme.k-muted; wrap: word-wrap;
+                            }
+                            for m in root.messages: HorizontalLayout {
+                                alignment: m.mine ? end : start;
+                                Rectangle {
+                                    max-width: m.mine ? 380px : 440px;
+                                    background: m.mine ? #C2410C : Theme.k-field-bg;
+                                    border-top-left-radius: 16px;
+                                    border-top-right-radius: 16px;
+                                    border-bottom-left-radius: m.mine ? 16px : 4px;
+                                    border-bottom-right-radius: m.mine ? 4px : 16px;
+                                    VerticalLayout {
+                                        padding-top: m.mine ? 10px : 12px; padding-bottom: m.mine ? 10px : 12px;
+                                        padding-left: 14px; padding-right: 14px;
+                                        Text { text: m.text; font-size: 14px; color: m.mine ? #FFFFFF : Theme.k-text; wrap: word-wrap; }
+                                    }
+                                }
+                            }
+                            if root.busy: HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    background: Theme.k-field-bg;
+                                    border-top-left-radius: 16px; border-top-right-radius: 16px; border-bottom-left-radius: 4px; border-bottom-right-radius: 16px;
+                                    VerticalLayout {
+                                        padding: 12px; padding-left: 14px; padding-right: 14px;
+                                        Text { text: "Yozmoqda..."; font-size: 14px; color: Theme.k-muted; }
+                                    }
+                                }
+                            }
+                            for a in root.actions: HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    max-width: 440px;
+                                    background: Theme.k-key-bg;
+                                    border-width: 2px; border-color: #F59E0B;
+                                    border-top-left-radius: 16px; border-top-right-radius: 16px; border-bottom-left-radius: 4px; border-bottom-right-radius: 16px;
+                                    VerticalLayout {
+                                        padding-top: 12px; padding-bottom: 12px; padding-left: 14px; padding-right: 14px;
+                                        spacing: 6px;
+                                        Text { text: "BAJARISHDAN OLDIN TASDIQLANG"; font-size: 11px; font-weight: 800; letter-spacing: 0.44px; color: Theme.dark-mode ? #FCD34D : #92400E; }
+                                        Text { text: a.title != "" ? a.title : a.summary; font-size: 14px; font-weight: 700; color: Theme.k-text; wrap: word-wrap; }
+                                        for l in a.lines: HorizontalLayout {
+                                            height: 26px; spacing: 12px;
+                                            Text { text: l.label; font-size: 13px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            Text {
+                                                text: l.value; font-size: 13px; font-weight: 800; vertical-alignment: center;
+                                                color: l.kind == 1 ? (Theme.dark-mode ? #FCA5A5 : #B91C1C) : (l.kind == 2 ? (Theme.dark-mode ? #4ADE80 : #166534) : Theme.k-text);
+                                            }
+                                        }
+                                        if a.note != "": Text { text: a.note; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                                        if a.id == root.failed-id && root.failed-text != "": Text { text: root.failed-text; font-size: 13px; font-weight: 700; color: Theme.dark-mode ? #FCA5A5 : #B91C1C; wrap: word-wrap; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            padding-top: 4px;
+                                            Rectangle {
+                                                horizontal-stretch: 1; height: 44px; border-radius: 12px; background: #047857;
+                                                TouchArea { mouse-cursor: pointer; clicked => { root.confirm(a.id); } }
+                                                Text { text: a.id == root.failed-id ? "Qayta urinish" : "Tasdiqlash"; font-size: 13px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                            Rectangle {
+                                                horizontal-stretch: 1; height: 44px; border-radius: 12px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                                                TouchArea { mouse-cursor: pointer; clicked => { root.dismiss(a.id); } }
+                                                Text { text: "Bekor qilish"; font-size: 13px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick questions + input
+                    Rectangle {
+                        height: root.error-text != "" ? 138px : 119px;
+                        background: Theme.dark-mode ? #17171D : #FAFBFC;
+                        Rectangle { height: 1px; background: Theme.k-border-soft; }
+                        VerticalLayout {
+                            padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+                            spacing: 10px;
+                            if root.error-text != "": Text { text: root.error-text; font-size: 12px; font-weight: 700; color: Theme.danger; wrap: word-wrap; }
+                            HorizontalLayout {
+                                height: 40px;
+                                spacing: 8px;
+                                alignment: start;
+                                QuickChip { label: "Bugungi foyda"; clicked => { root.ask("Bugungi foyda qancha?"); } }
+                                QuickChip { label: "Tugayotgan tovarlar"; clicked => { root.ask("Qaysi tovarlar tugayapti?"); } }
+                                QuickChip { label: "Kirim yozish"; clicked => { root.ask("Kirim yozishda yordam ber"); } }
+                                QuickChip { label: "Narxlarni ko'rish"; clicked => { root.ask("Narxlarni ko'rsat"); } }
+                            }
+                            HorizontalLayout {
+                                height: 52px;
+                                spacing: 10px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 52px; border-radius: 26px;
+                                    background: Theme.k-key-bg; border-width: 1.5px; border-color: draft-in.has-focus ? #C2410C : Theme.k-border;
+                                    if root.draft == "": Text { x: 20px; width: parent.width - 40px; height: parent.height; text: "Savol yoki buyruq yozing…"; font-size: 15px; font-weight: 500; color: Theme.k-muted; vertical-alignment: center; }
+                                    draft-in := TextInput {
+                                        x: 20px; width: parent.width - 40px; height: parent.height;
+                                        text <=> root.draft;
+                                        font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
+                                        accepted => { root.send(); }
+                                        changed has-focus => { if (self.has-focus) { KeyboardCtl.numeric = false; KeyboardCtl.open = true; } }
+                                    }
+                                }
+                                Rectangle {
+                                    width: 52px; height: 52px; border-radius: 26px;
+                                    background: root.busy ? Theme.k-border : #C2410C;
+                                    TouchArea { mouse-cursor: pointer; enabled: !root.busy; clicked => { root.send(); } }
+                                    Path {
+                                        x: (parent.width - 24px) / 2; y: (parent.height - 24px) / 2; width: 24px; height: 24px;
+                                        viewbox-width: 24; viewbox-height: 24;
+                                        fill: #FFFFFF;
+                                        commands: "M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Amallar jurnali: covers the chat card while open
+                if root.log-open: Rectangle {
+                    background: Theme.k-key-bg;
+                    TouchArea { }
+                    VerticalLayout {
+                        Rectangle {
+                            height: 52px;
+                            Text { x: 16px; text: "Amallar jurnali"; font-size: 16px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; height: parent.height; }
+                            Rectangle {
+                                x: parent.width - self.width - 12px; y: 6px; width: 110px; height: 40px; border-radius: 20px;
+                                background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.log-open = false; } }
+                                Text { text: "Yopish"; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        }
+                        Flickable {
+                            vertical-stretch: 1;
+                            viewport-height: Math.max(root.log.length, 1) * 60px;
+                            VerticalLayout {
+                                alignment: start;
+                                if root.log.length == 0: Text { text: "Hali amal yo'q. AI taklif qilgan va siz tasdiqlagan yoki rad etgan amallar shu yerda ko'rinadi."; font-size: 13px; color: Theme.k-muted; wrap: word-wrap; }
+                                for e in root.log: Rectangle {
+                                    height: 60px;
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                    HorizontalLayout {
+                                        padding-left: 16px; padding-right: 16px; spacing: 10px;
+                                        Text { width: 78px; text: e.time; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1; alignment: center;
+                                            Text { text: e.summary; font-size: 13px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                            Text { text: e.who + (e.detail != "" ? " - " + e.detail : ""); font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                        }
+                                        Rectangle {
+                                            width: ob.preferred-width + 16px; height: 20px; y: (parent.height - self.height) / 2; border-radius: 6px;
+                                            background: e.outcome == 0 ? (Theme.dark-mode ? #0B261D : #DCFCE7) : (e.outcome == 1 ? (Theme.dark-mode ? #2A1F08 : #FEF3C7) : (Theme.dark-mode ? #3B1212 : #FEE2E2));
+                                            ob := Text {
+                                                text: e.outcome == 0 ? "Bajarildi" : (e.outcome == 1 ? "Bekor qilindi" : "Bajarilmadi");
+                                                font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
+                                                color: e.outcome == 0 ? (Theme.dark-mode ? #4ADE80 : #166534) : (e.outcome == 1 ? (Theme.dark-mode ? #FCD34D : #92400E) : (Theme.dark-mode ? #FCA5A5 : #B91C1C));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // AI permissions card
+            Rectangle {
+                width: 250px;
+                border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 6px;
+                    Text { text: "AI RUXSATLARI"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; }
+                    PermRow { title: "O'qish"; badge: "Doim ruxsat"; detail: "Hisobot, qoldiq, narx, tarix"; tone: 0; }
+                    PermRow { title: "Yozish"; badge: "Tasdiq bilan"; detail: "Narx, kirim, chiqim, tovar qo'shish"; tone: 1; }
+                    PermRow { title: "Xavfli"; badge: "Faqat PIN bilan"; detail: "O'chirish, smena yopish, bazani tozalash"; tone: 2; last: true; }
+                    Rectangle { vertical-stretch: 1; }
+                    Rectangle {
+                        height: 44px; border-radius: 12px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-log(); root.log-open = true; } }
+                        Text { text: "Amallar jurnali"; font-size: 13px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    Text {
+                        text: "AI qilgan har bir amal jurnalga yoziladi: kim so'radi, nima o'zgardi, qachon.";
+                        font-size: 11px; color: Theme.k-muted; wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,49 @@
+import { Theme } from "../theme.slint";
+
+export component StatusBadge inherits Rectangle {
+    in property <string> label;
+    // 0 = green, 1 = amber/orange, 2 = red, 3 = blue
+    in property <int> variant: 0;
+    in property <bool> show-dot: false;
+
+    height: 20px;
+    border-radius: 5px;
+    border-width: 1px;
+    background: variant == 0 ? (Theme.dark-mode ? #06281E : #ECFDF5)
+              : variant == 1 ? (Theme.dark-mode ? #2C1808 : #FFFBEB)
+              : variant == 2 ? (Theme.dark-mode ? #2C0D10 : #FEF2F2)
+              : (Theme.dark-mode ? #0C1E38 : #EFF6FF);
+    border-color: variant == 0 ? (Theme.dark-mode ? #14532D : #A7F3D0)
+                : variant == 1 ? (Theme.dark-mode ? #7C2D12 : #FDE68A)
+                : variant == 2 ? (Theme.dark-mode ? #7F1D1D : #FECACA)
+                : (Theme.dark-mode ? #1E3A8A : #BFDBFE);
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+        alignment: center;
+
+        if root.show-dot: Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            y: (parent.height - self.height) / 2;
+            background: variant == 0 ? Theme.success
+                      : variant == 1 ? Theme.ombor-accent
+                      : variant == 2 ? Theme.danger
+                      : Theme.info;
+        }
+
+        Text {
+            text: root.label;
+            font-size: 10px;
+            font-weight: 700;
+            vertical-alignment: center;
+            color: variant == 0 ? Theme.success
+                 : variant == 1 ? (Theme.dark-mode ? #FB923C : #D97706)
+                 : variant == 2 ? Theme.danger
+                 : Theme.info;
+        }
+    }
+}

@@ -1,0 +1,624 @@
+import { Theme, ShiftTableRow, HandoverRow, TimelineRow } from "../theme.slint";
+import { SwCard, SwTh, SwChip, SwBtn, SwPill, SwGlyph } from "../components/shift_widgets.slint";
+
+component Bd inherits Rectangle {
+    in property <string> text;
+    // 0 green, 1 amber, 2 red, 3 blue
+    in property <int> kind: 0;
+    in property <length> min-w: 0px;
+    height: 22px;
+    width: max(root.min-w, bd-text.preferred-width + 16px);
+    border-radius: 6px;
+    background: root.kind == 0 ? #DCFCE7 : (root.kind == 1 ? #FEF3C7 : (root.kind == 2 ? #FEE2E2 : #DBEAFE));
+    bd-text := Text {
+        text: root.text;
+        font-size: 11px;
+        font-weight: 700;
+        color: root.kind == 0 ? #166534 : (root.kind == 1 ? #92400E : (root.kind == 2 ? #B91C1C : #1E40AF));
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Chip that looks like a drop-down ("Kassir: hammasi v").
+component FilterChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> clickable: true;
+    in property <bool> active: false;
+    callback clicked();
+    height: 40px;
+    width: fc-text.preferred-width + 50px;
+    border-radius: 20px;
+    background: root.active ? (Theme.dark-mode ? #271406 : #FFF7ED) : Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: root.active ? #C2410C : Theme.k-border;
+    TouchArea { enabled: root.clickable; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    fc-text := Text { x: 16px; text: root.label; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+    SwGlyph { x: parent.width - 30px; y: (parent.height - self.height) / 2; name: "expand_more"; size: 18px; glyph-color: Theme.k-text2; }
+}
+
+component Kpi inherits SwCard {
+    in property <string> title;
+    in property <string> value;
+    in property <string> sub;
+    in property <bool> bad: false;
+    in property <bool> good: false;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 4px;
+        SwTh { text: root.title; }
+        Text { text: root.value; font-size: 24px; font-weight: 800; color: root.bad ? #B91C1C : (root.good ? #166534 : Theme.k-text); overflow: elide; }
+        Text { text: root.sub; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+    }
+}
+
+component KvLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> bad: false;
+    in property <bool> big: false;
+    in property <bool> muted-label: false;
+    Text { horizontal-stretch: 1; text: root.label; font-size: root.big ? 16px : 14px; font-weight: root.big ? 800 : 400; color: root.muted-label ? Theme.k-muted : Theme.k-text; }
+    Text { text: root.value; font-size: root.big ? 16px : 14px; font-weight: 700; color: root.bad ? #B91C1C : Theme.k-text; }
+}
+
+// Ombor -> Smenalar. view 0: list (O9), 1: one shift's report (O10), 2: hand-over of closed shifts (O11).
+export component ShiftsScreen inherits Rectangle {
+    in-out property <int> view: 0;
+    in property <bool> show-profit: true;
+
+    // ---- O9
+    in-out property <int> period: 1; // 0 today, 1 week, 2 month
+    in property <string> cashier-filter: "hammasi";
+    in property <string> kassa-filter: "hammasi";
+    in property <[string]> cashier-options: [];
+    in property <[string]> kassa-options: [];
+    // which filter menu is open: 0 none, 1 cashier, 2 kassa
+    in-out property <int> menu: 0;
+    in property <string> kpi-count: "0";
+    in property <string> kpi-count-sub: "";
+    in property <string> kpi-revenue: "0";
+    in property <string> kpi-revenue-sub: "";
+    in property <string> kpi-diff: "0";
+    in property <string> kpi-diff-sub: "";
+    in property <bool> kpi-diff-bad: false;
+    in property <[ShiftTableRow]> rows: [];
+    in property <int> pending-count: 0;
+
+    // ---- O10
+    in property <string> detail-title: "";
+    in property <string> detail-badge: "";
+    in property <int> detail-badge-kind: 0;
+    in property <string> d-revenue: "0";
+    in property <string> d-revenue-sub: "";
+    in property <string> d-profit: "0";
+    in property <string> d-duration: "";
+    in property <string> d-duration-sub: "";
+    in property <string> d-cash: "0";
+    in property <string> d-card: "0";
+    in property <string> d-debt: "0";
+    in property <string> d-refund: "0";
+    in property <string> d-expected: "0";
+    in property <string> d-counted: "0";
+    in property <string> d-diff: "0";
+    in property <bool> d-diff-bad: false;
+    in property <string> d-reason: "";
+    in property <[TimelineRow]> timeline: [];
+    in property <bool> can-force-close: false;
+
+    // ---- O11
+    in-out property <int> handover-filter: 0; // 0 all, 1 not handed over, 2 forced
+    in property <int> forced-count: 0;
+    in property <[HandoverRow]> handover-rows: [];
+    in property <bool> has-handover-selected: false;
+    in property <string> h-title: "";
+    in property <string> h-expected: "0";
+    in property <string> h-counted: "0";
+    in property <string> h-diff: "0";
+    in property <bool> h-diff-bad: false;
+    in property <bool> can-accept: false;
+    in property <string> h-default: "";
+    in property <string> error-text: "";
+    in-out property <string> accept-cash: "";
+
+    callback open-report(string);
+    callback back-to-list();
+    callback set-period(int);
+    callback set-cashier(string);
+    callback set-kassa(string);
+    callback open-handover();
+    callback handover-select(string);
+    callback set-handover-filter(int);
+    callback accept();
+    callback open-selected-report();
+    callback force-close();
+    callback reprint();
+    callback request-keyboard(bool);
+
+    background: transparent;
+
+    // ============================================================ O9: list
+    if root.view == 0: Rectangle {
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 44px;
+                spacing: 8px;
+                Text { text: "Smenalar"; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                Rectangle { width: 0px; }
+                for t[i] in ["Bugun", "Hafta", "Oy"]: SwChip {
+                    y: (parent.height - self.height) / 2;
+                    label: t;
+                    on: root.period == i;
+                    clicked => { root.set-period(i); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    y: (parent.height - 40px) / 2;
+                    height: 40px;
+                    width: ho-text.preferred-width + 32px;
+                    border-radius: 20px;
+                    background: root.pending-count + root.forced-count > 0 ? #FFF1E6 : Theme.k-key-bg;
+                    border-width: 1.5px;
+                    border-color: root.pending-count + root.forced-count > 0 ? #FDBA74 : Theme.k-border;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.open-handover(); } }
+                    ho-text := Text {
+                        text: root.pending-count + root.forced-count > 0 ? "Hisobot topshirish " + (root.pending-count + root.forced-count) : "Hisobot topshirish";
+                        font-size: 13px; font-weight: 700;
+                        color: root.pending-count + root.forced-count > 0 ? #C2410C : Theme.k-text;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                cashier-chip := FilterChip {
+                    y: (parent.height - self.height) / 2;
+                    label: "Kassir: " + root.cashier-filter;
+                    active: root.menu == 1;
+                    clicked => { root.menu = root.menu == 1 ? 0 : 1; }
+                }
+                kassa-chip := FilterChip {
+                    y: (parent.height - self.height) / 2;
+                    label: "Kassa: " + root.kassa-filter;
+                    active: root.menu == 2;
+                    clicked => { root.menu = root.menu == 2 ? 0 : 2; }
+                }
+            }
+            HorizontalLayout {
+                height: 84px;
+                spacing: 10px;
+                Kpi { title: "SMENALAR (" + ["BUGUN", "HAFTA", "OY"][root.period] + ")"; value: root.kpi-count; sub: root.kpi-count-sub; }
+                Kpi { title: "TUSHUM"; value: root.kpi-revenue; sub: root.kpi-revenue-sub; }
+                Kpi { title: "NAQD FARQI (JAMI)"; value: root.kpi-diff; sub: root.kpi-diff-sub; bad: root.kpi-diff-bad; }
+            }
+            SwCard {
+                vertical-stretch: 1;
+                clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.k-field-bg;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            SwTh { width: 56px; text: "№"; vertical-alignment: center; }
+                            SwTh { width: 96px; text: "KASSIR"; vertical-alignment: center; }
+                            SwTh { width: 64px; text: "KASSA"; vertical-alignment: center; }
+                            SwTh { horizontal-stretch: 1; text: "VAQT"; vertical-alignment: center; }
+                            SwTh { width: 44px; text: "CHEK"; horizontal-alignment: right; vertical-alignment: center; }
+                            SwTh { width: 92px; text: "TUSHUM"; horizontal-alignment: right; vertical-alignment: center; }
+                            SwTh { width: 84px; text: "KARTA"; horizontal-alignment: right; vertical-alignment: center; }
+                            SwTh { width: 60px; text: "VOZVR."; horizontal-alignment: right; vertical-alignment: center; }
+                            SwTh { width: 60px; text: "FARQ"; horizontal-alignment: right; vertical-alignment: center; }
+                            Rectangle { width: 104px; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: root.rows.length * 56px;
+                        VerticalLayout {
+                            alignment: start;
+                            if root.rows.length == 0: Text { text: "Bu davrda smena yo'q"; color: Theme.k-muted; font-size: 13px; horizontal-alignment: center; height: 80px; vertical-alignment: center; }
+                            for r in root.rows: Rectangle {
+                                height: 56px;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.open-report(r.id); } }
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    Text { width: 56px; text: r.number; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                                    Text { width: 96px; text: r.cashier; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                    Text { width: 64px; text: r.kassa-text; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; }
+                                    Text { horizontal-stretch: 1; text: r.period; font-size: 12px; color: Theme.k-text2; vertical-alignment: center; overflow: elide; }
+                                    Text { width: 44px; text: r.count-text; font-size: 13px; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 92px; text: r.revenue-text; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 84px; text: r.card-text; font-size: 13px; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 60px; text: r.refund-text; font-size: 13px; color: #B91C1C; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 60px; text: r.diff-text; font-size: 13px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                    Rectangle {
+                                        width: 104px;
+                                        Bd { x: parent.width - self.width; y: (parent.height - self.height) / 2; text: r.badge-text; kind: r.badge-kind; min-w: 52px; }
+                                    }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 38px;
+                        Rectangle { y: 0px; height: 1px; background: Theme.border; }
+                        Text {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            text: "Qatorni bosing: smenaning to'liq hisoboti ochiladi. Farq (\"kam\" / \"ortiq\") naqd sanog'i va kutilgan summa o'rtasidagi ayirma.";
+                            font-size: 12px;
+                            color: Theme.k-muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+        if root.menu != 0: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            TouchArea { clicked => { root.menu = 0; } }
+            menu-card := Rectangle {
+                property <[string]> opts: root.menu == 1 ? root.cashier-options : root.kassa-options;
+                property <string> current: root.menu == 1 ? root.cashier-filter : root.kassa-filter;
+                width: 240px;
+                height: menu-card.opts.length * 44px + 12px;
+                x: min(parent.width - menu-card.width - 12px, (root.menu == 1 ? cashier-chip.absolute-position.x : kassa-chip.absolute-position.x) - root.absolute-position.x);
+                y: 46px;
+                border-radius: 14px;
+                background: Theme.card-bg;
+                border-width: 1.5px;
+                border-color: Theme.k-border;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: #131B262E;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 6px;
+                    for o in menu-card.opts: Rectangle {
+                        height: 44px;
+                        border-radius: 10px;
+                        background: o == menu-card.current ? (Theme.dark-mode ? #271406 : #FFF1E6) : transparent;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if root.menu == 1 { root.set-cashier(o); } else { root.set-kassa(o); }
+                                root.menu = 0;
+                            }
+                        }
+                        Text {
+                            x: 14px;
+                            width: parent.width - 28px - 24px;
+                            text: o == "hammasi" ? "Hammasi" : o;
+                            font-size: 14px;
+                            font-weight: o == menu-card.current ? 800 : 600;
+                            color: o == menu-card.current ? #C2410C : Theme.k-text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if o == menu-card.current: SwGlyph { x: parent.width - 14px - self.width; y: (parent.height - self.height) / 2; name: "check"; size: 16px; glyph-color: #C2410C; }
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================ O10: one shift
+    if root.view == 1: VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 44px;
+            spacing: 12px;
+            Rectangle {
+                width: back-text.preferred-width + 52px;
+                height: 44px;
+                border-radius: 22px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: Theme.k-border;
+                TouchArea { mouse-cursor: pointer; clicked => { root.back-to-list(); } }
+                SwGlyph { x: 16px; y: (parent.height - self.height) / 2; name: "arrow_back"; size: 16px; glyph-color: Theme.k-text; }
+                back-text := Text { x: 38px; text: "Smenalar"; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+            }
+            Text { text: root.detail-title; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+            if root.detail-badge != "": VerticalLayout {
+                alignment: center;
+                Bd { text: root.detail-badge; kind: root.detail-badge-kind; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.can-force-close: Rectangle {
+                width: fc-text.preferred-width + 28px;
+                height: 40px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: #B91C1C;
+                TouchArea { mouse-cursor: pointer; clicked => { root.force-close(); } }
+                fc-text := Text { text: "Majburan yopish"; font-size: 13px; font-weight: 800; color: #B91C1C; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Rectangle {
+                width: pz-text.preferred-width + 28px;
+                height: 40px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: #FDBA74;
+                TouchArea { mouse-cursor: pointer; clicked => { root.reprint(); } }
+                pz-text := Text { text: "Chop etish (Z)"; font-size: 13px; font-weight: 700; color: #C2410C; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Rectangle {
+                // Telegram delivery exists only on the server side (not built yet): the board's button stays visible, disabled.
+                width: tg-text.preferred-width + 28px;
+                height: 40px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                background: Theme.k-field-bg;
+                border-width: 1.5px;
+                border-color: Theme.k-border;
+                tg-text := Text { text: "Telegramga yuborish"; font-size: 13px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        HorizontalLayout {
+            height: 84px;
+            spacing: 10px;
+            Kpi { title: "TUSHUM"; value: root.d-revenue; sub: root.d-revenue-sub; }
+            Kpi { title: root.show-profit ? "SOF FOYDA" : "VOZVRAT"; value: root.show-profit ? root.d-profit : root.d-refund; sub: root.show-profit ? "faqat egasi ko'radi" : ""; good: root.show-profit; }
+            Kpi { title: "DAVOMIYLIGI"; value: root.d-duration; sub: root.d-duration-sub; }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 10px;
+                SwCard {
+                    height: 138px;
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        spacing: 6px;
+                        SwTh { text: "TO'LOV TURLARI"; }
+                        KvLine { label: "Naqd"; value: root.d-cash; }
+                        KvLine { label: "Karta"; value: root.d-card; }
+                        KvLine { label: "Nasiya"; value: root.d-debt; bad: true; }
+                        KvLine { label: "Vozvrat"; value: root.d-refund; }
+                    }
+                }
+                SwCard {
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        spacing: 6px;
+                        alignment: start;
+                        SwTh { text: "NAQD HISOBI"; }
+                        KvLine { label: "Kutilgan"; value: root.d-expected; muted-label: true; }
+                        KvLine { label: "Sanalgan"; value: root.d-counted; muted-label: true; }
+                        Rectangle { height: 1px; background: Theme.border; }
+                        KvLine { label: "Farq"; value: root.d-diff; bad: root.d-diff-bad; big: true; }
+                        if root.d-reason != "": Text { text: "Sabab (kassir yozgan): «" + root.d-reason + "»"; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                    }
+                }
+            }
+            SwCard {
+                horizontal-stretch: 1.3;
+                clip: true;
+                VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        height: 40px;
+                        SwTh { x: 14px; text: "SMENA TARIXI (VAQT BO'YICHA)"; vertical-alignment: center; }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: root.timeline.length * 44px;
+                        VerticalLayout {
+                            alignment: start;
+                            for ev in root.timeline: Rectangle {
+                                height: 44px;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 0px;
+                                    Text { width: 56px; text: ev.time-text; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                                    Text { width: 150px; text: ev.title; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 1; text: ev.detail; font-size: 13px; color: Theme.k-text2; vertical-alignment: center; overflow: elide; }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================ O11: hand-over
+    if root.view == 2: VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 44px;
+            spacing: 8px;
+            Text { text: "Hisobot topshirish"; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+            Rectangle { width: 0px; }
+            SwChip { y: (parent.height - self.height) / 2; label: "Hammasi"; on: root.handover-filter == 0; clicked => { root.set-handover-filter(0); } }
+            SwChip { y: (parent.height - self.height) / 2; label: "Topshirilmagan " + root.pending-count; on: root.handover-filter == 1; clicked => { root.set-handover-filter(1); } }
+            SwChip { y: (parent.height - self.height) / 2; label: "Majburan yopilgan " + root.forced-count; on: root.handover-filter == 2; clicked => { root.set-handover-filter(2); } }
+            Rectangle { horizontal-stretch: 1; }
+            SwPill { y: (parent.height - self.height) / 2; label: "Smenalar ro'yxati"; clicked => { root.back-to-list(); } }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+            SwCard {
+                horizontal-stretch: 1;
+                clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.k-field-bg;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            SwTh { width: 52px; text: "№"; vertical-alignment: center; }
+                            SwTh { width: 78px; text: "KASSIR"; vertical-alignment: center; }
+                            SwTh { horizontal-stretch: 1; text: "YOPILDI"; vertical-alignment: center; }
+                            SwTh { width: 84px; text: "SANALGAN"; horizontal-alignment: right; vertical-alignment: center; }
+                            SwTh { width: 56px; text: "FARQ"; horizontal-alignment: right; vertical-alignment: center; }
+                            Rectangle { width: 130px; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: root.handover-rows.length * 58px;
+                        VerticalLayout {
+                            alignment: start;
+                            if root.handover-rows.length == 0: Text { text: "Bu bo'limda smena yo'q"; color: Theme.k-muted; font-size: 13px; horizontal-alignment: center; height: 80px; vertical-alignment: center; }
+                            for r in root.handover-rows: Rectangle {
+                                height: 58px;
+                                background: r.selected ? (Theme.dark-mode ? #271406 : #FFF7ED) : transparent;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.handover-select(r.id); } }
+                                if r.selected: Rectangle { x: 0px; width: 4px; background: #C2410C; }
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    Text { width: 52px; text: r.number; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                                    Text { width: 78px; text: r.cashier; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 1; text: r.closed-text; font-size: 12px; color: Theme.k-text2; vertical-alignment: center; overflow: elide; }
+                                    Text { width: 84px; text: r.counted-text; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 56px; text: r.diff-text; font-size: 13px; font-weight: 800; color: #B91C1C; horizontal-alignment: right; vertical-alignment: center; }
+                                    Rectangle {
+                                        width: 130px;
+                                        Bd { x: parent.width - self.width; y: (parent.height - self.height) / 2; text: r.badge-text; kind: r.badge-kind; min-w: 120px; }
+                                    }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 40px;
+                        Rectangle { y: 0px; height: 1px; background: Theme.border; }
+                        Text {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            text: "Kassir smenani yopadi va pul bilan hisobotni sizga topshiradi. Siz pulni sanab \"Qabul qilindi\" deb belgilaysiz.";
+                            font-size: 12px;
+                            color: Theme.k-muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                width: 300px;
+                spacing: 12px;
+                if root.has-handover-selected: SwCard {
+                    height: 138px;
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        spacing: 8px;
+                        Text { text: root.h-title; font-size: 16px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                        HorizontalLayout { Text { horizontal-stretch: 1; text: "Kutilgan"; font-size: 13px; color: Theme.k-muted; } Text { text: root.h-expected; font-size: 13px; font-weight: 700; color: Theme.k-text; } }
+                        HorizontalLayout { Text { horizontal-stretch: 1; text: "Kassir sanagan"; font-size: 13px; color: Theme.k-muted; } Text { text: root.h-counted; font-size: 13px; font-weight: 700; color: Theme.k-text; } }
+                        HorizontalLayout { Text { horizontal-stretch: 1; text: "Kassir farqi"; font-size: 13px; color: Theme.k-muted; } Text { text: root.h-diff; font-size: 13px; font-weight: 700; color: root.h-diff-bad ? #B91C1C : Theme.k-text; } }
+                    }
+                }
+                if root.can-accept: SwCard {
+                    height: 112px;
+                    border-width: 2.5px;
+                    border-color: #C2410C;
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        spacing: 4px;
+                        SwTh { text: "Men qabul qilgan naqd"; letter-spacing: 0px; }
+                        Rectangle {
+                            height: 48px;
+                            border-radius: 12px;
+                            background: Theme.dark-mode ? #271406 : #FFF7ED;
+                            border-width: 2.5px;
+                            border-color: #C2410C;
+                            clip: true;
+                            TouchArea { clicked => { cash-in.focus(); } }
+                            cash-in := TextInput {
+                                x: 14px;
+                                width: parent.width - 28px - 48px;
+                                height: parent.height;
+                                text <=> root.accept-cash;
+                                input-type: InputType.number;
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Theme.k-text;
+                                vertical-alignment: center;
+                                single-line: true;
+                                changed has-focus => { if self.has-focus { root.request-keyboard(true); } }
+                            }
+                            Text { x: parent.width - 14px - self.width; height: parent.height; text: "so'm"; font-size: 13px; font-weight: 600; color: Theme.k-muted; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            Text {
+                                text: root.error-text != "" ? root.error-text : (root.accept-cash == root.h-default ? "Kassir topshirgan summaga mos" : "Kassir topshirgan summadan farq qiladi");
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: root.error-text != "" ? #B91C1C : (root.accept-cash == root.h-default ? #166534 : #92400E);
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            if root.error-text == "" && root.accept-cash == root.h-default: SwGlyph { name: "check"; size: 13px; glyph-color: #166534; }
+                        }
+                    }
+                }
+                if root.has-handover-selected && !root.can-accept && root.error-text != "": Text { text: root.error-text; font-size: 12px; font-weight: 700; color: #B91C1C; wrap: word-wrap; }
+                SwCard {
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+                        Text {
+                            text: "Qabul qilingandan keyin smenani o'zgartirib bo'lmaydi. Xato topilsa, egasi alohida \"tuzatish\" yozuvi qo'shadi va u jurnalga tushadi.";
+                            font-size: 12px;
+                            color: Theme.k-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                if root.can-accept: Rectangle {
+                    height: 52px;
+                    border-radius: 14px;
+                    background: #C2410C;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.accept(); } }
+                    Text { text: "QABUL QILDIM"; color: #FFFFFF; font-size: 16px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                if root.has-handover-selected: Rectangle {
+                    height: 46px;
+                    border-radius: 12px;
+                    background: Theme.k-key-bg;
+                    border-width: 1.5px;
+                    border-color: Theme.k-border;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.open-selected-report(); } }
+                    Text { text: "Smena hisobotini ochish"; color: Theme.k-text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+}

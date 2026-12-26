@@ -1,0 +1,487 @@
+//! Sales: checkout (moved out of db/sales.rs, no behaviour change).
+#![allow(unused_imports)]
+use super::*;
+
+fn fmt_stock_qty(unit: &str, qty: i64) -> String {
+    if crate::weight::is_measured_unit(unit) {
+        crate::weight::format_qty_stock(qty, unit)
+    } else {
+        format!("{qty} dona")
+    }
+}
+
+impl Database {
+    /// Executes an atomic checkout transaction:
+    /// 1. Verifies DataMatrix uniqueness in `sold_markings`
+    /// 2. Snapshots `unit_cost` on every `sale_item`
+    /// 3. Deducts `base_qty` (in `dona`) from `products.stock_qty`
+    /// 4. Updates active shift running totals
+    /// 5. Enqueues `sale` event into `sync_outbox`
+    pub fn complete_sale(&self, input: CheckoutInput) -> DbResult<SaleRecord> {
+        // Second, independent license gate (the UI callback checks too): new sales need a valid trial/license.
+        #[cfg(not(test))]
+        if !crate::license::sales_allowed() || !crate::license::current_state(self).allows_sales() {
+            return Err(DbError::Validation(
+                "Litsenziya yoki sinov muddati tugagan. Savdo uchun litsenziya kalitini kiriting.".into(),
+            ));
+        }
+        self.complete_sale_unchecked(input)
+    }
+
+    /// The sale itself, without the licence gate (demo data seeding runs before any licence is loaded).
+    pub(crate) fn complete_sale_unchecked(&self, input: CheckoutInput) -> DbResult<SaleRecord> {
+        if input.items.is_empty() {
+            return Err(DbError::Validation("Savat bo'sh".into()));
+        }
+        // Any nasiya part (single method or split) needs a named customer.
+        let has_debt_part = match input.split {
+            Some(sp) => sp.debt > 0,
+            None => input.payment_method == PaymentMethod::Debt,
+        };
+        let clean_cust_name = if has_debt_part {
+            crate::validation::validate_entity_name(
+                &input.customer_name,
+                "Mijoz ismi-familiyasi",
+                2,
+                80,
+            )?
+        } else {
+            input.customer_name.trim().to_string()
+        };
+        let clean_cust_phone = crate::validation::validate_uz_phone(&input.customer_phone, false)?;
+        if input.discount_uzs < 0 {
+            return Err(DbError::Validation(
+                "Chegirma manfiy bo'lishi mumkin emas!".into(),
+            ));
+        }
+        let receipt_customer_display = if !clean_cust_name.is_empty() && !clean_cust_phone.is_empty() {
+            format!("{clean_cust_name} ({clean_cust_phone})")
+        } else {
+            clean_cust_name.clone()
+        };
+
+        let sale_id = new_id();
+        let now = now_iso();
+        // Asl Belgisi: marked drinks must carry a scanned DataMatrix code (disable only via settings).
+        let enforce_marking = self
+            .get_setting("enforce_marking")
+            .ok()
+            .flatten()
+            .map(|v| v.trim() != "false")
+            .unwrap_or(true);
+
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+
+            let receipt_number: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(receipt_number), 0) + 1 FROM sales",
+                [],
+                |r| r.get(0),
+            )?;
+            let kassa_no = crate::db::remote::kassa_no_conn(&tx);
+
+            let mut subtotal_uzs: i64 = 0;
+            let mut total_cost_uzs: i64 = 0;
+            let mut sale_items: Vec<SaleItemRecord> = Vec::with_capacity(input.items.len());
+            let mut seen_markings: HashSet<String> = HashSet::new();
+            let mut stock_demand: HashMap<String, (String, i64, i64)> = HashMap::new();
+
+            for item in &input.items {
+                if item.input_qty <= 0 {
+                    return Err(DbError::Validation("Tovar soni musbat bo'lishi kerak".into()));
+                }
+
+                // Fetch current active product state & live stock inside transaction
+                let (name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit_raw): (
+                    String,
+                    String,
+                    i64,
+                    i64,
+                    i64,
+                    i64,
+                    Option<i64>,
+                    bool,
+                    bool,
+                    String,
+                ) = tx
+                    .query_row(
+                        "SELECT name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit
+                         FROM products WHERE id = ?1 AND is_active = 1",
+                        params![item.product_id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                                r.get::<_, i64>(7)? != 0,
+                                r.get::<_, i64>(8)? != 0,
+                                r.get(9)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .ok_or_else(|| DbError::NotFound(format!("Tovar faol emas yoki topilmadi: {}", item.product_id)))?;
+
+                // Measured goods (kg / litr / metr): thousandths, never packs; prices are per whole unit.
+                let unit_code = crate::weight::unit_of(is_weighed, &unit_raw);
+                let sold_as_pack = item.sold_as_pack && !is_weighed;
+                if is_weighed && item.input_qty > crate::weight::MAX_WEIGHT_G {
+                    return Err(DbError::Validation(format!("Vazn juda katta: {name}")));
+                }
+                let pq = if is_weighed { 1 } else { pack_qty.max(1) };
+                let base_qty = if sold_as_pack {
+                    item.input_qty.saturating_mul(pq)
+                } else {
+                    item.input_qty
+                };
+
+                // Aggregate total base units requested per product across the entire cart
+                let entry = stock_demand
+                    .entry(item.product_id.clone())
+                    .or_insert_with(|| (name.clone(), stock_qty, 0));
+                entry.2 = entry.2.saturating_add(base_qty);
+                if entry.1 <= 0 {
+                    return Err(DbError::Validation(format!(
+                        "Omborda qoldiq qolmagan: {} (0 {})",
+                        entry.0,
+                        unit_code
+                    )));
+                }
+                if entry.2 > entry.1 {
+                    return Err(DbError::Validation(format!(
+                        "Omborda yetarli qoldiq yo'q: {} (omborda: {}, so'raldi: {})",
+                        entry.0,
+                        fmt_stock_qty(unit_code, entry.1),
+                        fmt_stock_qty(unit_code, entry.2)
+                    )));
+                }
+
+                let unit_price = if sold_as_pack {
+                    pack_sale_price.unwrap_or_else(|| sale_price.saturating_mul(pq))
+                } else {
+                    sale_price
+                };
+                // Pack lines: price per pack x packs; single / weighed lines: crate::weight handles grams.
+                let line_total = if sold_as_pack {
+                    unit_price.saturating_mul(item.input_qty)
+                } else {
+                    crate::weight::line_amount(is_weighed, unit_price, item.input_qty)
+                        .ok_or_else(|| DbError::Validation(format!("Summa juda katta: {name}")))?
+                };
+                if is_weighed && line_total <= 0 {
+                    return Err(DbError::Validation(format!(
+                        "Summa 0 so'm bo'lib qoldi: {name} — vazn juda kichik yoki narx noto'g'ri"
+                    )));
+                }
+                let line_cost = crate::weight::line_amount(is_weighed, cost_price, base_qty)
+                    .ok_or_else(|| DbError::Validation(format!("Tannarx juda katta: {name}")))?;
+                let line_profit = line_total - line_cost;
+
+                if enforce_marking
+                    && is_marked
+                    && item
+                        .marking_code
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                {
+                    return Err(DbError::Validation(format!(
+                        "Asl Belgisi majburiy: \"{name}\" uchun DataMatrix kodini skanerlang"
+                    )));
+                }
+                // Validate Asl Belgisi DataMatrix code uniqueness (both within current cart & in DB)
+                if let Some(code) = item.marking_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !seen_markings.insert(code.to_string()) {
+                        return Err(DbError::DuplicateMarking(code.to_string()));
+                    }
+                    let already_sold: bool = tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM sold_markings WHERE marking_code = ?1)
+                             OR EXISTS(SELECT 1 FROM remote_markings WHERE marking_code = ?1)",
+                            params![code],
+                            |r| r.get(0),
+                        )?;
+                    if already_sold {
+                        return Err(DbError::DuplicateMarking(code.to_string()));
+                    }
+                }
+
+                subtotal_uzs = subtotal_uzs.saturating_add(line_total);
+                total_cost_uzs = total_cost_uzs.saturating_add(line_cost);
+
+                sale_items.push(SaleItemRecord {
+                    id: new_id(),
+                    sale_id: sale_id.clone(),
+                    product_id: item.product_id.clone(),
+                    product_name: name,
+                    barcode,
+                    sold_as_pack,
+                    pack_qty: pq,
+                    input_qty: item.input_qty,
+                    base_qty,
+                    unit_price,
+                    unit_cost: cost_price,
+                    line_total,
+                    line_profit,
+                    marking_code: item
+                        .marking_code
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    is_weighed,
+                    unit: if is_weighed { unit_code.to_string() } else { String::new() },
+                });
+            }
+
+            if input.discount_uzs > subtotal_uzs {
+                return Err(DbError::Validation(format!(
+                    "Chegirma ({} so'm) jami summadan ({} so'm) katta bo'lishi mumkin emas!",
+                    crate::db::format_uzs(input.discount_uzs),
+                    crate::db::format_uzs(subtotal_uzs),
+                )));
+            }
+            // The person's discount ceiling is enforced here too (not only in the UI callback), against the
+            // subtotal this transaction just computed from the live prices. A shift without a staff owner (old
+            // data, demo seeding) has no ceiling.
+            if input.discount_uzs > 0 {
+                let ceiling: Option<i64> = tx
+                    .query_row(
+                        "SELECT st.max_discount_pct FROM shifts sh JOIN staff st ON st.id = sh.staff_id WHERE sh.id = ?1",
+                        params![input.shift_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(pct) = ceiling {
+                    if !crate::db::staff::discount_within_limit(subtotal_uzs, input.discount_uzs, pct) {
+                        return Err(DbError::Validation(if pct <= 0 {
+                            "Sizga chegirma berish ruxsat etilmagan".to_string()
+                        } else {
+                            format!(
+                                "Chegirma {pct}% dan oshmasin: bu chekda eng ko'pi {} so'm",
+                                crate::db::format_uzs(subtotal_uzs.saturating_mul(pct) / 100)
+                            )
+                        }));
+                    }
+                }
+            }
+            let discount_uzs = input.discount_uzs;
+            let total_uzs = subtotal_uzs - discount_uzs;
+            let net_profit_uzs = total_uzs - total_cost_uzs;
+
+            let pay = resolve_payment(total_uzs, input.payment_method, input.paid_uzs, input.split)?;
+            let (paid_uzs, change_uzs) = (pay.paid, pay.change);
+            let stored_method = if input.split.is_some() { pay.dominant() } else { input.payment_method };
+
+            tx.execute(
+                "INSERT INTO sales (
+                    id, receipt_number, shift_id, cashier_name, payment_method,
+                    customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
+                    change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, kassa_no,
+                    cash_uzs, card_uzs, debt_uzs
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    sale_id,
+                    receipt_number,
+                    input.shift_id,
+                    input.cashier_name,
+                    stored_method.as_str(),
+                    receipt_customer_display,
+                    subtotal_uzs,
+                    discount_uzs,
+                    total_uzs,
+                    paid_uzs,
+                    change_uzs,
+                    total_cost_uzs,
+                    net_profit_uzs,
+                    now,
+                    kassa_no,
+                    pay.cash,
+                    pay.card,
+                    pay.debt,
+                ],
+            )?;
+
+            for si in &sale_items {
+                tx.execute(
+                    "INSERT INTO sale_items (
+                        id, sale_id, product_id, product_name, barcode, sold_as_pack,
+                        pack_qty, input_qty, base_qty, unit_price, unit_cost,
+                        line_total, line_profit, marking_code, is_weighed
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    params![
+                        si.id,
+                        si.sale_id,
+                        si.product_id,
+                        si.product_name,
+                        si.barcode,
+                        if si.sold_as_pack { 1 } else { 0 },
+                        si.pack_qty,
+                        si.input_qty,
+                        si.base_qty,
+                        si.unit_price,
+                        si.unit_cost,
+                        si.line_total,
+                        si.line_profit,
+                        si.marking_code,
+                        i64::from(si.is_weighed),
+                    ],
+                )?;
+
+                tx.execute(
+                    "UPDATE products SET stock_qty = stock_qty - ?1 WHERE id = ?2",
+                    params![si.base_qty, si.product_id],
+                )?;
+
+                if let Some(code) = &si.marking_code {
+                    tx.execute(
+                        "INSERT INTO sold_markings (marking_code, product_id, sale_id, sold_at)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![code, si.product_id, sale_id, now],
+                    )?;
+                }
+            }
+
+            let (cash_add, card_add, debt_add) = (pay.cash, pay.card, pay.debt);
+
+            tx.execute(
+                "UPDATE shifts SET
+                    total_cash_sales = total_cash_sales + ?1,
+                    total_card_sales = total_card_sales + ?2,
+                    total_debt_sales = total_debt_sales + ?3,
+                    expected_cash = expected_cash + ?1,
+                    total_sales_count = total_sales_count + 1,
+                    net_profit = net_profit + ?4
+                 WHERE id = ?5",
+                params![cash_add, card_add, debt_add, net_profit_uzs, input.shift_id],
+            )?;
+
+            // When sold on Nasiya (Debt), link/create customer & update their running debt ledger atomically!
+            if pay.debt > 0 {
+                // A phone number identifies a customer. A name alone is only trusted when it points to exactly
+                // one customer who has no phone yet: two different people called "Ali" must never share a
+                // debt ledger (or have the phone of one overwritten by the other).
+                let by_phone: Option<(String, String, i64)> = if !clean_cust_phone.is_empty() {
+                    tx.query_row(
+                        "SELECT id, phone, debt_uzs FROM customers WHERE phone = ?1 LIMIT 1",
+                        params![clean_cust_phone],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?
+                } else {
+                    None
+                };
+                let existing_cust: Option<(String, String, i64)> = if by_phone.is_some() {
+                    by_phone
+                } else {
+                    let mut st = tx.prepare(
+                        "SELECT id, phone, debt_uzs FROM customers
+                         WHERE lower(full_name) = lower(?1) AND (?2 = '' OR phone = '')
+                         LIMIT 2",
+                    )?;
+                    let rows = st
+                        .query_map(params![clean_cust_name, clean_cust_phone], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if rows.len() == 1 { rows.into_iter().next() } else { None }
+                };
+
+                let (cust_id, new_cust_debt) = if let Some((cid, old_phone, old_debt)) = existing_cust {
+                    let next_debt = old_debt.saturating_add(pay.debt);
+                    let next_phone = if !clean_cust_phone.is_empty() {
+                        clean_cust_phone.clone()
+                    } else {
+                        old_phone
+                    };
+                    tx.execute(
+                        "UPDATE customers SET debt_uzs = ?1, phone = ?2, updated_at = ?3 WHERE id = ?4",
+                        params![next_debt, next_phone, now, cid],
+                    )?;
+                    (cid, next_debt)
+                } else {
+                    let cid = new_id();
+                    tx.execute(
+                        "INSERT INTO customers (id, full_name, phone, debt_uzs, notes, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, '', ?5, ?5)",
+                        params![cid, clean_cust_name, clean_cust_phone, pay.debt, now],
+                    )?;
+                    (cid, pay.debt)
+                };
+
+                let debt_tx_id = new_id();
+                tx.execute(
+                    "INSERT INTO customer_debt_txs (
+                        id, customer_id, sale_id, receipt_number, tx_type, payment_method,
+                        amount_uzs, balance_after_uzs, note, created_by, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, 'debt', 'debt', ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        debt_tx_id,
+                        cust_id,
+                        sale_id,
+                        receipt_number,
+                        pay.debt,
+                        new_cust_debt,
+                        format!("Nasiya chek #{receipt_number}"),
+                        input.cashier_name,
+                        now,
+                    ],
+                )?;
+                let cust_name: String = tx.query_row(
+                    "SELECT full_name FROM customers WHERE id = ?1",
+                    params![cust_id],
+                    |r| r.get(0),
+                )?;
+                crate::db::customers::enqueue_customer_debt_tx(
+                    &tx,
+                    &crate::db::customers::CustomerDebtTx {
+                        id: debt_tx_id.clone(),
+                        customer_id: cust_id.clone(),
+                        customer_name: cust_name,
+                        sale_id: Some(sale_id.clone()),
+                        receipt_number: Some(receipt_number),
+                        tx_type: "debt".to_string(),
+                        payment_method: "debt".to_string(),
+                        amount_uzs: pay.debt,
+                        balance_after_uzs: new_cust_debt,
+                        note: format!("Nasiya chek #{receipt_number}"),
+                        created_by: input.cashier_name.clone(),
+                        created_at: now.clone(),
+                    },
+                )?;
+            }
+
+            let record = SaleRecord {
+                id: sale_id.clone(),
+                receipt_number,
+                shift_id: input.shift_id,
+                cashier_name: input.cashier_name,
+                payment_method: stored_method,
+                customer_name: receipt_customer_display,
+                subtotal_uzs,
+                discount_uzs,
+                total_uzs,
+                paid_uzs,
+                change_uzs,
+                cash_uzs: pay.cash,
+                card_uzs: pay.card,
+                debt_uzs: pay.debt,
+                total_cost_uzs,
+                net_profit_uzs,
+                is_refund: false,
+                created_at: now,
+                items: sale_items,
+                kassa_no,
+            };
+
+            crate::db::remote::enqueue_sale(&tx, &record)?;
+            tx.commit()?;
+            Ok(record)
+        })
+    }
+}

@@ -1,0 +1,237 @@
+import '../core/utils/formatters.dart';
+
+/// Products whose latest delivery expires within [withinDays] days (or already expired), soonest first.
+List<Product> expiringProducts(
+  Iterable<Product> products, {
+  int withinDays = 30,
+  DateTime? now,
+}) {
+  final out = [
+    for (final p in products)
+      if (p.isActive && p.isExpiringSoon(withinDays: withinDays, now: now)) p,
+  ];
+  out.sort(
+    (a, b) => (a.daysToExpiry(now) ?? 0).compareTo(b.daysToExpiry(now) ?? 0),
+  );
+  return out;
+}
+
+class Product {
+  const Product({
+    required this.id,
+    required this.name,
+    required this.barcode,
+    this.packBarcode,
+    required this.category,
+    required this.packQty,
+    required this.stockQty,
+    required this.minStockQty,
+    required this.costPrice,
+    required this.salePrice,
+    this.packSalePrice,
+    required this.isMarked,
+    required this.isActive,
+    required this.createdAt,
+    required this.updatedAt,
+    this.sku,
+    this.isWeighed = false,
+    String? unit,
+    this.expiryDate,
+    this.expiryDays,
+  }) : _unit = unit;
+
+  final String id;
+  final String name;
+  final String barcode;
+  final String? packBarcode;
+  final String category;
+  final int packQty;
+  final int stockQty;
+  final int minStockQty;
+  final int costPrice;
+  final int salePrice;
+  final int? packSalePrice;
+  final bool isMarked;
+  final bool isActive;
+  final String createdAt;
+  final String updatedAt;
+
+  /// Optional internal article code (sent by the desktop); shown next to the barcode and searchable.
+  final String? sku;
+
+  /// Measured goods (kg, litr, metr): quantities are integer thousandths and prices are per whole unit.
+  final bool isWeighed;
+
+  final String? _unit;
+
+  /// `dona`, `kg`, `litr` or `metr`. Absent (old server) means `dona`, or `kg` for a weighed product.
+  String get unit => normalizeUnit(_unit, isWeighed: isWeighed);
+
+  /// Latest delivery expiry as `YYYY-MM-DD` (null = none / old server).
+  final String? expiryDate;
+
+  /// Days until [expiryDate] as sent by the server (used when the date itself is missing).
+  final int? expiryDays;
+
+  /// Days until the latest delivery expires (negative = expired), null when unknown.
+  int? daysToExpiry([DateTime? now]) =>
+      daysUntilDate(expiryDate, now ?? tashkentToday()) ?? expiryDays;
+
+  /// Expires within [withinDays] days (or is already expired): the "Muddati yaqin" filter.
+  bool isExpiringSoon({int withinDays = 30, DateTime? now}) {
+    final d = daysToExpiry(now);
+    return d != null && d <= withinDays;
+  }
+
+  /// `Muddati o'tgan`, `Muddati: 5 kun` or null when there is no expiry within 30 days.
+  String? expiryLabel({DateTime? now}) {
+    final d = daysToExpiry(now);
+    if (d == null || d > 30) return null;
+    if (d < 0) return "Muddati o'tgan";
+    if (d == 0) return 'Muddati: bugun';
+    return 'Muddati: $d kun';
+  }
+
+  /// A quantity of this product: `12,5 kg`, `3,2 litr`, `7,5 metr` or `38 dona`.
+  String formatQty(int qty) =>
+      isWeighed ? formatMeasured(qty, unit) : '$qty dona';
+
+  /// Stock as shown in lists: `12,5 kg` for measured products, `6 blok + 2 dona` otherwise.
+  String get stockLabel => isWeighed
+      ? formatMeasured(stockQty, unit)
+      : formatStockPacks(stockQty, packQty);
+
+  /// Stock with its exact base amount: `12,5 kg` or `6 blok + 2 dona (38 dona)`.
+  String get stockDetailLabel =>
+      isWeighed ? formatMeasured(stockQty, unit) : '$stockLabel ($stockQty dona)';
+
+  /// Unit label of a price: `so'm/kg`, `so'm/litr`, `so'm/metr` or `so'm`.
+  String get priceUnit => isWeighed ? "so'm/$unit" : "so'm";
+
+  /// Value of [qty] base units at [price] (per kg for weighed products, per dona otherwise).
+  int valueOf(int qty, int price) =>
+      isWeighed ? weighedValueUzs(price, qty) : qty * price;
+
+  /// Barcode, plus the SKU when there is one: `4780001 • SKU-12`.
+  String get codeLine => sku == null ? barcode : '$barcode • $sku';
+
+  /// Case-insensitive match on name, category, barcode, pack barcode or SKU. [query] is trimmed.
+  bool matchesQuery(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return name.toLowerCase().contains(q) ||
+        category.toLowerCase().contains(q) ||
+        barcode.toLowerCase().contains(q) ||
+        (packBarcode?.toLowerCase().contains(q) ?? false) ||
+        (sku?.toLowerCase().contains(q) ?? false);
+  }
+
+  static String? _cleanSku(Object? raw) {
+    final v = raw?.toString().trim() ?? '';
+    return v.isEmpty ? null : v;
+  }
+
+  static String? _cleanDate(Object? raw) {
+    final v = raw?.toString().trim() ?? '';
+    return v.length >= 10 ? v.substring(0, 10) : null;
+  }
+
+  bool get isOutOfStock => stockQty <= 0;
+  bool get isLowStock => stockQty > 0 && stockQty <= minStockQty;
+  int get effectivePackQty => packQty < 1 ? 1 : packQty;
+  int get effectivePackCostPrice => costPrice * effectivePackQty;
+  int get effectivePackSalePrice =>
+      packSalePrice ?? (salePrice * effectivePackQty);
+
+  Product copyWith({
+    int? stockQty,
+    int? costPrice,
+    int? salePrice,
+    bool? isActive,
+    String? updatedAt,
+    String? expiryDate,
+  }) {
+    return Product(
+      id: id,
+      name: name,
+      barcode: barcode,
+      packBarcode: packBarcode,
+      category: category,
+      packQty: packQty,
+      stockQty: stockQty ?? this.stockQty,
+      minStockQty: minStockQty,
+      costPrice: costPrice ?? this.costPrice,
+      salePrice: salePrice ?? this.salePrice,
+      packSalePrice: packSalePrice,
+      isMarked: isMarked,
+      isActive: isActive ?? this.isActive,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      sku: sku,
+      isWeighed: isWeighed,
+      unit: _unit,
+      expiryDate: expiryDate ?? this.expiryDate,
+      expiryDays: expiryDate != null ? null : expiryDays,
+    );
+  }
+
+  factory Product.fromJson(Map<String, dynamic> json) {
+    final rawUnit = normalizeUnit(
+      json['unit'],
+      isWeighed: json['is_weighed'] == true || json['is_weighed'] == 1,
+    );
+    // Measured units always keep is_weighed (old clients rely on it).
+    final weighed =
+        json['is_weighed'] == true ||
+        json['is_weighed'] == 1 ||
+        isMeasuredUnit(rawUnit);
+    final unit = weighed ? rawUnit : 'dona';
+    return Product(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      barcode: (json['barcode'] ?? '').toString(),
+      packBarcode: json['pack_barcode']?.toString(),
+      category: (json['category'] ?? 'Ichimliklar').toString(),
+      packQty: (json['pack_qty'] as num?)?.toInt() ?? 1,
+      stockQty: (json['stock_qty'] as num?)?.toInt() ?? 0,
+      minStockQty: (json['min_stock_qty'] as num?)?.toInt() ?? 10,
+      costPrice: (json['cost_price'] as num?)?.toInt() ?? 0,
+      salePrice: (json['sale_price'] as num?)?.toInt() ?? 0,
+      packSalePrice: (json['pack_sale_price'] as num?)?.toInt(),
+      isMarked: json['is_marked'] == true,
+      isActive: json['is_active'] != false,
+      createdAt: (json['created_at'] ?? '').toString(),
+      updatedAt: (json['updated_at'] ?? '').toString(),
+      sku: _cleanSku(json['sku']),
+      isWeighed: weighed,
+      unit: unit,
+      expiryDate: _cleanDate(json['expiry_date']),
+      expiryDays: (json['expiry_days'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'barcode': barcode,
+      'pack_barcode': packBarcode,
+      'category': category,
+      'pack_qty': packQty,
+      'stock_qty': stockQty,
+      'min_stock_qty': minStockQty,
+      'cost_price': costPrice,
+      'sale_price': salePrice,
+      'pack_sale_price': packSalePrice,
+      'is_marked': isMarked,
+      'is_active': isActive,
+      'created_at': createdAt,
+      'updated_at': updatedAt,
+      if (sku != null) 'sku': sku,
+      if (isWeighed) 'is_weighed': isWeighed,
+      'unit': unit,
+      if (expiryDate != null) 'expiry_date': expiryDate,
+      if (expiryDays != null) 'expiry_days': expiryDays,
+    };
+  }
+}

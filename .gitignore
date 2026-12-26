@@ -1,0 +1,38 @@
+# Rust / Cargo
+desktop/target/
+desktop/data/
+dist/
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Go
+backend/baribr-server.exe
+backend/bin/
+
+# Node / Web Admin
+admin/node_modules/
+admin/dist/
+
+# Flutter / Mobile
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.packages
+mobile/android/.gradle/
+mobile/ios/Pods/
+mobile/*.iml
+
+# Env & OS
+.env
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Android build output
+mobile/android/build/
+mobile/android/.gradle/
+mobile/ios/Podfile
+.claude/worktrees/

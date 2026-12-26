@@ -1,0 +1,387 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "icons.slint";
+
+export component Topbar inherits Rectangle {
+    in-out property <string> search-text;
+    in property <bool> printer-online: false;
+    in property <bool> scanner-online: true;
+    in property <int> pending-sync: 0;
+    in property <string> update-version: "";
+    in property <int> focus-tick: 0;
+    changed focus-tick => { search-input.focus(); }
+
+    callback search-submitted(string);
+    callback search-changed(string);
+    callback open-os-keyboard();
+    callback install-update();
+    callback refresh-clicked();
+    callback toggle-theme();
+    callback open-ombor-pin();
+    callback switch-to-kassa();
+    callback open-new-intake();
+    callback open-qr-pairing();
+
+    public function focus-search() {
+        search-input.focus();
+    }
+
+    height: 56px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        // Left: Responsive Pill Barcode Search Input (grows with the window, capped so it never dominates)
+        Rectangle {
+            horizontal-stretch: 4;
+            min-width: 180px;
+            max-width: 560px;
+            height: 40px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 20px;
+            background: Theme.card-bg;
+            border-width: 1.5px;
+            border-color: search-input.has-focus ? Theme.accent : Theme.border;
+
+            HorizontalLayout {
+                padding-left: 13px;
+                padding-right: 9px;
+                spacing: 8px;
+
+                Icon {
+                    name: "barcode";
+                    size: 19px;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: Theme.accent;
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+
+                    if root.search-text == "": Text {
+                        x: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: "Shtrix-kod skanerlang...";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    search-input := TextInput {
+                        x: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text <=> root.search-text;
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accepted => {
+                            root.search-submitted(self.text);
+                        }
+                        edited => {
+                            root.search-changed(self.text);
+                        }
+                    }
+                }
+
+            }
+        }
+
+        // Flexible gap between search and the right-hand controls
+        Rectangle {
+            horizontal-stretch: 1;
+            background: transparent;
+        }
+
+        // Right Controls + Frameless Window Buttons
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: end;
+
+            // Hardware status pill: always in Ombor; on the sales screen only when something is wrong,
+            // so the cashier is not distracted while everything works.
+            if Theme.is-ombor || !root.printer-online || !root.scanner-online: Rectangle {
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 7px;
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            width: 7px; height: 7px; border-radius: 4px;
+                            y: (parent.height - self.height) / 2;
+                            background: root.printer-online ? Theme.success : Theme.warning;
+                        }
+                        Text {
+                            text: "Xprinter";
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            color: root.printer-online ? Theme.success : Theme.text-muted;
+                        }
+                    }
+
+                    Text {
+                        text: "•";
+                        color: Theme.border;
+                        vertical-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            width: 7px; height: 7px; border-radius: 4px;
+                            y: (parent.height - self.height) / 2;
+                            background: root.scanner-online ? Theme.success : Theme.warning;
+                        }
+                        Text {
+                            text: "Skaner";
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            color: Theme.success;
+                        }
+                    }
+                }
+            }
+
+            // Available remote update pill (shown automatically when newer GitHub Release exists!)
+            if root.update-version != "": Rectangle {
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: #10B981;
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.install-update(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px;
+                    Text {
+                        text: "Yangilash v" + root.update-version;
+                        color: #FFFFFF;
+                        font-size: 11px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Single clean Windows Touch Keyboard button (always opens Windows keyboard ON TOP)
+            Rectangle {
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: wkb-ta.has-hover ? Theme.accent-soft : Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                wkb-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-os-keyboard(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    Text {
+                        text: "Klaviatura";
+                        font-size: 10.5px;
+                        font-weight: 800;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Refresh circle (36x36, triggers smooth loading animation + data reload)
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: ref-ta.has-hover ? Theme.surface-subtle : Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                ref-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.refresh-clicked(); }
+                }
+
+                Icon {
+                    name: "refresh";
+                    size: 17px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: Theme.text-primary;
+                }
+            }
+
+            // Theme toggle circle (36x36)
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: theme-ta.has-hover ? Theme.surface-subtle : Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                theme-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-theme(); }
+                }
+
+                Icon {
+                    name: Theme.dark-mode ? "sun" : "moon";
+                    size: 17px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: Theme.dark-mode ? Theme.warning : Theme.text-primary;
+                }
+            }
+
+            // Kassa mode -> Orange Ombor (PIN) pill
+            if !Theme.is-ombor: Rectangle {
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: pin-ta.has-hover ? Theme.ombor-accent-soft : Theme.card-bg;
+                border-width: 2px;
+                border-color: Theme.ombor-accent;
+
+                pin-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-ombor-pin(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 12px;
+                    spacing: 5px;
+
+                    Icon {
+                        name: "inventory";
+                        size: 15px;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: Theme.ombor-accent;
+                    }
+                    Text {
+                        text: "Ombor (PIN)";
+                        color: Theme.ombor-accent;
+                        font-size: 11.5px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Ombor mode -> Mobil QR Pairing pill + Orange "+ Mahsulot qo'shish" + Emerald "Kassa"
+            if Theme.is-ombor: Rectangle {
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: qr-ta.has-hover ? Theme.kassa-accent-soft : Theme.card-bg;
+                border-width: 1.5px;
+                border-color: Theme.kassa-accent;
+
+                qr-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-qr-pairing(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    Text {
+                        text: "Mobil QR";
+                        color: Theme.kassa-accent;
+                        font-size: 11px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if Theme.is-ombor: Rectangle {
+                height: 38px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 19px;
+                background: add-ta.pressed ? Theme.ombor-accent-hover : Theme.ombor-accent;
+
+                add-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-new-intake(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 11px;
+                    spacing: 4px;
+                    Icon {
+                        name: "add_circle";
+                        size: 15px;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: #FFFFFF;
+                    }
+                    Text {
+                        text: "Mahsulot";
+                        color: #FFFFFF;
+                        font-size: 11px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if Theme.is-ombor: Rectangle {
+                height: 38px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 19px;
+                background: kassa-ta.pressed ? Theme.kassa-accent-hover : Theme.kassa-accent;
+
+                kassa-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.switch-to-kassa(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 14px;
+                    spacing: 5px;
+                    Icon {
+                        name: "cart";
+                        size: 16px;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: #FFFFFF;
+                    }
+                    Text {
+                        text: "Kassa";
+                        color: #FFFFFF;
+                        font-size: 11.5px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

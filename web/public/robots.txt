@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /kirish
+Disallow: /royxat
+Disallow: /kabinet
+
+Sitemap: https://baribiz.uz/sitemap.xml

@@ -1,0 +1,205 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "icons.slint";
+
+component CalcBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> is-op: false;
+    in property <bool> is-accent: false;
+    in property <bool> is-danger: false;
+    callback pressed();
+
+    height: 48px;
+    border-radius: 12px;
+    background: is-accent
+        ? (ta.has-hover ? #059669 : Theme.kassa-accent)
+        : (is-danger
+            ? (ta.has-hover ? #FECACA : (Theme.dark-mode ? #2C1215 : #FEF2F2))
+            : (is-op
+                ? (ta.has-hover ? Theme.border : Theme.kassa-accent-soft)
+                : (ta.has-hover ? Theme.border : Theme.surface-subtle)));
+    border-width: is-accent ? 0px : 1px;
+    border-color: is-op ? Theme.kassa-accent : Theme.border;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pressed(); }
+    }
+
+    if root.label != "⌫": Text {
+        text: root.label;
+        font-size: 16px;
+        font-weight: 800;
+        color: is-accent
+            ? #FFFFFF
+            : (is-danger
+                ? Theme.danger
+                : (is-op ? Theme.kassa-accent : Theme.text-primary));
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.label == "⌫": Icon { name: "backspace"; size: 24px; icon-color: root.is-danger ? Theme.danger : Theme.text-primary; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+}
+
+export component CalculatorModal inherits Rectangle {
+    in property <string> display-text: "0";
+    in property <string> expression-text: "";
+
+    callback key-pressed-btn(string);
+    callback apply-to-cash();
+    callback close-modal();
+
+    background: #00000080;
+
+    // Click backdrop to close
+    TouchArea {
+        clicked => { root.close-modal(); }
+    }
+
+    Rectangle {
+        width: 344px;
+        height: 468px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 20px;
+        background: Theme.card-bg;
+        border-width: 1.5px;
+        border-color: Theme.border;
+
+        // Absorb clicks inside modal
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            // Header
+            HorizontalLayout {
+                height: 30px;
+                alignment: space-between;
+
+                Text {
+                    text: "Kassir Kalkulyatori";
+                    font-size: 14px;
+                    font-weight: 800;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 28px; height: 28px; border-radius: 14px;
+                    background: close-ta.has-hover ? Theme.surface-subtle : transparent;
+                    close-ta := TouchArea { x: -6px; y: -6px; width: parent.width + 12px; height: parent.height + 12px; mouse-cursor: pointer; clicked => { root.close-modal(); } }
+                    Icon {
+                        name: "close"; size: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: Theme.text-muted;
+                    }
+                }
+            }
+
+            // Obsidian Display Screen
+            Rectangle {
+                height: 78px;
+                border-radius: 14px;
+                background: #111318;
+                border-width: 1px;
+                border-color: #282D38;
+
+                VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    alignment: space-between;
+
+                    Text {
+                        text: root.expression-text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #94A3B8;
+                        horizontal-alignment: right;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.display-text;
+                        font-size: 26px;
+                        font-weight: 900;
+                        color: #FFFFFF;
+                        horizontal-alignment: right;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Keypad Grid (5 rows x 4 cols)
+            VerticalLayout {
+                spacing: 7px;
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    CalcBtn { horizontal-stretch: 1; label: "C"; is-danger: true; pressed => { root.key-pressed-btn("C"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "⌫"; is-danger: true; pressed => { root.key-pressed-btn("BS"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "%"; is-op: true; pressed => { root.key-pressed-btn("%"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "÷"; is-op: true; pressed => { root.key-pressed-btn("/"); } }
+                }
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    CalcBtn { horizontal-stretch: 1; label: "7"; pressed => { root.key-pressed-btn("7"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "8"; pressed => { root.key-pressed-btn("8"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "9"; pressed => { root.key-pressed-btn("9"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "×"; is-op: true; pressed => { root.key-pressed-btn("*"); } }
+                }
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    CalcBtn { horizontal-stretch: 1; label: "4"; pressed => { root.key-pressed-btn("4"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "5"; pressed => { root.key-pressed-btn("5"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "6"; pressed => { root.key-pressed-btn("6"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "−"; is-op: true; pressed => { root.key-pressed-btn("-"); } }
+                }
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    CalcBtn { horizontal-stretch: 1; label: "1"; pressed => { root.key-pressed-btn("1"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "2"; pressed => { root.key-pressed-btn("2"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "3"; pressed => { root.key-pressed-btn("3"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "+"; is-op: true; pressed => { root.key-pressed-btn("+"); } }
+                }
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    CalcBtn { horizontal-stretch: 1; label: "000"; pressed => { root.key-pressed-btn("000"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "0"; pressed => { root.key-pressed-btn("0"); } }
+                    CalcBtn { horizontal-stretch: 1; label: "."; pressed => { root.key-pressed-btn("."); } }
+                    CalcBtn { horizontal-stretch: 1; label: "="; is-accent: true; pressed => { root.key-pressed-btn("="); } }
+                }
+            }
+
+            // Copy Result directly into Kassa Naqd field!
+            Rectangle {
+                height: 40px;
+                border-radius: 12px;
+                background: apply-ta.has-hover ? Theme.kassa-accent : Theme.kassa-accent-soft;
+                border-width: 1px;
+                border-color: Theme.kassa-accent;
+
+                apply-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.apply-to-cash(); }
+                }
+
+                Text {
+                    text: "Naqd pulga ko'chirish";
+                    font-size: 12.5px;
+                    font-weight: 800;
+                    color: apply-ta.has-hover ? #FFFFFF : Theme.kassa-accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

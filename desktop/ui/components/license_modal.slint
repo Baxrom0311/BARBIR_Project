@@ -1,0 +1,153 @@
+import { Theme, KeyboardCtl } from "../theme.slint";
+
+// Trial / license dialog. Selling is blocked while the license is not valid, but reports and data stay reachable.
+export component LicenseModal inherits Rectangle {
+    in property <string> title: "Litsenziya";
+    in property <string> status-text: "";
+    in property <string> message: "";
+    in property <bool> busy: false;
+    in property <bool> blocking: false;
+    in property <string> device-text: "";
+    in-out property <string> key-text: "";
+
+    callback activate();
+    callback retry();
+    callback open-os-keyboard();
+    callback close-modal();
+
+    background: #000000C8;
+    TouchArea {}
+
+    Rectangle {
+        width: 520px;
+        height: 372px;
+        x: (parent.width - self.width) / 2;
+        y: 28px;
+        border-radius: 20px;
+        background: Theme.card-bg;
+        border-width: 2px;
+        border-color: root.blocking ? #EF4444 : Theme.accent;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 22px;
+            spacing: 12px;
+            alignment: start;
+
+            Text {
+                text: root.title;
+                font-size: 20px;
+                font-weight: 800;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: root.status-text;
+                font-size: 13px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            Text { text: "Litsenziya kaliti:"; font-size: 12px; font-weight: 700; color: Theme.text-primary; }
+            Rectangle {
+                height: 48px;
+                border-radius: 12px;
+                background: Theme.canvas-bg;
+                border-width: 1.5px;
+                border-color: key-in.has-focus ? Theme.accent : Theme.border;
+                clip: true;
+
+                TouchArea { clicked => { key-in.focus(); } }
+
+                if root.key-text == "": Text {
+                    x: 14px; width: parent.width - 28px; height: parent.height;
+                    text: "BARI-XXXX-XXXX-XXXX-XXXX";
+                    color: Theme.text-muted; font-size: 15px; vertical-alignment: center;
+                }
+                key-in := TextInput {
+                    x: 14px; width: parent.width - 28px; height: parent.height;
+                    text <=> root.key-text;
+                    color: Theme.text-primary; font-size: 16px; font-weight: 700;
+                    vertical-alignment: center; single-line: true;
+                    accepted => { root.activate(); }
+                    changed has-focus => { if (self.has-focus) { KeyboardCtl.numeric = false; KeyboardCtl.open = true; } }
+                }
+            }
+
+            if root.message != "": Text {
+                text: root.message;
+                color: #EF4444;
+                font-size: 12px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                height: 50px;
+
+                Rectangle {
+                    horizontal-stretch: 3;
+                    border-radius: 14px;
+                    background: root.busy ? Theme.border : (act-ta.pressed ? #059669 : Theme.accent);
+                    act-ta := TouchArea {
+                        enabled: !root.busy;
+                        clicked => { root.activate(); }
+                    }
+                    Text {
+                        text: root.busy ? "Tekshirilmoqda..." : "FAOLLASHTIRISH";
+                        color: #FFFFFF; font-size: 14px; font-weight: 800;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 14px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: kb-ta.pressed ? Theme.border : transparent;
+                    kb-ta := TouchArea { clicked => { root.open-os-keyboard(); } }
+                    Text {
+                        text: "Klaviatura";
+                        color: Theme.text-primary; font-size: 12px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                height: 40px;
+                Rectangle {
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    retry-ta := TouchArea { enabled: !root.busy; clicked => { root.retry(); } }
+                    Text {
+                        text: "Serverni qayta tekshirish";
+                        color: Theme.text-primary; font-size: 12px; font-weight: 600;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    close-ta := TouchArea { clicked => { root.close-modal(); } }
+                    Text {
+                        text: root.blocking ? "Hisobotlarni ko'rish" : "Yopish";
+                        color: Theme.text-primary; font-size: 12px; font-weight: 600;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                text: root.device-text;
+                font-size: 10px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

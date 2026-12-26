@@ -1,0 +1,40 @@
+import { Theme, StaffRow, ShiftListRow, TagRow, JournalRow, QuickGroupRow, QuickItemRow, ChatRow, AssistantActionRow } from "../theme.slint";
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on: false;
+    callback clicked();
+    height: 38px;
+    border-radius: 19px;
+    background: root.on ? Theme.ombor-accent : Theme.card-bg;
+    border-width: root.on ? 0px : 1.5px;
+    border-color: Theme.border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 16px;
+        Text { text: root.label; font-size: 12.5px; font-weight: 800; color: root.on ? #FFFFFF : Theme.text-primary; vertical-alignment: center; }
+    }
+}
+
+component FormField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder: "";
+    in-out property <string> value;
+    in property <bool> read-only: false;
+    in property <InputType> kind: InputType.text;
+    spacing: 4px;
+    Text { text: root.label; font-size: 10.5px; font-weight: 800; color: Theme.text-muted; }
+    Rectangle {
+        height: 46px; border-radius: 12px; clip: true;
+        background: root.read-only ? Theme.surface-subtle : Theme.card-bg;
+        border-width: 1.5px; border-color: Theme.border;
+        TouchArea { clicked => { field.focus(); } }
+        if root.value == "": Text { x: 14px; width: parent.width - 28px; height: parent.height; text: root.placeholder; color: Theme.text-muted; font-size: 14px; vertical-alignment: center; }
+        field := TextInput {
+            x: 14px; width: parent.width - 28px; height: parent.height;
+            text <=> root.value; enabled: !root.read-only; input-type: root.kind;
+            font-size: 15px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; single-line: true;
+        }
+    }
+}
+

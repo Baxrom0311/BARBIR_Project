@@ -1,0 +1,209 @@
+import { Theme, KvRow, ClosedShiftRow } from "../theme.slint";
+import { SwCard, SwTh, SwBtn, SwPill } from "../components/shift_widgets.slint";
+import { Badge } from "../components/board_widgets.slint";
+
+component XKpi inherits SwCard {
+    in property <string> title;
+    in property <string> value;
+    in property <color> value-color: Theme.k-text;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 6px;
+        SwTh { text: root.title; overflow: elide; }
+        Text { text: root.value; font-size: 20px; font-weight: 800; color: root.value-color; overflow: elide; }
+    }
+}
+
+component XInfo inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: 26px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: root.label; font-size: 13px; color: Theme.k-muted; vertical-alignment: center; }
+        Text { horizontal-stretch: 1; text: root.value; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+    }
+}
+
+// Kassir tab 1: X-Hisobot (live preview of the open shift; nothing is closed).
+export component XReportView inherits Rectangle {
+    in property <string> shift-number: "#1";
+    in property <string> cashier-name: "";
+    in property <string> opened-at: "";
+    in property <int> sales-count: 0;
+    in property <string> cash-sales-text: "0 so'm";
+    in property <string> card-sales-text: "0 so'm";
+    in property <string> debt-sales-text: "0 so'm";
+    in property <string> refunds-text: "0 so'm";
+    in property <string> grand-total-text: "0 so'm";
+    in property <string> expected-cash-text: "0 so'm";
+    in property <[KvRow]> x-lines: [];
+    in property <[ClosedShiftRow]> closed-shifts: [];
+
+    callback print-x-report();
+    callback print-shift-report(string);
+
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        // Header: title 20/800 + 13 muted subtitle
+        HorizontalLayout {
+            height: 52px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: "X-Hisobot"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                Text {
+                    text: "Joriy smena bo'yicha oraliq hisobot. Smena yopilmaydi.";
+                    font-size: 13px;
+                    color: Theme.k-muted;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Badge { text: "OCHIQ SMENA"; tone: 2; }
+            }
+        }
+
+        // Sales by payment method + refunds
+        HorizontalLayout {
+            height: 84px;
+            spacing: 12px;
+            XKpi { title: "NAQD SOTUV"; value: root.cash-sales-text; }
+            XKpi { title: "KARTA / QR"; value: root.card-sales-text; }
+            XKpi { title: "NASIYA"; value: root.debt-sales-text; }
+            XKpi { title: "VOZVRAT"; value: root.refunds-text; value-color: #B91C1C; }
+        }
+
+        // Cash made-up card + totals / print card
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            SwCard {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    SwTh { text: "KASSADAGI NAQD PUL QANDAY HISOBLANADI"; }
+                    for l in root.x-lines: Rectangle {
+                        height: 28px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { horizontal-stretch: 1; text: l.label; font-size: 14px; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                            Text { text: l.value; font-size: 14px; font-weight: 700; color: l.kind == 1 ? #B91C1C : Theme.k-text; vertical-alignment: center; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Rectangle {
+                        height: 52px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 8px;
+                            Text { horizontal-stretch: 1; text: "Tortmada bo'lishi kerak"; font-size: 15px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                            Text { text: root.expected-cash-text; font-size: 20px; font-weight: 800; color: Theme.k-green; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+
+            SwCard {
+                width: 262px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 6px;
+                    SwTh { text: "JAMI TUSHUM"; }
+                    Text { text: root.grand-total-text; font-size: 24px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                    Text { text: root.sales-count + " ta chek"; font-size: 13px; color: Theme.k-muted; }
+                    Rectangle { height: 8px; }
+                    Rectangle { height: 1px; background: Theme.k-border-soft; }
+                    XInfo { label: "Kassir"; value: root.cashier-name; }
+                    XInfo { label: "Smena"; value: root.shift-number; }
+                    XInfo { label: "Ochildi"; value: root.opened-at; }
+                    Rectangle { vertical-stretch: 1; }
+                    SwBtn {
+                        height: 52px;
+                        font-size: 16px;
+                        radius: 14px;
+                        label: "Chop etish";
+                        kind: 0;
+                        clicked => { root.print-x-report(); }
+                    }
+                }
+            }
+        }
+
+        // Archive of closed Z-reports (re-print any of them)
+        SwCard {
+            height: 168px;
+            clip: true;
+            VerticalLayout {
+                Rectangle {
+                    height: 36px;
+                    background: Theme.k-field-bg;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        SwTh { horizontal-stretch: 1; text: "YOPILGAN Z-HISOBOTLAR ARXIVI"; vertical-alignment: center; }
+                        SwTh { text: root.closed-shifts.length + " ta smena"; vertical-alignment: center; }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.k-border-soft; }
+
+                if root.closed-shifts.length == 0: Rectangle {
+                    vertical-stretch: 1;
+                    Text {
+                        text: "Hali yopilgan smena yo'q. Smena yopilganda Z-hisobot shu yerda saqlanadi.";
+                        font-size: 13px;
+                        color: Theme.k-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.closed-shifts.length > 0: Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: z-hist-col.preferred-height;
+                    z-hist-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        for sh in root.closed-shifts: Rectangle {
+                            height: 56px;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: "Smena " + sh.shift-number + " · " + sh.cashier-name + " (" + sh.sales-count-text + ")"; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                    Text { text: "Yopildi: " + sh.closed-at + " · Farq: " + sh.cash-diff-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                }
+                                Text { text: sh.grand-total-text; font-size: 14px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    SwPill { label: "Chop etish"; clicked => { root.print-shift-report(sh.id); } }
+                                }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

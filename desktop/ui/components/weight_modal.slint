@@ -1,0 +1,199 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "icons.slint";
+
+component WeightKey inherits Rectangle {
+    in property <string> label;
+    in property <bool> is-danger: false;
+    callback pressed();
+
+    height: 56px;
+    border-radius: 12px;
+    background: is-danger
+        ? (ta.has-hover ? #FECACA : (Theme.dark-mode ? #2C1215 : #FEF2F2))
+        : (ta.pressed ? Theme.kassa-accent-soft : (ta.has-hover ? Theme.border : Theme.surface-subtle));
+    border-width: 1px;
+    border-color: Theme.border;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pressed(); }
+    }
+
+    if root.label != "⌫": Text {
+        text: root.label;
+        font-size: 20px;
+        font-weight: 800;
+        color: is-danger ? Theme.danger : Theme.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.label == "⌫": Icon { name: "backspace"; size: 24px; icon-color: root.is-danger ? Theme.danger : Theme.text-primary; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+}
+
+// Weight entry for measured goods (kg / litr / metr): big keypad, up to 3 decimals, live price. Enter = OK, Esc = Bekor qilish.
+export component WeightModal inherits Rectangle {
+    in property <string> title: "";
+    in property <string> price-text: "";
+    in property <string> stock-text: "";
+    in property <string> input-text: "";
+    in property <string> total-text: "0 so'm";
+    in property <string> error-text: "";
+    in property <string> unit-text: "kg";
+
+    callback key(string);
+    callback confirm();
+    callback cancel();
+
+    background: #000000AA;
+    TouchArea {}
+
+    // Takes the keyboard (the search box had it) so digits typed on a real keyboard land here.
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.confirm();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if (event.text == Key.Backspace) {
+                root.key("BS");
+                return accept;
+            }
+            if (event.text == Key.Delete) {
+                root.key("C");
+                return accept;
+            }
+            root.key(event.text);
+            return accept;
+        }
+    }
+
+    Rectangle {
+        width: 380px;
+        height: 540px;
+        x: (parent.width - self.width) / 2;
+        y: Math.max(4px, (parent.height - self.height) / 2);
+        border-radius: 20px;
+        background: Theme.card-bg;
+        border-width: 1.5px;
+        border-color: Theme.kassa-accent;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+
+            VerticalLayout {
+                spacing: 2px;
+                vertical-stretch: 0;
+                Text { text: root.title; font-size: 15px; font-weight: 800; color: Theme.text-primary; wrap: word-wrap; overflow: elide; max-height: 40px; }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: root.price-text; font-size: 12px; font-weight: 700; color: Theme.kassa-accent; }
+                    Text { text: root.stock-text; font-size: 11px; color: Theme.text-muted; }
+                }
+            }
+
+            // Display
+            Rectangle {
+                height: 84px;
+                vertical-stretch: 0;
+                border-radius: 14px;
+                background: #111318;
+                border-width: 1px;
+                border-color: #282D38;
+                VerticalLayout {
+                    padding: 10px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        Text {
+                            text: root.input-text == "" ? "0" : root.input-text;
+                            font-size: 34px;
+                            font-weight: 900;
+                            color: root.input-text == "" ? #64748B : #FFFFFF;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        Text { text: root.unit-text; font-size: 18px; font-weight: 800; color: #94A3B8; vertical-alignment: center; }
+                    }
+                    Text {
+                        text: "Jami: " + root.total-text;
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: Theme.kassa-accent;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+
+            Text {
+                height: 18px;
+                vertical-stretch: 0;
+                text: root.error-text;
+                font-size: 11.5px;
+                font-weight: 700;
+                color: Theme.danger;
+                overflow: elide;
+            }
+
+            VerticalLayout {
+                spacing: 7px;
+                HorizontalLayout {
+                    spacing: 7px;
+                    WeightKey { horizontal-stretch: 1; label: "7"; pressed => { root.key("7"); } }
+                    WeightKey { horizontal-stretch: 1; label: "8"; pressed => { root.key("8"); } }
+                    WeightKey { horizontal-stretch: 1; label: "9"; pressed => { root.key("9"); } }
+                }
+                HorizontalLayout {
+                    spacing: 7px;
+                    WeightKey { horizontal-stretch: 1; label: "4"; pressed => { root.key("4"); } }
+                    WeightKey { horizontal-stretch: 1; label: "5"; pressed => { root.key("5"); } }
+                    WeightKey { horizontal-stretch: 1; label: "6"; pressed => { root.key("6"); } }
+                }
+                HorizontalLayout {
+                    spacing: 7px;
+                    WeightKey { horizontal-stretch: 1; label: "1"; pressed => { root.key("1"); } }
+                    WeightKey { horizontal-stretch: 1; label: "2"; pressed => { root.key("2"); } }
+                    WeightKey { horizontal-stretch: 1; label: "3"; pressed => { root.key("3"); } }
+                }
+                HorizontalLayout {
+                    spacing: 7px;
+                    WeightKey { horizontal-stretch: 1; label: ","; pressed => { root.key(","); } }
+                    WeightKey { horizontal-stretch: 1; label: "0"; pressed => { root.key("0"); } }
+                    WeightKey { horizontal-stretch: 1; label: "⌫"; is-danger: true; pressed => { root.key("BS"); } }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    height: 52px;
+                    horizontal-stretch: 1;
+                    border-radius: 12px;
+                    background: cancel-ta.has-hover ? Theme.border : Theme.surface-subtle;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    cancel-ta := TouchArea { mouse-cursor: pointer; clicked => { root.cancel(); } }
+                    Text { text: "Bekor qilish"; font-size: 14px; font-weight: 700; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Rectangle {
+                    height: 52px;
+                    horizontal-stretch: 1;
+                    border-radius: 12px;
+                    background: ok-ta.pressed ? #059669 : Theme.kassa-accent;
+                    ok-ta := TouchArea { mouse-cursor: pointer; clicked => { root.confirm(); } }
+                    Text { text: "OK"; font-size: 17px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+}

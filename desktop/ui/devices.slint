@@ -1,0 +1,43 @@
+// Connected devices + rotating pairing QR state (driven by src/callbacks/devices.rs).
+export struct DeviceRow {
+    id: string,
+    title: string,
+    kind-text: string,
+    kind: int, // 0 = Telefon, 1 = Kassa, 2 = Noma'lum
+    last-seen: string,
+    via: string,
+    current: bool,
+    can-revoke: bool,
+}
+
+export global DevicesState {
+    in-out property <[DeviceRow]> rows: [];
+    in-out property <string> status: "";
+    in-out property <bool> status-error: false;
+    in-out property <bool> busy: false;
+    // Inline confirm: id of the row being confirmed ("" = none), or the "revoke others" confirm.
+    in-out property <string> confirm-id: "";
+    in-out property <bool> confirm-others: false;
+    // Rotating pairing offer
+    in-out property <image> offer-image;
+    in-out property <string> offer-code: "";
+    in-out property <float> offer-progress: 0.0; // 1.0 = fresh, 0.0 = expired
+    in-out property <int> offer-seconds: 0;
+    in-out property <bool> offer-expired: true;
+    in-out property <string> offer-status: "";
+    in-out property <bool> offer-offline: false;
+    // New-device banner
+    in-out property <string> new-device-name: "";
+    callback refresh();
+    callback revoke(string);
+    callback revoke-others();
+}
+
+// Parked (failed) sync events: shown in Ombor -> Sozlamalar -> Sinxronizatsiya (driven by src/callbacks/syncfail.rs).
+export global SyncHealth {
+    in-out property <int> failed-count: 0;
+    in-out property <string> failed-reason: "";
+    in-out property <int> pending-count: 0;
+    in-out property <string> status: "";
+    callback retry();
+}

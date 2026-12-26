@@ -1,0 +1,208 @@
+# Sync protocol v2 (multi-shop, multi-kassa)
+
+Source of truth for the shop: **PostgreSQL on the server** (every row has `shop_id`).
+Each kassa keeps a local **SQLite** copy and an outbox, so selling never needs internet.
+
+## Identity and auth
+- A shop = one license (opaque shop id `lic-<hex(HMAC(secret,key))[:32]>`, so a token never reveals the license key; trial: `trial-<server trial id>`). A trial token is only issued on an EXACT fingerprint match with the stored trial. `shop_id` and `sync_token` come back from
+  `/api/v1/license/{trial,activate,refresh}`.
+- Every sync call sends `Authorization: Bearer <sync_token>` and `X-Device-ID: <device id>`.
+  The token is either a per-device session token `bd1.*` (revocable, preferred) or the legacy stateless `bz1.*`; a revoked session answers `401 session_revoked`, a revoked/blocked shop `403 shop_revoked` (see `API.md`, "Sessions and tokens"). Push is limited to 120 requests/min per shop (`429`, honour `Retry-After`).
+  The legacy global `SYNC_TOKEN` maps to shop `default`.
+- Phones get the shop's `sync_url` + `sync_token` by scanning the QR shown by the desktop
+  (`baribiz://pair?url=&token=&store=`, see existing pairing code); the token must be the shop token, not the legacy one.
+
+## Push (exists): `POST /api/v1/sync/push`
+Body `{device_id, events:[{id, event_type, entity_id, payload, created_at}]}`.
+Reply `{accepted_ids:[...], processed:n}`. Only ids in `accepted_ids` are synced; anything else is retried.
+Event ids are globally unique and are the idempotency key everywhere (desktop UUID v7; phones use `ev-<prefix>-<base36>-<rand>`; any opaque string is accepted).
+
+Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_close`, `writeoff`,
+`inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`
+(authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
+not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
+to an older server without losing events.
+
+## Pull (new): `GET /api/v1/sync/pull?cursor=<int64>&limit=<1..500>`
+- Server appends every accepted event (all types, raw payload) to `sync_log`
+  (`shop_id`, `seq BIGSERIAL` per table, `device_id`, `event_id`, `event_type`, `entity_id`,
+  `payload JSONB`, `created_at`, `received_at`). Re-pushing an already logged `(shop_id, event_id)` does not add a second row.
+- Reply `{events:[{seq, event_id, device_id, event_type, entity_id, payload, created_at}], next_cursor, more}`.
+  Events are ordered by `seq`, only `seq > cursor`, and **never include the caller's own device_id**.
+  `cursor=0` replays the shop's whole history (new kassa bootstrap). `next_cursor` is the highest `seq`
+  returned (or the input cursor when empty). `more=true` means call again immediately.
+- Pull is read-only and cheap; clients poll every 10 s with the push loop.
+
+## Devices: `GET /api/v1/devices`
+Returns `{"devices":[{device_id,kassa_no,app_version,first_seen,last_seen}]}`. Clients send `X-Device-ID` (required on pull),
+optional `X-Kassa-No` and `X-App-Version`. At most 20 device ids per shop (409 `too_many_devices`).
+Products also carry `sku` (string) and `is_weighed` (bool); omitted in a payload = keep the stored value.
+
+## Optional fields added with units / expiry / cashier shifts (all backwards compatible)
+Old clients simply omit them; the server never requires them and never drops them.
+- `product_upsert`: `unit` (`dona|kg|litr|metr`). Omitted (and no `is_weighed`) = keep the stored unit; `is_weighed = true`
+  without a unit = `kg`; a measured unit always implies `is_weighed = true`. Stored in `products.unit` (migration 014, backfill:
+  weighed -> `kg`, else `dona`) and returned by `GET /api/v1/products` and the `products` snapshot section.
+  Quantities of measured units are plain integer thousandths (g, ml, mm): the server applies them exactly like grams.
+- `stock_intake`: `expiry_date` (`YYYY-MM-DD`, absent/empty = none), stored in `stock_intakes.expiry_date`.
+  `GET /api/v1/products` returns `expiry_date` (latest dated delivery of the product, else `null`) and `expiry_days`
+  (whole days from today in Asia/Tashkent, negative = expired, else `null`). Both are read only.
+- `shift_open` / `shift_close`: `kassa_no` is the kassa the shift ran on; `cash_diff_reason` (string, default empty) is stored in
+  `shifts.cash_diff_reason` and returned by the owner shift endpoints (`ShiftView`) and the `shifts` snapshot section.
+- `staff_upsert`: `phone` (string) and `max_discount_pct` (integer 0..100, clamped by the server), stored in `staff`. `pin_hash` is
+  never returned over HTTP.
+- `staff_upsert` trust rules on a kassa that RECEIVES the event (anyone holding the shop sync token, e.g. a paired phone, can send
+  events, so the receiver does not trust them blindly):
+  - The owner row (`id = "owner"`, role `egasi`): a kassa that already has an owner PIN NEVER replaces it from a remote event
+    (the sent `pin_hash` is ignored), and a remote event never deactivates the owner. A kassa without an owner PIN yet (a new
+    kassa joining the shop) takes the first owner hash once, so it can be set up. The owner changes the PIN on each kassa himself.
+  - The role `egasi` exists only on the owner row: an event with role `egasi` for another id, or another role for the owner id,
+    is ignored (no second owner, no promotion over sync).
+  - `pin_hash` of cashiers/warehouse staff is still sent and accepted (a cashier must be able to sign in on every kassa). The
+    hash is PBKDF2 over a 4 digit PIN, so it is only as secret as the sync channel: treat the shop token as full trust.
+    Open point: signing staff events with an owner key would stop a token holder from changing a cashier PIN.
+  - A cashier row that arrives without `max_discount_pct` starts at the cashier default (5%), not "no limit".
+- `sale` (refund rows): optional `approved_by` (string): the owner who approved the refund. Absent on sales and on old senders.
+- DataMatrix codes: every kassa that applies a `sale` event writes the `marking_code` of its items into the local table
+  `remote_markings` (no foreign keys), so the same code cannot be sold again on another kassa. A refund event removes it.
+  A code that is already known as sold (another kassa sold it first) does not reject the event: stock still moves and the
+  clash is returned as a warning (WARN crash-log entry). `sold_markings` itself is still not synced.
+- Backups (`tenantbackup`) copy whole rows, so the new columns are included; importing an older export fills the defaults above.
+
+## Applying remote events on a kassa (desktop)
+Idempotent by `event_id` (table of applied ids, shared with events that came from phones over LAN so
+nothing is applied twice). Cursor stored per kassa in `settings`. Apply each event in ONE SQLite
+transaction together with recording its id and advancing the cursor; never enqueue the applied event
+back to the outbox (no echo).
+- `product_upsert`: insert/update master data (name, barcode, prices, pack, flags). **Never overwrite local stock_qty**
+  from it. Conflict rule: newer `updated_at` wins; barcode clash with a different product id: keep the local one,
+  log a WARN crash-log entry.
+- `stock_intake`: `stock_qty += total_base_qty`. `writeoff`: `-= qty_base`.
+- `sale`: for every item `stock_qty -= base_qty` (refund sales add back). The remote sale itself is NOT inserted
+  into local sales/shifts (those stay per kassa); stock may go negative, that is allowed and shown in Ombor.
+- `inventory_audit`: apply the per-item delta the same way the LAN path does today.
+- `customer_debt_tx`: apply to the customer balance (create the customer by phone/name if unknown);
+  `supplier_tx`: same for suppliers.
+- `shift_close`: ignore on kassas (server/Telegram only).
+
+## Receipt numbers and kassas
+- Each kassa has a **kassa number** (setting, default 1). Receipts display as `K<n>-<local number>`; the stored
+  `receipt_number` stays the local per-device counter. The sale payload carries `kassa_no`.
+- Shifts stay local to a kassa; each kassa opens/closes its own.
+
+## Phones
+- Phone talks to the **server** by default (works from anywhere); the LAN path to the desktop stays as an optional fast path.
+- A stocktake from the phone has one event id. If it reaches the desktop by LAN and later by pull, the second arrival is
+  dropped by the applied-id table.
+
+## Compatibility
+No shops run the old protocol, so the legacy token is kept only for the owner's own shop (`default`).
+
+## Weighed products (tarozi)
+A product with `is_weighed = true` is stored and moved in **grams** (the integer base unit stays the rule):
+`stock_qty`, `min_stock_qty`, intake `total_base_qty`, writeoff `qty_base`, sale item `base_qty`/`input_qty`, audit counts are all grams.
+`sale_price`, `cost_price`, `unit_price`, `unit_cost` are per **kilogram** (so'm/kg), `pack_qty = 1`.
+Line total = round_half_away(unit_price * base_qty / 1000). Display: kg with up to 3 decimals (`1,250 kg`).
+Stock delta rules for remote events are unchanged (they add/subtract grams).
+Fiscal providers expect quantity x1000 per unit, so grams map to it one-to-one for kg items.
+Products also carry an optional `unit` (`dona` | `kg` | `litr` | `metr`, default `dona`; absent or empty with `is_weighed = true` means `kg`).
+Every measured unit (`kg`, `litr`, `metr`) keeps `is_weighed = true` and behaves exactly like kg: quantities are integer thousandths
+(g, ml, mm), prices are per whole unit. Scale-label barcodes (`2 PPPPPP WWWWW C`) apply to `kg` products only. The unit never changes on a
+product with stock or history.
+
+## Pull cursor safety
+`GET /sync/pull` also returns `latest_seq` (highest seq of the shop's log, 0 if empty). If a client's stored cursor is greater than
+`latest_seq`, the server log was reset: the client must reset its cursor to 0 (replay is idempotent through applied event ids).
+
+
+## Stock rules (v2.1, from the code review)
+- **Stock only moves through events**, never through `product_upsert`: the server ignores `stock_qty` in `product_upsert` (inserts new
+  products with 0), clients never apply it from remote upserts.
+- New event `stock_adjust`: payload `{id, product_id, barcode, delta_base (signed integer, grams for weighed), reason ("initial"|"manual"), created_by, created_at}`.
+  Emitted when a product is created with initial stock, or when the Ombor edit form changes `stock_qty`. Applied everywhere as `stock += delta_base`.
+- **No clamping anywhere** while applying events (server and kassas): stock may go negative. The originating kassa validates its own
+  entries (sale, writeoff) against its local stock. Server `writeoff`/`inventory_audit` no longer use GREATEST(0, ..).
+- Stock-only changes never bump a product's `updated_at` (that timestamp is for master-data conflict resolution).
+- A remote stock event for a product the kassa does not know yet is **deferred** (retried later), not dropped.
+- Changing `is_weighed` on a product that has stock or history is refused (kg <-> dona needs an explicit conversion path).
+- `sync_log` is complete only from migration 003 onwards (no backfill); the owner's `default` shop started empty on the new server.
+
+## Tenant data coverage (what the server can restore)
+Goal: the server holds a complete, restorable copy of every shop. Honest status per kind of shop data (PostgreSQL store; the
+single-shop JSON store keeps no structured customers/suppliers and has no restore endpoint):
+
+| Shop data | Where the server keeps it | Not covered / caveats |
+|---|---|---|
+| Products (master data, prices, `pack_qty`, SKU, `is_weighed`, `is_active`) | `products` (event `product_upsert`) | Product photos / any fields the desktop does not put in the payload. |
+| Stock levels | `products.stock_qty`, moved only by events (sale, refund, intake, writeoff, audit, `stock_adjust`) | Reflects the events the server received; stock changes made on a kassa that never synced are missing. |
+| Sales, receipts, items (incl. unit cost snapshot, `marking_code`) | `sales`, `sale_items` (+ `kassa_no`, migration 007) and `sync_log` | Fiscal data (`fiscal_receipts`, `product_tax`) is NOT synced. A refund is its own sale row (`is_refund`); the link to the original sale (`refund_of_sale_id`) is not in the payload. Sales with `kassa_no` 0 (old senders without it and without a registered device) cannot be fetched per kassa. |
+| `sold_markings` (DataMatrix anti-resell table) | Derivable from `sale_items.marking_code`; the table itself is not synced (each kassa also keeps `remote_markings` learned from other kassas' sale events) | A restoring kassa must rebuild it from restored items. |
+| Shifts, X/Z results | `shifts` (event `shift_close`, + `kassa_no`) | Only CLOSED shifts are synced; an open shift lives on its kassa only. Z-report prints / backups files are local. |
+| Customers (Nasiya) and balances | `customers` + `customer_debt_txs` (event `customer_debt_tx`), balance = exact sum of ledger deltas | A customer that never had a ledger line is not on the server (no creation event); `notes` and later edits of name/phone are not synced. Balances are never clamped, so a desktop that clamped a payment at zero may differ from the server sum. |
+| Suppliers and balances | `suppliers` + `supplier_txs` (event `supplier_tx`; intakes from senders that do not emit `supplier_tx` book `si-<intake id>`) | `deadline_at` and `notes` are not synced; same "no creation event" caveat as customers. |
+| Intakes (kirim), writeoffs, stock adjustments, inventory audits (+items) | `stock_intakes`, `stock_writeoffs`, `stock_adjustments`, `inventory_audits`, `inventory_audit_items` | Served only inside the daily backup / `sync_log`, not in `restore/snapshot` sections. |
+| Every accepted event, verbatim | `sync_log` (JSONB, per shop, append-only) and `sync_events` | `sync_log` is complete only from migration 003 on. Events rejected as malformed are not stored. |
+| Device registry (kassa numbers) | `devices` | |
+| **Settings** (store name, kassa no, language, theme, ...) | NOT synced | Re-enter on a rebuilt kassa (kassa number comes from the licence/pairing step). |
+| **PIN hashes** (staff and owner) | Sent inside `staff_upsert` (server `staff.pin_hash`, never returned over HTTP) | A receiving kassa never overwrites an existing owner PIN from an event (see the `staff_upsert` trust rules); a rebuilt kassa gets the owner hash once. |
+| **Receipt config** (header/footer, paper width, printer, encoding) | NOT synced | |
+| **Held (parked) carts** | NOT synced | Lost with the kassa. |
+| Crash logs | `crash_reports` (telemetry, not part of tenant backups) | |
+| Accounts, shop links, licences | `accounts`, `account_shops`, licence registry (JSON file) | Global, not per tenant: not in the tenant backup; back up the database / licence file with the host script. |
+
+### Customer / supplier ledger projection
+`customer_debt_tx` and `supplier_tx` are projected in the same transaction as the event, idempotent twice over: by event id
+(`sync_events`) and by ledger line id `(shop_id, id)` (the same line replayed under a new event id changes nothing and is not
+re-logged). The party is found like on the desktop: remote id, then phone, then a bare name only when neither side has a phone;
+otherwise it is created with the id the event carries. The balance moves by a signed delta: customers `debt +amount`,
+`payment -amount`; suppliers `delta_uzs` when present, else `debt|intake +amount`, `payment|advance -amount`. A sum of deltas
+is commutative, so out-of-order delivery converges. A ledger event whose payload the projection cannot use (no id, amount <= 0, unknown type, non-integer amount) is still ACCEPTED
+(as before, so a bad line never blocks a terminal queue) and kept verbatim in sync_log, but not projected; the server logs it.
+Events accepted before migration 007 are projected once at start-up from
+`sync_log` (`tenant_state_backfill` marker).
+
+## Catalog conflict rule, SKU rule, paging (v2.2)
+- **One rule for product master data (name, prices, SKU, `is_active`, ...): the newer `updated_at` wins.** A `product_upsert`
+  whose `updated_at` is strictly older than the stored row changes nothing and is NOT relayed (so a stale offline edit, also a
+  stale `is_active: true`, can never undelete or overwrite a newer edit). Equal timestamps: the later arrival applies.
+  The server's `products.updated_at` moves only through `product_upsert` (never through sale, intake, writeoff, audit or
+  stock_adjust). `POST /api/v1/products` goes through the same event path and is stamped with the server receive time.
+- **SKU rule.** Per shop, one ACTIVE product owns an SKU (case-insensitive; unique index `uq_pg_s_products_sku_active`, only
+  for non-empty SKUs). When a `product_upsert` carries an SKU that another active product of the shop already owns, the later
+  event (the one the server processes second; the server is the only arbiter) is stored with the first free suffix:
+  `879` -> `879-2` -> `879-3` ... The relayed pull payload then carries `sku` (the FINAL value), `sku_requested` (what the sender
+  wanted) and `sku_conflict: true`. A kassa applying such an event SHOULD adopt the final `sku` and tell the owner; clients that
+  ignore the extra fields still work (their local SKU stays, the server and the other clients hold the suffixed one). Inactive
+  products do not hold an SKU. Weighed (scale) products follow the same rule; a suffixed SKU is not numeric, so it never
+  matches a scale label (safe: no wrong product is sold). Existing duplicates were repaired by migration 016 (the oldest
+  product keeps the SKU, the others get `<sku>-<id>`).
+- **`GET /api/v1/products` paging.** `limit` default 200, honoured up to 2000. Order `(name, id)`. A full page sets the
+  `X-Next-Cursor` response header; pass it as `after` for the next page, stop when the header is absent. The body is still a plain
+  array (`envelope=1` gives `{items, next}`). `GET /restore/snapshot?section=products` remains the bulk alternative.
+- **Shift lists** (`GET /api/v1/shifts`) are ordered by opened time (newest first), then id; `shift_number` is only a per-kassa
+  label (use `kassa_no` + `shift_number`). Cursors from older servers are still accepted.
+- **Build stamp.** Every response carries `X-Server-Version`; `GET /health` returns the same `version` and answers 503 when the
+  database does not respond.
+
+## Restore snapshot: `GET /api/v1/restore/snapshot`
+Auth: shop Bearer + `X-Device-ID` (licence / device rules as for pull). Query: `section` = `products|customers|suppliers|sales|shifts`,
+`kassa_no` (required for `sales` and `shifts`; their rows carry the kassa that issued them), `cursor` (opaque, from the previous
+page), `limit` (default 200, max 500). Reply `{"section","items":[...],"next_cursor":"","more":bool,"server_time"}`; call again
+with `next_cursor` while `more` is true. Keyset pagination: stable while new events arrive. Item shapes mirror the event
+payloads (see `SnapshotPage` in `backend/api/openapi.yaml`): `sales` = the `sale` payload with nested `items`, `shifts` = the
+`shift_close` payload + `kassa_no`, `products` = `product_upsert` payload + current `stock_qty`, `customers`/`suppliers` = party
+objects (`record: customer|supplier`, balance in `debt_uzs`) followed by their ledger lines (`record: customer_debt_tx|supplier_tx`).
+A restoring kassa should apply `customers`/`suppliers` as authoritative balances (set, do not replay on top of existing data).
+
+## Daily per-tenant backup and `tenantrestore`
+The server (PostgreSQL mode) writes, when `TENANT_BACKUP_DIR` is set, one file per shop per day at `TENANT_BACKUP_AT` (default
+`03:40` server local time): `$TENANT_BACKUP_DIR/<shop_id>/<YYYY-MM-DD>.ndjson.gz` (dir 0700, file 0600, temp file + rename, last
+`TENANT_BACKUP_KEEP`=14 kept). Content: manifest line, every row of the structured tables and of `sync_log`/`sync_events`/
+`devices` as `{"t":table,"r":row}` lines, and a footer with per-table counts (a truncated file is refused). Read through a
+REPEATABLE READ transaction with server-side cursors: memory stays flat. Logs are one summary line per shop (counts, bytes), never
+row contents. With `TENANT_BACKUP_AGE_RECIPIENT=age1...` files are age-encrypted (`.ndjson.gz.age`, library `filippo.io/age`);
+without it the files are plain gzip, so protect the directory (disk encryption / the host script).
+
+Restore: `DATABASE_URL=... go run ./cmd/tenantrestore --shop NEWSHOP --file <file> [--identity key.txt] [--force]`. One
+transaction, every row re-keyed to `--shop`, `ON CONFLICT DO NOTHING` (a re-run adds nothing, nothing is overwritten); a
+non-empty target is refused unless `--force` (merge). The `sync_log` sequence is advanced past the restored rows.

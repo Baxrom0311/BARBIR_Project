@@ -1,0 +1,210 @@
+package db
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Snapshot sections served by GET /api/v1/restore/snapshot.
+const (
+	SectionProducts  = "products"
+	SectionCustomers = "customers"
+	SectionSuppliers = "suppliers"
+	SectionSales     = "sales"
+	SectionShifts    = "shifts"
+	SectionCashOps   = "cash_ops"
+)
+
+const (
+	DefaultSnapshotLimit = 200
+	MaxSnapshotLimit     = 500
+)
+
+var (
+	ErrInvalidCursor  = errors.New("invalid_cursor")
+	ErrInvalidSection = errors.New("invalid_section")
+)
+
+// SnapshotPage is one page of a shop's exported state. Items are JSON objects shaped like the sync event
+// payloads (see api/openapi.yaml "RestoreItem*").
+type SnapshotPage struct {
+	Section    string            `json:"section"`
+	Items      []json.RawMessage `json:"items"`
+	NextCursor string            `json:"next_cursor"`
+	More       bool              `json:"more"`
+	ServerTime string            `json:"server_time"`
+}
+
+// Restorer is implemented by the PostgreSQL store only (the single-shop JSON store keeps no structured
+// tenant state); the HTTP layer answers 501 for other stores.
+type Restorer interface {
+	// Snapshot pages through one section of the caller's shop. kassaNo filters sales and shifts (0 = rows whose
+	// kassa is unknown); other sections ignore it.
+	Snapshot(ctx context.Context, section string, kassaNo int, cursor string, limit int) (*SnapshotPage, error)
+}
+
+// Pool exposes the connection pool to the backup / restore tooling.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+type snapCursor struct {
+	O  int    `json:"o"`
+	ID string `json:"id"`
+}
+
+func encodeCursor(c snapCursor) string {
+	b, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func decodeCursor(s string) (snapCursor, error) {
+	if s == "" {
+		return snapCursor{O: -1}, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return snapCursor{}, ErrInvalidCursor
+	}
+	var c snapCursor
+	if err := json.Unmarshal(raw, &c); err != nil || c.O < 0 || c.O > 1 {
+		return snapCursor{}, ErrInvalidCursor
+	}
+	return c, nil
+}
+
+// Each query yields (ord, id, json) rows after the keyset (ord, id), ordered by (ord, id). $1 shop, $2 kassa,
+// $3 ord, $4 id, $5 limit.
+var snapshotSQL = map[string]string{
+	SectionProducts: `
+		SELECT 0 AS ord, id, jsonb_build_object(
+			'id', id, 'name', name, 'barcode', barcode, 'pack_barcode', pack_barcode, 'category', category,
+			'pack_qty', pack_qty, 'stock_qty', stock_qty, 'min_stock_qty', min_stock_qty, 'cost_price', cost_price,
+			'sale_price', sale_price, 'pack_sale_price', pack_sale_price, 'is_marked', is_marked, 'is_active', is_active,
+			'sku', sku, 'is_weighed', is_weighed, 'unit', unit, 'created_at', created_at, 'updated_at', updated_at)::text
+		FROM products WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
+		ORDER BY id LIMIT $5`,
+
+	SectionSales: `
+		SELECT 0 AS ord, s.id, jsonb_build_object(
+			'id', s.id, 'receipt_number', s.receipt_number, 'shift_id', s.shift_id, 'cashier_name', s.cashier_name,
+			'payment_method', s.payment_method, 'customer_name', s.customer_name, 'subtotal_uzs', s.subtotal_uzs,
+			'discount_uzs', s.discount_uzs, 'total_uzs', s.total_uzs, 'paid_uzs', s.paid_uzs, 'change_uzs', s.change_uzs,
+			'total_cost_uzs', s.total_cost_uzs, 'net_profit_uzs', s.net_profit_uzs, 'is_refund', s.is_refund,
+			'created_at', s.created_at, 'kassa_no', s.kassa_no,
+			'cash_uzs', s.cash_uzs, 'card_uzs', s.card_uzs, 'debt_uzs', s.debt_uzs,
+			'items', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+				'id', i.id, 'sale_id', i.sale_id, 'product_id', i.product_id, 'product_name', i.product_name,
+				'barcode', i.barcode, 'sold_as_pack', i.sold_as_pack, 'pack_qty', i.pack_qty, 'input_qty', i.input_qty,
+				'base_qty', i.base_qty, 'unit_price', i.unit_price, 'unit_cost', i.unit_cost, 'line_total', i.line_total,
+				'line_profit', i.line_profit, 'marking_code', i.marking_code) ORDER BY i.id)
+				FROM sale_items i WHERE i.shop_id = s.shop_id AND i.sale_id = s.id), '[]'::jsonb))::text
+		FROM sales s WHERE s.shop_id = $1 AND s.kassa_no = $2::int AND (0, s.id) > ($3::int, $4::text)
+		ORDER BY s.id LIMIT $5`,
+
+	SectionShifts: `
+		SELECT 0 AS ord, id, jsonb_build_object(
+			'id', id, 'shift_number', shift_number, 'cashier_name', cashier_name, 'opened_at', opened_at,
+			'closed_at', closed_at, 'opening_cash', opening_cash, 'expected_cash', expected_cash, 'actual_cash', actual_cash,
+			'cash_diff', cash_diff, 'total_cash_sales', total_cash_sales, 'total_card_sales', total_card_sales,
+			'total_debt_sales', total_debt_sales, 'total_refunds', total_refunds, 'total_sales_count', total_sales_count,
+			'net_profit', net_profit, 'status', status, 'kassa_no', kassa_no, 'cash_diff_reason', cash_diff_reason,
+			'staff_id', staff_id, 'closed_by', closed_by, 'close_kind', close_kind, 'counted', counted,
+			'handover_status', handover_status, 'handover_cash', handover_cash, 'handover_at', handover_at,
+			'handover_by', handover_by)::text
+		FROM shifts WHERE shop_id = $1 AND kassa_no = $2::int AND (0, id) > ($3::int, $4::text)
+		ORDER BY id LIMIT $5`,
+
+	// Cash operations of the kassa's shifts (the kassa of the shift decides). Staff is deliberately NOT a
+	// section: it carries PIN hashes and reaches the kassas through the sync pull (staff_upsert) only.
+	SectionCashOps: `
+		SELECT 0 AS ord, o.id, jsonb_build_object(
+			'id', o.id, 'shift_id', o.shift_id, 'kind', o.kind, 'amount_uzs', o.amount_uzs, 'reason', o.reason,
+			'note', o.note, 'counterpart_shift_id', o.counterpart_shift_id, 'created_by', o.created_by,
+			'created_at', o.created_at)::text
+		FROM cash_ops o JOIN shifts h ON h.shop_id = o.shop_id AND h.id = o.shift_id
+		WHERE o.shop_id = $1 AND h.kassa_no = $2::int AND (0, o.id) > ($3::int, $4::text)
+		ORDER BY o.id LIMIT $5`,
+
+	// Customers: every customer row first (ord 0), then their ledger lines (ord 1), so a client can apply the
+	// stream in order. Items carry "record" to tell the two shapes apart.
+	SectionCustomers: `
+		SELECT ord, id, j FROM (
+			SELECT 0 AS ord, id, jsonb_build_object(
+				'record', 'customer', 'id', id, 'full_name', name, 'phone', phone, 'debt_uzs', balance_uzs,
+				'notes', '', 'created_at', created_at, 'updated_at', updated_at)::text AS j
+			FROM customers WHERE shop_id = $1 AND $2::int >= 0
+			UNION ALL
+			SELECT 1, id, jsonb_build_object(
+				'record', 'customer_debt_tx', 'id', id, 'customer_id', customer_id, 'customer_name', customer_name,
+				'customer_phone', customer_phone, 'sale_id', NULLIF(sale_id, ''), 'receipt_number', NULLIF(receipt_number, 0),
+				'tx_type', tx_type, 'payment_method', payment_method, 'amount_uzs', amount_uzs, 'delta_uzs', delta_uzs,
+				'balance_after_uzs', balance_after_uzs, 'note', note, 'created_by', created_by, 'created_at', created_at,
+				'kassa_no', kassa_no)::text
+			FROM customer_debt_txs WHERE shop_id = $1
+		) u WHERE (ord, id) > ($3::int, $4::text) ORDER BY ord, id LIMIT $5`,
+
+	SectionSuppliers: `
+		SELECT ord, id, j FROM (
+			SELECT 0 AS ord, id, jsonb_build_object(
+				'record', 'supplier', 'id', id, 'name', name, 'phone', phone, 'debt_uzs', balance_uzs,
+				'created_at', created_at, 'updated_at', updated_at)::text AS j
+			FROM suppliers WHERE shop_id = $1 AND $2::int >= 0
+			UNION ALL
+			SELECT 1, id, jsonb_build_object(
+				'record', 'supplier_tx', 'id', id, 'supplier_id', supplier_id, 'supplier_name', supplier_name,
+				'supplier_phone', supplier_phone, 'tx_type', tx_type, 'amount_uzs', amount_uzs, 'delta_uzs', delta_uzs,
+				'balance_after_uzs', balance_after_uzs, 'note', note, 'created_by', created_by, 'created_at', created_at,
+				'kassa_no', kassa_no)::text
+			FROM supplier_txs WHERE shop_id = $1
+		) u WHERE (ord, id) > ($3::int, $4::text) ORDER BY ord, id LIMIT $5`,
+}
+
+// Snapshot implements Restorer.
+func (s *Store) Snapshot(ctx context.Context, section string, kassaNo int, cursor string, limit int) (*SnapshotPage, error) {
+	q, ok := snapshotSQL[section]
+	if !ok {
+		return nil, ErrInvalidSection
+	}
+	cur, err := decodeCursor(cursor)
+	if err != nil {
+		return nil, err
+	}
+	if limit < 1 {
+		limit = DefaultSnapshotLimit
+	}
+	if limit > MaxSnapshotLimit {
+		limit = MaxSnapshotLimit
+	}
+	rows, err := s.pool.Query(ctx, q, ShopFrom(ctx), kassaNo, cur.O, cur.ID, limit+1)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot %s: %w", section, err)
+	}
+	defer rows.Close()
+	page := &SnapshotPage{Section: section, Items: make([]json.RawMessage, 0, limit), ServerTime: utcNowISO()}
+	var lastOrd int
+	var lastID string
+	for rows.Next() {
+		var ord int
+		var id, j string
+		if err := rows.Scan(&ord, &id, &j); err != nil {
+			return nil, err
+		}
+		if len(page.Items) == limit {
+			page.More = true
+			break
+		}
+		page.Items = append(page.Items, json.RawMessage(j))
+		lastOrd, lastID = ord, id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if page.More {
+		page.NextCursor = encodeCursor(snapCursor{O: lastOrd, ID: lastID})
+	}
+	return page, nil
+}

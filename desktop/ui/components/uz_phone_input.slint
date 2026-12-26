@@ -1,0 +1,135 @@
+import { Theme, Validation, KeyboardCtl } from "../theme.slint";
+
+/// Hard-capped 9-digit Uzbekistan phone input (+998 | 901234567).
+/// Uses `FocusScope.capture-key-pressed` to block non-digits and any 10th digit
+/// BEFORE `TextInput` processes the keystroke — guaranteeing ZERO cursor jumps
+/// and making it physically impossible to enter more than 9 digits!
+export component UzPhoneInput inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "901234567";
+    in property <color> bg-color: Theme.surface-subtle;
+    in property <color> text-color: Theme.text-primary;
+    in property <color> placeholder-color: Theme.text-muted;
+    in property <color> default-border-color: Theme.border;
+    in property <length> font-size: 12.5px;
+    in property <length> badge-width: 44px;
+    in property <length> badge-height: 24px;
+    in property <length> badge-font-size: 11px;
+    in property <length> radius: 8px;
+
+    callback focus-changed(bool);
+    callback accepted();
+
+    property <int> dcount: Validation.digits-count(root.text);
+    property <bool> is-valid: root.dcount == 9 && Validation.is-valid-uz-phone(root.text);
+    property <bool> is-invalid: root.dcount > 9 || (root.dcount == 9 && !root.is-valid);
+
+    border-radius: root.radius;
+    background: root.bg-color;
+    border-width: (root.is-valid || root.is-invalid || phone-in.has-focus) ? 1.5px : 1px;
+    border-color: root.is-invalid
+        ? #EF4444
+        : (root.is-valid
+            ? #10B981
+            : (phone-in.has-focus ? Theme.accent : root.default-border-color));
+    clip: true;
+
+    TouchArea {
+        clicked => { phone-in.focus(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        // Fixed +998 Prefix Pill
+        Rectangle {
+            width: root.badge-width;
+            height: root.badge-height;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: #ECFDF5;
+            border-width: 1px;
+            border-color: #A7F3D0;
+
+            TouchArea {
+                clicked => { phone-in.focus(); }
+            }
+
+            Text {
+                text: "+998";
+                color: #059669;
+                font-size: root.badge-font-size;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        // Key-capturing FocusScope + Native TextInput (ZERO text mutation, HARD 9-digit cap!)
+        scope := FocusScope {
+            horizontal-stretch: 1;
+
+            capture-key-pressed(event) => {
+                if (event.text == Key.Backspace || event.text == Key.Delete
+                    || event.text == Key.LeftArrow || event.text == Key.RightArrow
+                    || event.text == Key.Home || event.text == Key.End
+                    || event.text == Key.Tab || event.text == Key.Return
+                    || event.modifiers.control) {
+                    return reject;
+                }
+                if (!Validation.is-digit-key(event.text)) {
+                    return accept;
+                }
+                if (Validation.digits-count(root.text) >= 9) {
+                    return accept;
+                }
+                return reject;
+            }
+
+            if root.text == "": Text {
+                x: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: root.placeholder;
+                color: root.placeholder-color;
+                font-size: root.font-size - 0.5px;
+                vertical-alignment: center;
+            }
+
+            phone-in := TextInput {
+                x: 0px;
+                width: parent.width;
+                height: parent.height;
+                text <=> root.text;
+                input-type: InputType.number;
+                color: root.text-color;
+                font-size: root.font-size;
+                font-weight: 700;
+                vertical-alignment: center;
+                single-line: true;
+                accepted => { root.accepted(); }
+                changed has-focus => { if (self.has-focus) { KeyboardCtl.numeric = true; KeyboardCtl.open = true; } root.focus-changed(self.has-focus); }
+            }
+        }
+
+        // Read-only Live Counter / Valid Check Badge (NEVER mutates TextInput.text!)
+        if root.dcount > 0: Rectangle {
+            width: root.is-valid || root.is-invalid ? 22px : 30px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            background: root.is-invalid ? #FEE2E2 : (root.is-valid ? #DCFCE7 : #E2E8F0);
+
+            Text {
+                text: root.is-invalid ? "!" : (root.is-valid ? "OK" : (root.dcount + "/9"));
+                color: root.is-invalid ? #DC2626 : (root.is-valid ? #059669 : #475569);
+                font-size: 10px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

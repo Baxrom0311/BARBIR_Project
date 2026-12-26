@@ -1,0 +1,525 @@
+<!DOCTYPE html><html lang="uz"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=1024, height=768, initial-scale=1.0">
+  <title>BARIBR — Kassa 1024x768 Barcode-First</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#10B981',
+        'on-primary': '#393939',
+        'kassa-accent': '#10B981',
+        'kassa-accent-hover': '#059669',
+        'kassa-accent-soft': '#ECFDF5',
+        'kassa-accent-border': '#A7F3D0',
+        'ombor-accent': '#F97316',
+        'ombor-accent-hover': '#EA580C',
+        'ombor-accent-soft': '#271406',
+        'ombor-accent-border': '#7C2D12',
+        'kassa-light-bg': '#F8FAFC',
+        'kassa-light-surface': '#FFFFFF',
+        'kassa-light-border': '#E2E8F0',
+        'kassa-light-text': '#0F172A',
+        'kassa-light-muted': '#64748B',
+        'kassa-dark-bg': '#0A0A0C',
+        'kassa-dark-surface': '#141417',
+        'kassa-dark-border': '#26262B',
+        'kassa-dark-text': '#FFFFFF',
+        'kassa-dark-muted': '#A1A1AA',
+        'ombor-light-bg': '#FAFAFA',
+        'ombor-light-surface': '#FFFFFF',
+        'ombor-light-border': '#E4E4E7',
+        'ombor-light-text': '#18181B',
+        'ombor-light-muted': '#71717A',
+        'ombor-dark-bg': '#09090B',
+        'ombor-dark-surface': '#141416',
+        'ombor-dark-surface-elevated': '#1D1D21',
+        'ombor-dark-border': '#27272A',
+        'ombor-dark-text': '#FAFAFA',
+        'ombor-dark-muted': '#A1A1AA',
+        'success': '#10B981',
+        'warning': '#F97316',
+        'danger': '#EF4444',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'lg': '12px',
+        'xl': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '20px',
+        'section': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['26px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['22px', { lineHeight: '28px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', fontWeight: '600' }],
+        'headline-sm': ['15px', { lineHeight: '20px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-md': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', fontWeight: '500' }],
+        'mono-num': ['14px', { lineHeight: '18px', fontWeight: '500' }],
+        'mono-lg': ['20px', { lineHeight: '26px', fontWeight: '700' }],
+      },
+      transitionDuration: {
+        'state-change': '80ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    button, [role="button"] { user-select: none; -webkit-tap-highlight-color: transparent; }
+
+    /* Seamless Inverted Cutout Tab Curves */
+    .seamless-tab-active {
+      position: relative;
+      background-color: #F4F6F9;
+      color: #0F172A;
+      font-weight: 700;
+      border-top-left-radius: 14px;
+      border-bottom-left-radius: 14px;
+    }
+    .seamless-tab-active::before {
+      content: "";
+      position: absolute;
+      top: -14px;
+      right: 0;
+      width: 14px;
+      height: 14px;
+      background: radial-gradient(circle at 0 0, transparent 14px, #F4F6F9 14px);
+    }
+    .seamless-tab-active::after {
+      content: "";
+      position: absolute;
+      bottom: -14px;
+      right: 0;
+      width: 14px;
+      height: 14px;
+      background: radial-gradient(circle at 0 100%, transparent 14px, #F4F6F9 14px);
+    }
+  </style>
+</head>
+<body class="bg-[#F4F6F9] text-[#0F172A] min-h-[1024px] flex font-body antialiased overflow-hidden select-none" style="width: 1024px; height: 768px;" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- 1. LEFT COMPACT SIDEBAR (152px width, Deep Charcoal #131B26, 14px vertical padding) -->
+  <aside class="w-[152px] h-[768px] bg-[#131B26] shrink-0 flex flex-col justify-between py-3.5 pl-3 pr-0 z-20">
+    <div class="space-y-4">
+      <!-- Top Brand: Minimalist Emerald Icon + Bold White "BARIBR" -->
+      <div class="flex items-center gap-2 pr-3 pt-1">
+        <div class="w-8 h-8 rounded-[8px] bg-[#10B981] flex items-center justify-center text-white shadow-sm">
+          <span class="material-symbols-outlined text-[20px]">storefront</span>
+        </div>
+        <span class="font-headline text-[15px] font-bold text-white tracking-tight">BARIBR</span>
+      </div>
+
+      <!-- Navigation Tabs (46px height, 10px gap) -->
+      <nav class="space-y-2.5 pt-2">
+        <!-- "Sotuv" (ACTIVE: signature seamless cutout pill curving into #F4F6F9 canvas) -->
+        <a href="#" class="seamless-tab-active h-[46px] flex items-center gap-2.5 px-3 transition-all">
+          <span class="material-symbols-outlined text-[20px] text-[#10B981]">point_of_sale</span>
+          <span class="text-[13px] tracking-tight">Sotuv</span>
+        </a>
+
+        <!-- "X-Hisobot" -->
+        <a href="#" class="h-[46px] flex items-center gap-2.5 px-3 text-[#A8ABB0] hover:text-white transition-colors">
+          <span class="material-symbols-outlined text-[19px]">assignment</span>
+          <span class="text-[13px] font-medium">X-Hisobot</span>
+        </a>
+
+        <!-- "Z-Hisobot" -->
+        <a href="#" class="h-[46px] flex items-center gap-2.5 px-3 text-[#A8ABB0] hover:text-white transition-colors">
+          <span class="material-symbols-outlined text-[19px]">task</span>
+          <span class="text-[13px] font-medium">Z-Hisobot</span>
+        </a>
+
+        <!-- "Vozvrat" -->
+        <a href="#" class="h-[46px] flex items-center gap-2.5 px-3 text-[#A8ABB0] hover:text-white transition-colors">
+          <span class="material-symbols-outlined text-[19px]">keyboard_return</span>
+          <span class="text-[13px] font-medium">Vozvrat</span>
+        </a>
+
+        <!-- "Cheklar" -->
+        <a href="#" class="h-[46px] flex items-center gap-2.5 px-3 text-[#A8ABB0] hover:text-white transition-colors">
+          <span class="material-symbols-outlined text-[19px]">receipt</span>
+          <span class="text-[13px] font-medium">Cheklar</span>
+        </a>
+      </nav>
+    </div>
+
+    <!-- Bottom: Status dot, Cashier name "Madina", and "Chiqish" -->
+    <div class="pr-3 pt-3 border-t border-slate-700/60 space-y-2">
+      <div class="flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-[#10B981] animate-pulse"></span>
+        <span class="text-[11px] font-medium text-slate-300">Onlayn</span>
+      </div>
+      <div class="flex items-center justify-between text-[11px] text-[#A8ABB0]">
+        <span>Kassir: <strong class="text-white">Madina</strong></span>
+      </div>
+      <button class="w-full h-8 rounded-[6px] bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
+        <span class="material-symbols-outlined text-[15px]">logout</span>
+        <span>Chiqish</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- 2. MAIN CONTAINER (872px wide, 768px height, Soft Cool Gray #F4F6F9) -->
+  <div class="w-[872px] h-[768px] flex flex-col overflow-hidden">
+
+    <!-- TOP NAVBAR (56px height, 12px horizontal padding, sitting over #F4F6F9) -->
+    <header class="h-[56px] px-3 flex items-center justify-between shrink-0">
+      <!-- Left: Pill Barcode Search Input (360px wide, 42px height, white, 1.5px #10B981 focus border) -->
+      <div class="w-[360px] h-[42px] bg-white rounded-full border border-[#E2E8F0] focus-within:border-[1.5px] focus-within:border-[#10B981] px-3.5 flex items-center gap-2.5 shadow-2xs transition-colors">
+        <span class="material-symbols-outlined text-[20px] text-[#10B981]">barcode_scanner</span>
+        <input type="text" placeholder="Shtrix-kod skanerlang (F2)..." class="flex-1 bg-transparent border-0 focus:ring-0 text-[#0F172A] text-[13px] font-medium placeholder:text-[#64748B] p-0" value autofocus>
+        <kbd class="px-2 py-0.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-full text-[10px] font-mono text-[#64748B] font-bold">F2</kbd>
+      </div>
+
+      <!-- Right: Hardware Status, Theme Toggle, Orange Ombor PIN Pill -->
+      <div class="flex items-center gap-2">
+        <!-- Compact Green Status Pill: "● Xprinter" & "● Skaner" -->
+        <div class="flex items-center gap-1.5 px-3 py-1 bg-white rounded-full border border-[#E2E8F0] text-[11px] font-medium text-[#0F172A] shadow-2xs">
+          <span class="inline-flex items-center gap-1 text-[#10B981]">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#10B981]"></span>
+            Xprinter
+          </span>
+          <span class="text-slate-300">•</span>
+          <span class="inline-flex items-center gap-1 text-[#10B981]">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#10B981]"></span>
+            Skaner
+          </span>
+        </div>
+
+        <!-- Circular White Theme Toggle Button (🌙, 38x38px) -->
+        <button onclick="window.location.href=&#39;../kassa_asosiy_ekrani_dark_emerald/code.html&#39;" class="w-[38px] h-[38px] rounded-full bg-white hover:bg-slate-100 text-[#0F172A] border border-[#E2E8F0] flex items-center justify-center shadow-2xs transition-colors cursor-pointer" title="Mavzu: Tun/Kun">
+          <span class="material-symbols-outlined text-[18px]">dark_mode</span>
+        </button>
+
+        <!-- Dark-bordered Orange-accented Role Switch Pill: "📦 Ombor (PIN)" -->
+        <button onclick="window.location.href=&#39;../role_switch_pin_modal/code.html&#39;" class="h-[38px] px-3.5 rounded-full bg-white hover:bg-orange-50 active:scale-95 text-[#F97316] border-2 border-[#F97316] text-[12px] font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer">
+          <span class="material-symbols-outlined text-[17px] text-[#F97316]">inventory_2</span>
+          <span>📦 Ombor (PIN)</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 3. MAIN WORKSPACE (872px wide, 12px padding, 12px column gap) -->
+    <main class="flex-1 px-3 pb-3 pt-0 flex gap-3 overflow-hidden">
+
+      <!-- A) CENTER LIVE SCANNED RECEIPT ZONE (~530px width) -->
+      <section class="w-[530px] flex flex-col justify-between overflow-hidden">
+
+        <!-- Top Slim Row: Held Cart Pills + Red Clear Button -->
+        <div class="h-9 flex items-center justify-between mb-2">
+          <!-- Held Cart Pills -->
+          <div class="flex items-center gap-1.5">
+            <button class="h-8 px-3 rounded-full text-[12px] font-bold bg-[#10B981] text-white shadow-2xs">
+              Chek #1 (3)
+            </button>
+            <button class="h-8 px-3 rounded-full text-[12px] font-medium bg-white text-[#64748B] hover:text-[#0F172A] border border-[#E2E8F0]">
+              Chek #2
+            </button>
+            <button class="h-8 px-2.5 rounded-full text-[11px] font-medium bg-white text-[#64748B] hover:text-[#0F172A] border border-[#E2E8F0] flex items-center gap-1">
+              <span class="material-symbols-outlined text-[14px]">add</span>
+              + Kutish
+            </button>
+          </div>
+
+          <!-- Red Clear Cart Icon Button -->
+          <button class="h-8 px-2.5 rounded-full bg-white hover:bg-red-50 text-[#EF4444] border border-[#E2E8F0] text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer" title="Savatni tozalash">
+            <span class="material-symbols-outlined text-[16px]">delete_sweep</span>
+            <span>Tozalash</span>
+          </button>
+        </div>
+
+        <!-- Spacious Live Scanned Table Card (Pure White, 16px radius, 1px border #E2E8F0) -->
+        <div class="flex-1 bg-white rounded-[16px] border border-[#E2E8F0] shadow-sm flex flex-col overflow-hidden mb-2">
+
+          <!-- Clean Table Header (#F8FAFC) -->
+          <div class="bg-[#F8FAFC] border-b border-[#E2E8F0] px-3.5 py-2.5 grid grid-cols-12 text-[11px] font-label font-semibold text-[#64748B] uppercase tracking-wider">
+            <div class="col-span-5">Tovar nomi</div>
+            <div class="col-span-3 text-center">Birlik / Narx</div>
+            <div class="col-span-2 text-center">Soni</div>
+            <div class="col-span-2 text-right">Summa</div>
+          </div>
+
+          <!-- 3 Roomy Scanned Rows (56px height, 10px 12px padding) -->
+          <div class="divide-y divide-[#E2E8F0]">
+
+            <!-- Row 1: Soft Green #ECFDF5 active highlight -->
+            <div class="min-h-[56px] px-3.5 py-2.5 bg-[#ECFDF5] border-l-4 border-l-[#10B981] grid grid-cols-12 items-center text-[13px] transition-colors">
+              <!-- Name & Subtext with Asl Belgisi -->
+              <div class="col-span-5 pr-1">
+                <div class="font-bold text-[#0F172A] truncate">Fanta Apelsin 1.5L</div>
+                <div class="flex items-center gap-1.5 text-[10px] text-[#64748B] font-mono">
+                  <span>4780012345678</span>
+                  <span class="px-1.5 py-0.2 rounded bg-white text-[#10B981] border border-emerald-300 font-sans font-bold">
+                    Asl Belgisi ✓
+                  </span>
+                </div>
+              </div>
+
+              <!-- Compact Pill ["Dona" | "Bl(6)"] (Bl(6) active) + 63 000 -->
+              <div class="col-span-3 flex flex-col items-center justify-center">
+                <div class="inline-flex rounded-full border border-emerald-200 bg-white p-0.5 text-[10px] font-semibold">
+                  <button class="px-1.5 py-0.5 rounded-full text-slate-500">Dona</button>
+                  <button class="px-1.5 py-0.5 rounded-full bg-[#10B981] text-white">Bl(6)</button>
+                </div>
+                <span class="font-mono text-[11px] text-[#64748B] mt-0.5">63 000 so&#39;m</span>
+              </div>
+
+              <!-- Touch - 1 + -->
+              <div class="col-span-2 flex items-center justify-center">
+                <div class="flex items-center bg-white rounded-full border border-emerald-200 p-0.5">
+                  <button class="w-6 h-6 rounded-full hover:bg-slate-100 font-bold text-[14px] flex items-center justify-center cursor-pointer">−</button>
+                  <span class="w-6 text-center font-mono font-bold text-[13px] text-[#0F172A]">1</span>
+                  <button class="w-6 h-6 rounded-full hover:bg-slate-100 font-bold text-[14px] flex items-center justify-center cursor-pointer">+</button>
+                </div>
+              </div>
+
+              <!-- Bold 63 000 + Trash Icon -->
+              <div class="col-span-2 flex items-center justify-end gap-1.5">
+                <span class="font-mono text-[14px] font-bold text-[#0F172A]">63 000</span>
+                <button class="text-slate-400 hover:text-[#EF4444] transition-colors p-0.5 cursor-pointer">
+                  <span class="material-symbols-outlined text-[16px]">delete</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Row 2: Hydrolife 0.5L (subtext + amber Qoldiq: 5) -->
+            <div class="min-h-[56px] px-3.5 py-2.5 hover:bg-slate-50/70 grid grid-cols-12 items-center text-[13px] transition-colors">
+              <div class="col-span-5 pr-1">
+                <div class="font-bold text-[#0F172A] truncate">Hydrolife 0.5L</div>
+                <div class="flex items-center gap-1.5 text-[10px] text-[#64748B] font-mono">
+                  <span>4780098765432</span>
+                  <span class="px-1.5 py-0.2 rounded bg-amber-50 text-[#F59E0B] border border-amber-200 font-sans font-bold">
+                    Qoldiq: 5
+                  </span>
+                </div>
+              </div>
+
+              <div class="col-span-3 flex flex-col items-center justify-center">
+                <div class="inline-flex rounded-full border border-[#E2E8F0] bg-slate-100 p-0.5 text-[10px] font-semibold">
+                  <button class="px-1.5 py-0.5 rounded-full bg-[#10B981] text-white">Dona</button>
+                  <button class="px-1.5 py-0.5 rounded-full text-slate-500">Bl(12)</button>
+                </div>
+                <span class="font-mono text-[11px] text-[#64748B] mt-0.5">3 000 so&#39;m</span>
+              </div>
+
+              <div class="col-span-2 flex items-center justify-center">
+                <div class="flex items-center bg-[#F8FAFC] rounded-full border border-[#E2E8F0] p-0.5">
+                  <button class="w-6 h-6 rounded-full hover:bg-slate-200 font-bold text-[14px] flex items-center justify-center cursor-pointer">−</button>
+                  <span class="w-6 text-center font-mono font-bold text-[13px] text-[#0F172A]">2</span>
+                  <button class="w-6 h-6 rounded-full hover:bg-slate-200 font-bold text-[14px] flex items-center justify-center cursor-pointer">+</button>
+                </div>
+              </div>
+
+              <div class="col-span-2 flex items-center justify-end gap-1.5">
+                <span class="font-mono text-[14px] font-bold text-[#0F172A]">6 000</span>
+                <button class="text-slate-400 hover:text-[#EF4444] transition-colors p-0.5 cursor-pointer">
+                  <span class="material-symbols-outlined text-[16px]">delete</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Row 3: Coca-Cola 1.5L (Asl Belgisi) -->
+            <div class="min-h-[56px] px-3.5 py-2.5 hover:bg-slate-50/70 grid grid-cols-12 items-center text-[13px] transition-colors">
+              <div class="col-span-5 pr-1">
+                <div class="font-bold text-[#0F172A] truncate">Coca-Cola 1.5L</div>
+                <div class="flex items-center gap-1.5 text-[10px] text-[#64748B] font-mono">
+                  <span>478000123402</span>
+                  <span class="px-1.5 py-0.2 rounded bg-emerald-50 text-[#10B981] border border-emerald-200 font-sans font-bold">
+                    Asl Belgisi ✓
+                  </span>
+                </div>
+              </div>
+
+              <div class="col-span-3 flex flex-col items-center justify-center">
+                <div class="inline-flex rounded-full border border-[#E2E8F0] bg-slate-100 p-0.5 text-[10px] font-semibold">
+                  <button class="px-1.5 py-0.5 rounded-full bg-[#10B981] text-white">Dona</button>
+                  <button class="px-1.5 py-0.5 rounded-full text-slate-500">Bl(6)</button>
+                </div>
+                <span class="font-mono text-[11px] text-[#64748B] mt-0.5">13 000 so&#39;m</span>
+              </div>
+
+              <div class="col-span-2 flex items-center justify-center">
+                <div class="flex items-center bg-[#F8FAFC] rounded-full border border-[#E2E8F0] p-0.5">
+                  <button class="w-6 h-6 rounded-full hover:bg-slate-200 font-bold text-[14px] flex items-center justify-center cursor-pointer">−</button>
+                  <span class="w-6 text-center font-mono font-bold text-[13px] text-[#0F172A]">1</span>
+                  <button class="w-6 h-6 rounded-full hover:bg-slate-200 font-bold text-[14px] flex items-center justify-center cursor-pointer">+</button>
+                </div>
+              </div>
+
+              <div class="col-span-2 flex items-center justify-end gap-1.5">
+                <span class="font-mono text-[14px] font-bold text-[#0F172A]">13 000</span>
+                <button class="text-slate-400 hover:text-[#EF4444] transition-colors p-0.5 cursor-pointer">
+                  <span class="material-symbols-outlined text-[16px]">delete</span>
+                </button>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Calm Open Empty Space with Subtitle Hint -->
+          <div class="flex-1 flex flex-col items-center justify-center p-6 text-center text-[#64748B] border-t border-dashed border-[#E2E8F0]">
+            <span class="material-symbols-outlined text-[32px] text-slate-300 mb-1">qr_code_scanner</span>
+            <p class="text-[12px] font-medium text-slate-400">
+              Yangi tovar qo&#39;shish uchun shtrix-kod skanerlang...
+            </p>
+          </div>
+
+        </div>
+
+        <!-- Bottom Single-line Quick-Buttons Strip (42px height, 8px gap) -->
+        <div class="h-[42px] flex items-center gap-2 shrink-0">
+          <span class="text-[11px] font-bold text-[#64748B] uppercase tracking-wide shrink-0">Tezkor:</span>
+          <div class="flex items-center gap-2 overflow-x-auto flex-1">
+            <button class="h-8 px-3 rounded-full bg-white hover:bg-slate-50 border border-[#E2E8F0] text-[11px] font-bold text-[#0F172A] shadow-2xs whitespace-nowrap cursor-pointer">
+              + Paket 500
+            </button>
+            <button class="h-8 px-3 rounded-full bg-white hover:bg-slate-50 border border-[#E2E8F0] text-[11px] font-bold text-[#0F172A] shadow-2xs whitespace-nowrap cursor-pointer">
+              + Suv 0.5L
+            </button>
+            <button class="h-8 px-3 rounded-full bg-white hover:bg-slate-50 border border-[#E2E8F0] text-[11px] font-bold text-[#0F172A] shadow-2xs whitespace-nowrap cursor-pointer">
+              + Stakan
+            </button>
+            <button class="h-8 px-3 rounded-full bg-white hover:bg-emerald-50 border border-emerald-300 text-[11px] font-bold text-[#10B981] shadow-2xs whitespace-nowrap flex items-center gap-1 cursor-pointer">
+              <span class="material-symbols-outlined text-[14px]">grid_view</span>
+              <span>Katalog (F3)</span>
+            </button>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- B) RIGHT CHECKOUT SUMMARY CARD (~306px width, White #FFFFFF, 16px radius, 14px padding) -->
+      <section class="w-[306px] bg-white rounded-[16px] border border-[#E2E8F0] p-3.5 shadow-sm flex flex-col justify-between overflow-hidden">
+
+        <div class="space-y-3">
+          <!-- "Oxirgi urilgan" Mini-Banner (Soft Green #ECFDF5, 10px radius) -->
+          <div class="p-2.5 rounded-[10px] bg-[#ECFDF5] border border-emerald-200/80 flex items-center justify-between">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="material-symbols-outlined text-[18px] text-[#10B981]">check_circle</span>
+              <div class="min-w-0">
+                <div class="text-[10px] font-semibold text-emerald-800 uppercase tracking-tight">Oxirgi urilgan</div>
+                <div class="text-[12px] font-bold text-[#0F172A] truncate">Coca-Cola 1.5L</div>
+              </div>
+            </div>
+            <span class="font-mono text-[13px] font-bold text-[#10B981] shrink-0">13 000 so&#39;m</span>
+          </div>
+
+          <!-- Payment Method Pills (3 equal 40px pills) -->
+          <div>
+            <div class="text-[11px] font-bold text-[#64748B] uppercase tracking-wide mb-1.5">To&#39;lov turi</div>
+            <div class="grid grid-cols-3 gap-1.5 font-label">
+              <!-- "Naqd" (Active solid #10B981) -->
+              <button class="h-[40px] rounded-full bg-[#10B981] text-white text-[12px] font-bold flex items-center justify-center gap-1 shadow-2xs cursor-pointer">
+                <span class="material-symbols-outlined text-[15px]">payments</span>
+                <span>Naqd</span>
+              </button>
+              <button class="h-[40px] rounded-full bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-[#0F172A] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer">
+                <span class="material-symbols-outlined text-[15px] text-slate-500">qr_code_2</span>
+                <span>Karta/QR</span>
+              </button>
+              <button class="h-[40px] rounded-full bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] text-[#0F172A] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer">
+                <span class="material-symbols-outlined text-[15px] text-slate-500">receipt_long</span>
+                <span>Nasiya</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Cash & Change Box (#F8FAFC, 12px padding, 10px radius) -->
+          <div class="bg-[#F8FAFC] p-3 rounded-[10px] border border-[#E2E8F0] space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-semibold text-[#64748B]">Naqd pul:</span>
+              <div class="flex items-center gap-1">
+                <input type="text" value="100 000" class="w-24 h-7 text-right bg-white rounded border border-[#E2E8F0] px-1.5 text-[13px] font-mono font-bold text-[#0F172A] focus:border-[#10B981] focus:ring-0">
+                <span class="text-[11px] text-[#64748B]">so&#39;m</span>
+              </div>
+            </div>
+
+            <!-- 3 Quick Chips ("Aniq", "100 000", "200 000") -->
+            <div class="grid grid-cols-3 gap-1">
+              <button class="h-6 rounded bg-white hover:bg-slate-200 border border-[#E2E8F0] text-[10px] font-bold text-slate-600">
+                Aniq
+              </button>
+              <button class="h-6 rounded bg-white hover:bg-slate-200 border border-[#10B981] text-[10px] font-mono font-bold text-[#10B981]">
+                100 000
+              </button>
+              <button class="h-6 rounded bg-white hover:bg-slate-200 border border-[#E2E8F0] text-[10px] font-mono font-bold text-slate-600">
+                200 000
+              </button>
+            </div>
+
+            <!-- Green Highlight Row: Qaytim -> 18 000 so'm (100 000 - 82 000 = 18 000) -->
+            <div class="pt-2 border-t border-slate-200 flex items-baseline justify-between text-[#10B981]">
+              <span class="text-[12px] font-bold">Qaytim:</span>
+              <span class="font-mono text-[17px] font-bold">18 000 <span class="text-[11px] font-normal">so&#39;m</span></span>
+            </div>
+          </div>
+
+          <!-- Bottom Summary: Chegirma & Huge Tabular Total JAMI: 82 000 so'm -->
+          <div class="pt-1 border-t border-slate-100 space-y-1">
+            <div class="flex justify-between text-[11px] text-[#64748B]">
+              <span>Chegirma (+):</span>
+              <span class="font-mono font-semibold text-[#10B981]">0 so&#39;m</span>
+            </div>
+            <div class="flex items-baseline justify-between pt-1">
+              <span class="font-headline text-[15px] font-bold text-[#0F172A] uppercase tracking-tight">JAMI:</span>
+              <div class="text-right">
+                <span class="font-mono text-[26px] font-bold text-[#0F172A] tracking-tight">82 000</span>
+                <span class="text-[12px] font-medium text-[#64748B] ml-1">so&#39;m</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Massive Full-width Emerald Green (#10B981) Pill Button (56px height) -->
+        <button onclick="alert(&#39;Xprinter chek chiqarilmoqda: Jami 82 000 so\&#39;m, Qaytim 18 000 so\&#39;m&#39;);" class="w-full h-[56px] rounded-full bg-[#10B981] hover:bg-[#059669] active:scale-[0.99] text-white font-headline text-[15px] font-bold flex items-center justify-center gap-2.5 shadow-md transition-all cursor-pointer mt-3">
+          <span class="material-symbols-outlined text-[22px]">print</span>
+          <span>CHEK CHIQARISH (F12)</span>
+        </button>
+
+      </section>
+
+    </main>
+
+  </div>
+
+
+
+</body></html>

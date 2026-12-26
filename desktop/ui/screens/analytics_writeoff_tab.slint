@@ -1,0 +1,217 @@
+// O12: Hisobdan chiqarish (write-off). Scan or type a product, set the quantity with the keypad, pick the reason.
+import { Theme, QuickItemRow, WriteoffRow } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { Chp, BoardBtn, Th, BoardField } from "../components/board_widgets.slint";
+
+export component WriteoffTab inherits Rectangle {
+    // Purchase prices are for the owner only: the loss amount is hidden from the warehouse clerk.
+    in property <bool> show-cost: true;
+    in property <[QuickItemRow]> results: [];
+    in property <string> product-id: "";
+    in property <string> product-name: "";
+    in property <string> product-info: "";
+    in property <string> product-price: "";
+    in property <string> unit: "dona";
+    in property <string> loss-text: "";
+    in property <[WriteoffRow]> rows: [];
+    in property <string> total-text: "";
+    in property <string> error-text: "";
+    in-out property <string> search: "";
+    in-out property <string> qty: "1";
+    in-out property <string> note: "";
+
+    callback search-edited(string);
+    callback search-accepted(string);
+    callback pick(string);
+    callback qty-changed(string);
+    callback submit(string, string, string);
+    callback strip-last(string) -> string;
+
+    property <int> reason: 0;
+    property <bool> fresh: true;
+    property <[string]> reasons: ["Singan", "Muddati o'tgan", "Yo'qolgan", "O'zimizga olindi", "Namuna", "Boshqa"];
+
+    changed product-id => { root.fresh = true; }
+
+    background: transparent;
+
+    function press(k: string) {
+        if (root.fresh) {
+            root.qty = k == "," ? "0," : k;
+            root.fresh = false;
+        } else if (k == "," && (root.unit == "dona" || root.qty == "")) {
+            // a comma only makes sense for kilograms
+        } else {
+            root.qty = root.qty + k;
+        }
+        root.qty-changed(root.qty);
+    }
+
+    VerticalLayout {
+        padding-left: 12px; padding-right: 12px; padding-bottom: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 44px; spacing: 12px;
+            Text { text: "Hisobdan chiqarish"; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+            Text { text: "Singan, muddati o'tgan yoki yo'qolgan tovarni omborni kamaytirib yozing"; font-size: 13px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1; spacing: 12px;
+
+            Rectangle {
+                horizontal-stretch: 1; border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft; clip: true;
+                VerticalLayout {
+                    padding: 16px; spacing: 12px;
+                    BoardField {
+                        text <=> root.search; placeholder: "Tovarni skanerlang yoki nomini yozing…"; radius: 24px; pad: 18px;
+                        edited => { root.search-edited(root.search); }
+                        accepted => { root.search-accepted(root.search); }
+                    }
+
+                    if root.results.length > 0: Rectangle {
+                        height: Math.min(root.results.length, 4) * 48px + 3px; border-radius: 12px; border-width: 1.5px; border-color: Theme.k-border; background: Theme.k-key-bg; clip: true;
+                        VerticalLayout {
+                            alignment: start;
+                            for r in root.results: Rectangle {
+                                height: 48px;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.pick(r.id); } }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 14px;
+                                    Text { text: r.name; horizontal-stretch: 1; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                    Text { text: r.price-text; font-size: 13px; color: Theme.k-muted; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.product-id == "" && root.results.length == 0: Rectangle {
+                        vertical-stretch: 1;
+                        Text { text: "Tovarni skanerlang yoki nomini yozing, so'ng miqdor va sababni tanlang."; font-size: 13px; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                    }
+
+                    if root.product-id != "": VerticalLayout {
+                        vertical-stretch: 1; spacing: 12px;
+                        Rectangle {
+                            height: 66px; border-radius: 12px; background: Theme.dark-mode ? #271406 : #FFF7ED; border-width: 1.5px; border-color: #FDBA74;
+                            HorizontalLayout {
+                                padding-left: 14px; padding-right: 14px; spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1; alignment: center;
+                                    Text { text: root.product-name; font-size: 16px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                                    Text { text: root.product-info; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                }
+                                Text { text: root.product-price; font-size: 13px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px; height: 72px;
+                            VerticalLayout {
+                                width: 160px; spacing: 4px;
+                                Th { text: "Miqdor"; }
+                                Rectangle {
+                                    height: 48px; border-radius: 12px; background: Theme.dark-mode ? #271406 : #FFF7ED; border-width: 2.5px; border-color: #C2410C;
+                                    HorizontalLayout {
+                                        padding-left: 14px; padding-right: 14px;
+                                        Text { text: root.qty == "" ? "0" : root.qty; horizontal-stretch: 1; font-size: 15px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; }
+                                        Text { text: root.unit; font-size: 13px; font-weight: 600; color: Theme.k-muted; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                            if root.show-cost: VerticalLayout {
+                                horizontal-stretch: 1; spacing: 4px;
+                                Th { text: "KETADIGAN SUMMA (tannarx)"; }
+                                Text { height: 48px; text: root.loss-text; font-size: 20px; font-weight: 800; color: #B91C1C; vertical-alignment: center; }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 4px; alignment: start;
+                            Th { text: "SABAB"; }
+                            HorizontalLayout {
+                                height: 40px; spacing: 8px; alignment: start;
+                                for rs[ri] in ["Singan", "Muddati o'tgan", "Yo'qolgan", "O'zimizga olindi"]: Chp { label: rs; on: root.reason == ri; clicked => { root.reason = ri; } }
+                            }
+                            HorizontalLayout {
+                                height: 40px; spacing: 8px; alignment: start;
+                                for rs[ri] in ["Namuna", "Boshqa"]: Chp { label: rs; on: root.reason == ri + 4; clicked => { root.reason = ri + 4; } }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 4px; alignment: start;
+                            Th { text: "Izoh (ixtiyoriy)"; }
+                            BoardField { auto-kb: true; text <=> root.note; placeholder: "Masalan: muddati 14.12 da tugagan"; }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+                    Text { text: root.error-text; font-size: 12px; font-weight: 700; color: #B91C1C; wrap: word-wrap; }
+                    BoardBtn {
+                        full: true; label: "HISOBDAN CHIQARISH"; kind: 3; enabled: root.product-id != "";
+                        clicked => { root.submit(root.product-id, root.qty, root.reasons[root.reason] + (root.note == "" ? "" : " · " + root.note)); }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                width: 300px; spacing: 12px;
+                Rectangle {
+                    height: 238px; border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft;
+                    Rectangle {
+                        x: 14px; y: 14px; width: parent.width - 28px; height: parent.height - 28px;
+                        for k[ki] in ["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0", "<"]: Rectangle {
+                            x: Math.mod(ki, 3) * ((parent.width - 12px) / 3 + 6px);
+                            y: Math.floor(ki / 3) * 54px;
+                            width: (parent.width - 12px) / 3; height: 48px; border-radius: 12px;
+                            background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (k == "<") { root.qty = root.strip-last(root.qty); root.fresh = false; root.qty-changed(root.qty); }
+                                    else { root.press(k); }
+                                }
+                            }
+                            if k == "<": Icon { icon-color: Theme.k-text; size: 24px; name: "backspace"; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                            if k != "<": Text { text: k; font-size: 20px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1; border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft; clip: true;
+                    VerticalLayout {
+                        Rectangle {
+                            height: 41px;
+                            Th { x: 14px; text: "BUGUNGI CHIQIMLAR"; height: parent.height; vertical-alignment: center; }
+                            if root.show-cost: Text { x: parent.width - self.width - 14px; text: root.total-text; height: parent.height; font-size: 12px; font-weight: 800; color: #B91C1C; vertical-alignment: center; }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        }
+                        Flickable {
+                            vertical-stretch: 1;
+                            viewport-height: root.rows.length * 52px;
+                            VerticalLayout {
+                                alignment: start;
+                                for w in root.rows: Rectangle {
+                                    height: 52px;
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                    HorizontalLayout {
+                                        padding-left: 14px; padding-right: 14px;
+                                        Text { text: w.time; width: 48px; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1; alignment: center;
+                                            Text { text: w.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                            Text { text: w.reason; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                        }
+                                        Text { text: w.qty-text; font-size: 13px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                                    }
+                                }
+                                if root.rows.length == 0: Text { text: "Bugun hali chiqim yo'q"; font-size: 12.5px; color: Theme.k-muted; horizontal-alignment: center; height: 70px; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

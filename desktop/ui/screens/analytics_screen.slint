@@ -1,0 +1,163 @@
+import { Theme, Validation, AttentionRow, DailyBarRow, TopProductRow, DeadStockRow, SupplierRow, SupplierTxRow, MonthlyReportRow } from "../theme.slint";
+import { StatusBadge } from "../components/status_badge.slint";
+import { UzPhoneInput } from "../components/uz_phone_input.slint";
+
+import { AnalyticsPeriodTab } from "analytics_period_tab.slint";
+import { SettingsTab } from "analytics_settings_tab.slint";
+
+export component AnalyticsScreen inherits Rectangle {
+    in property <bool> keyboard-open: false;
+    // 2 = Analitika, 3 = Ta'minotchi, 4 = Chiqim (Spisaniye), 5 = Hisobotlar
+    in property <int> sub-tab: 2;
+
+    // 0 = Bugun, 1 = Haftalik (7 kun), 2 = Oylik, 3 = Barchasi (Shu paytgacha)
+    in-out property <int> analytics-period: 0; // opens on "Bugun"
+    in property <string> period-chart-title: "Oylik savdo (Oflayn baza)";
+    in property <string> period-label: "OY";
+    in property <string> period-margin-text: "";
+    in property <[AttentionRow]> attention-items: [];
+    in property <bool> sync-ok: true;
+    in property <string> sync-text: "Sinxronlangan";
+    callback open-staff();
+    callback open-license();
+    in property <string> license-text: "";
+    in property <string> period-revenue: "0 so'm";
+    in property <string> period-profit: "0 so'm";
+    in property <string> period-sales-count: "0 chek";
+    in property <string> period-cash-text: "0 so'm";
+    in property <string> period-card-text: "0 so'm";
+    in property <string> period-debt-text: "0 so'm";
+    in property <string> all-time-revenue: "0 so'm";
+    in property <string> all-time-profit: "0 so'm";
+    in property <string> all-time-sales-count: "0 chek";
+    in property <[MonthlyReportRow]> monthly-reports: [];
+
+    in property <string> supplier-debt: "0 so'm";
+    in property <string> supplier-advance-total: "0 so'm";
+    in property <string> supplier-deadline-alert: "0 ta";
+
+    in property <[DailyBarRow]> daily-bars: [];
+    in property <[TopProductRow]> top-products: [];
+    in property <[DeadStockRow]> dead-stock: [];
+    in property <[SupplierRow]> suppliers: [];
+    in property <[SupplierTxRow]> supplier-txs: [];
+
+
+    // Selected supplier & transfer/deadline state
+    in property <string> selected-supplier-id: "";
+    in property <string> selected-supplier-name: "";
+    in property <string> selected-supplier-phone: "";
+    in property <string> selected-supplier-balance: "0 so'm";
+    in property <string> selected-supplier-balance-label: "Hisob nol";
+    in property <int> selected-supplier-balance-status: 0;
+    in-out property <string> selected-supplier-deadline: "";
+    in property <string> selected-supplier-deadline-label: "Belgilanmagan";
+    in property <int> selected-supplier-deadline-status: 0;
+
+    // New supplier, transfer & writeoff inputs
+    in-out property <string> new-supplier-name: "";
+    in-out property <string> new-supplier-phone: "";
+    in-out property <string> new-supplier-deadline: "";
+    in-out property <int> tx-kind-mode: 0; // 0 = To'lov, 1 = Qarz/Yuk, 2 = Avans / Boshqa pul
+    in-out property <string> tx-amount-input: "";
+    in-out property <string> tx-note-input: "";
+
+    // Settings inputs (Hisobotlar / Sozlamalar tab)
+    in-out property <string> set-store-name: "Bari Biz!";
+    in-out property <string> set-owner-name: "Do'kon egasi";
+    in-out property <string> set-owner-phone: "";
+    in-out property <string> set-new-pin: "";
+    in property <bool> ombor-pin-is-set: false;
+    in-out property <string> set-printer-name: "XP-80C";
+    in-out property <string> set-sync-url: "https://pos.baribiz.uz";
+    in property <string> db-path-text: "";
+
+    callback select-analytics-period(int);
+    callback open-date-picker(int); // 0 = new-supplier-deadline, 1 = selected-supplier-deadline
+    callback add-supplier(string, string, string);
+    callback select-supplier(string);
+    callback record-supplier-tx(string, int, string, string, string);
+    callback update-supplier-deadline(string, string);
+    callback set-deadline-days-preset(int);
+    callback save-settings(string, string, string, string, string, string);
+    callback backup-now();
+    callback reset-database(string);
+    callback open-qr-pairing();
+    callback link-account(string, string, string, string);
+    in-out property <string> account-phone: "";
+    in-out property <string> account-pass: "";
+    in-out property <string> account-pass2: "";
+    in-out property <string> account-store: "";
+    in property <string> account-status: "";
+    in property <bool> account-status-error: false;
+    in property <bool> account-busy: false;
+    in property <string> account-linked-phone: "";
+    callback exit-app();
+
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+
+        // SUB-TAB 2: ANALITIKA (100% OFFLINE SQLITE: BUGUN / HAFTALIK / OYLIK / BARCHASI + OYLIK ARXIV)
+        if root.sub-tab == 2: AnalyticsPeriodTab {
+            all-time-profit: root.all-time-profit;
+            all-time-revenue: root.all-time-revenue;
+            all-time-sales-count: root.all-time-sales-count;
+            analytics-period <=> root.analytics-period;
+            daily-bars: root.daily-bars;
+            dead-stock: root.dead-stock;
+            monthly-reports: root.monthly-reports;
+            period-card-text: root.period-card-text;
+            period-cash-text: root.period-cash-text;
+            period-chart-title: root.period-chart-title;
+            period-label: root.period-label;
+            period-margin-text: root.period-margin-text;
+            attention-items: root.attention-items;
+            sync-ok: root.sync-ok;
+            sync-text: root.sync-text;
+            period-debt-text: root.period-debt-text;
+            period-profit: root.period-profit;
+            period-revenue: root.period-revenue;
+            period-sales-count: root.period-sales-count;
+            select-analytics-period(a0) => { root.select-analytics-period(a0); }
+            top-products: root.top-products;
+        }
+
+        // SUB-TAB 3 (Ta'minotchi, O5) and 4 (Chiqim, O12) are separate screens now: see main.slint (SuppliersTab, WriteoffTab).
+
+        // SUB-TAB 5: HISOBOTLAR, SOZLAMALAR & BACKUP
+        if root.sub-tab == 5: SettingsTab {
+            backup-now => { root.backup-now(); }
+            db-path-text: root.db-path-text;
+            exit-app => { root.exit-app(); }
+            keyboard-open: root.keyboard-open;
+            open-qr-pairing => { root.open-qr-pairing(); }
+            open-staff => { root.open-staff(); }
+            open-license => { root.open-license(); }
+            license-text: root.license-text;
+            link-account(a, b, c, d) => { root.link-account(a, b, c, d); }
+            account-phone <=> root.account-phone;
+            account-pass <=> root.account-pass;
+            account-pass2 <=> root.account-pass2;
+            account-store <=> root.account-store;
+            account-status: root.account-status;
+            account-status-error: root.account-status-error;
+            account-busy: root.account-busy;
+            account-linked-phone: root.account-linked-phone;
+            reset-database(w) => { root.reset-database(w); }
+            save-settings(a0, a1, a2, a3, a4, a5) => { root.save-settings(a0, a1, a2, a3, a4, a5); }
+            set-new-pin <=> root.set-new-pin;
+            ombor-pin-is-set: root.ombor-pin-is-set;
+            set-owner-name <=> root.set-owner-name;
+            set-owner-phone <=> root.set-owner-phone;
+            set-printer-name <=> root.set-printer-name;
+            set-store-name <=> root.set-store-name;
+            set-sync-url <=> root.set-sync-url;
+        }
+    }
+}

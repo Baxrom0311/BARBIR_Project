@@ -1,0 +1,467 @@
+export struct CartItemRow {
+    product-id: string,
+    name: string,
+    barcode: string,
+    pack-qty: int,
+    sold-as-pack: bool,
+    qty: int,
+    unit-price-text: string,
+    price-plain: string,
+    line-total-text: string,
+    stock-qty: int,
+    low-stock: bool,
+    is-marked: bool,
+    has-marking: bool,
+    is-last-scanned: bool,
+    is-weighed: bool,
+    qty-text: string,   // weighed lines: "1,250 kg"
+    stock-text: string, // low-stock badge text ("12 dona" / "2,5 kg")
+}
+
+export struct ProductRow {
+    id: string,
+    name: string,
+    barcode: string,
+    sku: string,
+    is-weighed: bool,
+    pack-qty: int,
+    pack-label: string,
+    stock-packs-text: string,
+    stock-total-text: string,
+    stock-status: int, // 0 = ok, 1 = low, 2 = out
+    cost-unit-text: string,
+    cost-pack-text: string,
+    sale-unit-text: string,
+    sale-pack-text: string,
+    margin-text: string,
+    category: string,
+    cost-plain: string,
+    sale-plain: string,
+    total-plain: string,
+    stock-plain: string,
+    // O2 extra badge next to the name: 0 none, 1 red, 2 amber, 3 blue
+    extra-badge: string,
+    extra-tone: int,
+    // colour of the FOYDA column: 0 green, 1 amber (low margin), 2 red (selling below cost)
+    margin-tone: int,
+}
+
+export struct ReceiptRow {
+    id: string,
+    receipt-number: string,
+    created-at: string,
+    payment-label: string,
+    total-text: string,
+    is-refund: bool,
+}
+
+export struct DailyBarRow {
+    day-label: string,
+    revenue-text: string,
+    profit-text: string,
+    bar-percent: float, // 0.0..1.0
+}
+
+export struct TopProductRow {
+    name: string,
+    qty-text: string,
+    revenue-text: string,
+    profit-text: string,
+}
+
+export struct DeadStockRow {
+    name: string,
+    stock-text: string,
+    frozen-text: string,
+}
+
+export struct AttentionRow {
+    kind: int, // 3 = Tugagan, 1 = Tez tugaydi, 2 = Kam qoldi, 0 = Sotilmayapti
+    badge: string,
+    name: string,
+    detail: string,
+}
+
+export struct SupplierRow {
+    id: string,
+    name: string,
+    phone: string,
+    debt-text: string,
+    balance-label: string,
+    balance-status: int,     // 0 = nol, 1 = qarzimiz, 2 = avans / boshqa pul
+    last-tx-date: string,
+    last-tx-amount: string,
+    last-tx-after: string,
+    deadline-text: string,
+    deadline-raw: string,
+    deadline-status: int,    // 0 = none, 1 = ok, 2 = soon (<=3d), 3 = overdue
+    badge-text: string,      // "Qarz 400 400" / "Qarz yo'q" / "Avans 50 000"
+}
+
+export struct SupplierTxRow {
+    supplier-name: string,
+    tx-type-label: string,
+    tx-kind: int,            // 0 = payment, 1 = debt/intake, 2 = advance
+    amount-text: string,
+    balance-after-text: string,
+    note: string,
+    created-at: string,
+    date-text: string,       // "19.12 · 14:40"
+    action-text: string,
+    sum-text: string,        // debt added ("—" for payments)
+    paid-text: string,       // money paid ("—" for debt lines)
+}
+
+export struct IntakeHistoryRow {
+    product-name: string,
+    supplier-name: string,
+    qty-text: string,
+    total-cost-text: string,
+    debt-text: string,
+    created-at: string,
+}
+
+// O4 Kirim (partiya): one line of the batch being received.
+export struct KirimLineRow {
+    name: string,
+    detail: string,
+    total-text: string,
+    expiry-text: string,
+}
+
+// O4 Kirim: one search hit under the search field.
+export struct KirimPickRow {
+    id: string,
+    name: string,
+    sub: string,
+    stock: string,
+}
+
+// O3 product form: a chip placed by Rust (Slint has no wrapping layout). kind: 0 = value, 1 = "Boshqasi", 2 = "+ Yangi".
+export struct ChipPos {
+    label: string,
+    kind: int,
+    x: length,
+    y: length,
+    w: length,
+}
+
+export struct ReceiptLineRow {
+    name: string,
+    qty-price-text: string,
+    total-text: string,
+    marking-text: string,
+}
+
+// The receipt selected on the Cheklar / Vozvrat screens: header, lines and the payment split (empty text = not used).
+export struct ReceiptDetail {
+    id: string,
+    number: string,
+    time-text: string,
+    cashier: string,
+    customer: string,
+    is-refund: bool,
+    subtotal-text: string,
+    discount-text: string,
+    total-text: string,
+    cash-text: string,
+    card-text: string,
+    debt-text: string,
+    lines: [ReceiptLineRow],
+}
+
+export struct CustomerDebtRow {
+    id: string,
+    full-name: string,
+    phone: string,
+    debt-text: string,
+    debt-uzs: int,
+    has-debt: bool,
+    last-tx-text: string,
+}
+
+export struct CustomerDebtTxRow {
+    tx-type-label: string,
+    is-payment: bool,
+    amount-text: string,
+    balance-after-text: string,
+    note: string,
+    created-at: string,
+}
+
+export struct ClosedShiftRow {
+    id: string,
+    shift-number: string,
+    closed-at: string,
+    cashier-name: string,
+    grand-total-text: string,
+    cash-diff-text: string,
+    sales-count-text: string,
+}
+
+export struct ChatRow {
+    mine: bool,
+    text: string,
+}
+
+export struct QuickGroupRow {
+    id: string,
+    name: string,
+    count-text: string,
+    active: bool,
+}
+
+export struct QuickItemRow {
+    id: string,
+    barcode: string,
+    name: string,
+    price-text: string,
+}
+
+export struct JournalRow {
+    time: string,
+    kind: int,
+    detail: string,
+    who: string,
+    who-role: string,
+    amount-text: string,
+}
+
+export struct WriteoffRow {
+    time: string,
+    name: string,
+    reason: string,
+    qty-text: string,
+}
+
+export struct TagRow {
+    id: string,
+    name: string,
+    price-text: string,
+    note: string,
+    copies: int,
+    selected: bool,
+}
+
+export struct HeldCartRow {
+    index: int,
+    title: string,
+    count-text: string,
+    sum-text: string,
+    active: bool,
+}
+
+export struct StaffRow {
+    id: string,
+    name: string,
+    initial: string,
+    role-text: string,
+    status-text: string,
+    active: bool,
+    selected: bool,
+}
+
+export struct ShiftListRow {
+    id: string,
+    number: string,
+    cashier: string,
+    period: string,
+    count-text: string,
+    revenue-text: string,
+    diff-text: string,
+    status-text: string,
+    // 0 = fine, 1 = needs attention (not handed over / not counted), 2 = problem (forgotten), 3 = open
+    status-kind: int,
+    selected: bool,
+}
+
+// ---- shift family (boards K8, K11, O9, O10, O11)
+// One banknote row of the drawer count (K8 / K11).
+export struct DenomRow {
+    value-text: string,
+    count-text: string,
+    sum-text: string,
+    active: bool,
+}
+
+// A "label ... amount" line of the Z close screen; kind: 0 normal, 1 red (money leaves the drawer).
+export struct KvRow {
+    label: string,
+    value: string,
+    kind: int,
+}
+
+export struct AssistantActionRow {
+    id: string,
+    summary: string,
+    // Board O13 confirmation card: bold title, "label ... value" lines (kind 1 red, 2 green) and a small note.
+    title: string,
+    lines: [KvRow],
+    note: string,
+}
+
+// One line of the AI action journal (Amallar jurnali): outcome 0 done, 1 dismissed, 2 failed.
+export struct AssistantLogRow {
+    time: string,
+    who: string,
+    summary: string,
+    detail: string,
+    outcome: int,
+}
+
+// O9: one line of the shifts table.
+export struct ShiftTableRow {
+    id: string,
+    number: string,
+    cashier: string,
+    kassa-text: string,
+    period: string,
+    count-text: string,
+    revenue-text: string,
+    card-text: string,
+    refund-text: string,
+    diff-text: string,
+    // 0 = normal, 1 = red (shortage)
+    diff-kind: int,
+    badge-text: string,
+    // 0 green, 1 amber, 2 red, 3 blue
+    badge-kind: int,
+}
+
+// O11: one line of the hand-over list.
+export struct HandoverRow {
+    id: string,
+    number: string,
+    cashier: string,
+    closed-text: string,
+    counted-text: string,
+    diff-text: string,
+    badge-text: string,
+    // 0 green, 1 amber, 2 red
+    badge-kind: int,
+    selected: bool,
+}
+
+// O10: one line of a shift's history.
+export struct TimelineRow {
+    time-text: string,
+    title: string,
+    detail: string,
+}
+
+export struct MonthlyReportRow {
+    month-label: string,
+    sales-count-text: string,
+    revenue-text: string,
+    profit-text: string,
+    breakdown-text: string,
+}
+
+export struct CalendarDayCell {
+    day-text: string,
+    date-value: string, // "DD.MM.YYYY" or "" for blank cell
+    is-today: bool,
+    is-selected: bool,
+    is-past: bool,
+}
+
+export global Theme {
+    // Built-in touch keyboard panel: 7px padding + 40px header + 5px + five 40px rows with 4px gaps.
+    out property <length> touch-keyboard-height: 275px;
+
+    in-out property <bool> dark-mode: false;
+    in-out property <bool> is-ombor: false;
+
+    // Brand accents
+    out property <color> kassa-accent: #10B981;
+    out property <color> kassa-accent-hover: #059669;
+    out property <color> kassa-accent-soft: dark-mode ? #0B261D : #ECFDF5;
+    out property <color> kassa-accent-border: dark-mode ? #14532D : #A7F3D0;
+
+    out property <color> ombor-accent: #C2410C;
+    out property <color> ombor-accent-hover: #9A3412;
+    out property <color> ombor-accent-soft: dark-mode ? #271406 : #FFF1E6;
+    out property <color> ombor-accent-border: dark-mode ? #7C2D12 : #FDBA74;
+
+    out property <color> accent: is-ombor ? ombor-accent : kassa-accent;
+    out property <color> accent-hover: is-ombor ? ombor-accent-hover : kassa-accent-hover;
+    out property <color> accent-soft: is-ombor ? ombor-accent-soft : kassa-accent-soft;
+
+    // Semantic colors
+    out property <color> success: #10B981;
+    out property <color> warning: #F59E0B;
+    out property <color> danger: #EF4444;
+    out property <color> info: #3B82F6;
+
+    // Canvas, surfaces, borders, text (clear contrast in Dark Mode so Stitch cutout pops!)
+    out property <color> canvas-bg: dark-mode ? #131318 : (is-ombor ? #F8FAFC : #F4F6F9);
+    out property <color> sidebar-bg: dark-mode ? #000000 : (is-ombor ? #111113 : #131B26);
+    out property <color> card-bg: dark-mode ? #1C1C22 : #FFFFFF;
+    out property <color> surface-subtle: dark-mode ? #25252D : #F8FAFC;
+    out property <color> table-header-bg: dark-mode ? #17171D : #F1F5F9;
+    out property <color> border: dark-mode ? #2E2E38 : #E2E8F0;
+    out property <color> text-primary: dark-mode ? #FAFAFA : #0F172A;
+    out property <color> text-muted: dark-mode ? #A1A1AA : #64748B;
+    out property <color> sidebar-muted: #A1A1AA;
+    // Cashier screen design tokens (from the approved K1..K12 boards)
+    out property <color> k-col-bg: dark-mode ? #0B0B0F : #EAEEF3;
+    out property <color> k-off-bg: dark-mode ? #2A2A33 : #CBD2DC;
+    out property <color> k-green: #047857;
+    out property <color> k-green-soft: dark-mode ? #0B261D : #ECFDF5;
+    // Text on k-green-soft: dark green on light, light green on dark (the change card must read in both themes)
+    out property <color> k-green-ink: dark-mode ? #6EE7B7 : #065F46;
+    out property <color> k-border: dark-mode ? #2E2E38 : #D5DBE3;
+    out property <color> k-border-soft: dark-mode ? #26262E : #E1E6ED;
+    out property <color> k-text: dark-mode ? #FAFAFA : #131B26;
+    out property <color> k-text2: dark-mode ? #D4D4D8 : #3A4658;
+    out property <color> k-muted: dark-mode ? #A1A1AA : #5B6675;
+    out property <color> k-key-bg: dark-mode ? #1C1C22 : #FFFFFF;
+    out property <color> k-field-bg: dark-mode ? #25252D : #F4F6F9;
+    out property <color> k-amber-bg: dark-mode ? #2A1F08 : #FFFBEB;
+}
+
+// On-screen keyboard state shared by every text field: a field that gets focus opens the keyboard
+// (numeric layout for PIN / phone / amount fields); the "Klaviatura" button stays as a manual toggle.
+export global KeyboardCtl {
+    in-out property <bool> open: false;
+    in-out property <bool> numeric: false;
+}
+
+// Receipt (chek) layout settings, edited in Ombor -> Hisobotlar -> Sozlamalar (wired directly from Rust).
+export global ReceiptCfg {
+    // Dev preview only: which Sozlamalar section opens first (0..6).
+    in property <int> start-section: 1;
+    in-out property <string> paper: "80";
+    in-out property <string> footer: "Xaridingiz uchun rahmat!";
+    in-out property <string> address: "";
+    in-out property <string> copies: "1";
+    in-out property <bool> cut: true;
+    in-out property <string> encoding: "translit";
+    in-out property <bool> drawer: false;
+    in-out property <bool> auto-print: false;
+    in-out property <bool> scale-barcodes: false;
+    in-out property <int> kassa-no: 1;
+    in-out property <string> printer: "XP-80C";
+    in-out property <[string]> printers: [];
+    in-out property <string> profile-summary: "";
+    callback refresh-printers();
+    in-out property <string> status: "";
+    in-out property <bool> status-error: false;
+    callback save();
+    callback print-test();
+}
+
+// Optional tax identifiers of the product being edited (shown only when the shop's fiscal mode is on).
+export global ProductTax {
+    in-out property <bool> enabled: false;
+    in-out property <string> mxik: "";
+    in-out property <string> package-code: "";
+    in-out property <string> vat: "12";
+}
+
+export global Validation {
+    pure callback digits-count(string) -> int;
+    pure callback is-digit-key(string) -> bool;
+    pure callback is-valid-uz-phone(string) -> bool;
+    pure callback extract-local-phone(string) -> string;
+}

@@ -1,0 +1,425 @@
+import { TaxFields } from "../components/tax_fields.slint";
+import { Theme, ProductTax, ChipPos } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { Th, FieldInput, ChipBtn, BoardBtn, BoardCard } from "../components/ombor_form.slint";
+
+// O3: Yangi mahsulot / Mahsulotni tahrirlash. A full page (the sidebar stays on "Tovarlar"): 1 Asosiy, 2 Birlik va
+// qadoq, 3 Narx on the left; the computed result, a number keypad and the save buttons on the right.
+// (The file keeps its old name; the old pop-up modal is gone.)
+export component ProductForm inherits Rectangle {
+    // The omborchi does not see profit.
+    in property <bool> show-cost: true;
+    in property <bool> keyboard-open: false;
+    in property <string> title: "Yangi mahsulot";
+
+    in-out property <string> product-name;
+    in-out property <string> barcode;
+    in-out property <string> category;
+    in-out property <int> pack-qty: 6;
+    in-out property <string> pack-kind: "Blok";
+    in-out property <string> pack-custom;
+    in-out property <bool> is-weighed: false;
+    // "dona" / "kg" / "litr" / "metr": every measured unit keeps is-weighed = true
+    in-out property <string> unit: "dona";
+    in-out property <bool> is-marked: false;
+    in-out property <string> sku;
+    in-out property <string> cost;
+    in-out property <string> sale;
+    in-out property <string> pack-sale;
+    in-out property <string> supplier-name;
+    in-out property <int> active: 0; // keypad target: 1 kelish, 2 sotuv, 3 qadoq sotuv, 4 qadoq soni
+    // the first keypad key after focusing a money field replaces its old value
+    in-out property <bool> fresh: true;
+
+    in property <[ChipPos]> cat-chips: [];
+    in property <length> cat-h: 40px;
+    in property <[ChipPos]> sup-chips: [];
+    in property <length> sup-h: 40px;
+    in property <[ChipPos]> sup-more: [];
+    in property <length> sup-more-h: 40px;
+
+    in property <string> pack-cost-label: "Qadoq kelish (6 dona)";
+    in property <string> pack-cost-text: "—";
+    in property <string> pack-sale-label: "Qadoq sotuv (6 dona)";
+    in property <string> pack-sale-text: "—";
+    in property <string> pack-sale-auto;
+    in property <string> profit-text: "—";
+    in property <bool> profit-ok: true;
+    in property <string> markup-text;
+    in property <string> error-text;
+
+    callback back();
+    callback save();
+    callback save-and-kirim();
+    callback edited(int, string); // 1 kelish, 2 sotuv, 3 qadoq sotuv
+    callback key(string);
+    callback pack-custom-edited(string);
+    callback recalc();
+
+    property <[string]> keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0", "back"];
+    property <bool> sup-more-open: false;
+    property <bool> sup-new-open: false;
+    property <bool> cat-new-open: false;
+    property <bool> other-mode: false;
+    property <bool> has-pack: !root.is-weighed && root.pack-kind != "Qadoqsiz";
+    property <bool> other-on: root.other-mode || (root.has-pack && root.pack-qty != 6 && root.pack-qty != 12 && root.pack-qty != 20 && root.pack-qty != 24);
+
+    background: transparent;
+
+    // keypad key: a freshly focused field is cleared first, so the typed digits replace the old value
+    function press(k: string) {
+        if (root.fresh) {
+            if (root.active >= 1 && root.active <= 3) { root.edited(root.active, ""); }
+            else if (root.active == 4) { root.pack-custom-edited(""); }
+            root.fresh = false;
+        }
+        root.key(k);
+    }
+
+    init => {
+        if (root.title == "Yangi mahsulot") { name-field.take-focus(); }
+        else { sale-field.take-focus(); }
+    }
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+
+        // ---- title row ----
+        HorizontalLayout {
+            height: 44px;
+            spacing: 12px;
+            Rectangle {
+                width: 112px;
+                height: 44px;
+                border-radius: 22px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: Theme.k-border;
+                TouchArea { mouse-cursor: pointer; clicked => { root.back(); } }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Icon { name: "arrow_back"; size: 18px; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                    Text { text: "Orqaga"; font-size: 13px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                }
+            }
+            Text { text: root.title; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // ---------------- left: the form ----------------
+            BoardCard {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                clip: true;
+
+                Flickable {
+                    x: 16px;
+                    y: 16px;
+                    width: parent.width - 32px;
+                    height: parent.height - 32px;
+                    viewport-height: form-col.preferred-height;
+
+                    form-col := VerticalLayout {
+                        width: parent.width;
+                        spacing: 10px;
+                        alignment: start;
+
+                        Th { text: "1 · ASOSIY"; }
+                        VerticalLayout {
+                            spacing: 4px;
+                            Th { text: "Mahsulot nomi *"; }
+                            name-field := FieldInput {
+                                text <=> root.product-name;
+                                placeholder: "Masalan: Coca-Cola 1.5L";
+                            }
+                        }
+
+                        // supplier chips (the product's usual supplier)
+                        VerticalLayout {
+                            spacing: 4px;
+                            Th { text: "TA'MINOTCHI"; }
+                            Rectangle {
+                                height: root.sup-h;
+                                for c in root.sup-chips: ChipBtn {
+                                    x: c.x; y: c.y; width: c.w;
+                                    label: c.label;
+                                    chevron: c.kind == 1;
+                                    on: c.kind == 0 ? root.supplier-name == c.label : (c.kind == 1 ? root.sup-more-open : root.sup-new-open);
+                                    clicked => {
+                                        if (c.kind == 0) { root.supplier-name = root.supplier-name == c.label ? "" : c.label; }
+                                        else if (c.kind == 1) { root.sup-more-open = !root.sup-more-open; }
+                                        else { root.sup-new-open = !root.sup-new-open; if (root.sup-new-open) { root.supplier-name = ""; } }
+                                    }
+                                }
+                            }
+                            if root.sup-more-open: Rectangle {
+                                height: root.sup-more-h;
+                                for c in root.sup-more: ChipBtn {
+                                    x: c.x; y: c.y; width: c.w;
+                                    label: c.label;
+                                    on: root.supplier-name == c.label;
+                                    clicked => { root.supplier-name = root.supplier-name == c.label ? "" : c.label; }
+                                }
+                            }
+                            if root.sup-new-open: FieldInput {
+                                auto-focus: true;
+                                text <=> root.supplier-name;
+                                placeholder: "Yangi ta'minotchi nomi";
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: stretch;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Th { text: "Shtrix-kod"; }
+                                barcode-field := FieldInput {
+                                    text <=> root.barcode;
+                                    placeholder: "Skanerlang yoki yozing";
+                                    kb-numeric: true;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: end;
+                                Rectangle {
+                                    height: 48px;
+                                    width: 118px;
+                                    border-radius: 12px;
+                                    background: Theme.k-key-bg;
+                                    border-width: 1.5px;
+                                    border-color: #FDBA74;
+                                    TouchArea { mouse-cursor: pointer; clicked => { barcode-field.take-focus(); } }
+                                    Text { text: "Skanerlash"; font-size: 13px; font-weight: 800; color: Theme.ombor-accent; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                            }
+                            VerticalLayout {
+                                width: 190px;
+                                spacing: 4px;
+                                Th { text: "SKU (AVTOMATIK)"; }
+                                Rectangle {
+                                    height: 48px;
+                                    border-radius: 12px;
+                                    background: Theme.k-field-bg;
+                                    border-width: 1.5px;
+                                    border-color: Theme.k-border-soft;
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        spacing: 8px;
+                                        Text { text: root.sku == "" ? "avto" : root.sku; font-size: 18px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                        Text { horizontal-stretch: 1; text: root.is-weighed ? "tarozi raqami" : "tartib raqami"; font-size: 11px; font-weight: 600; color: Theme.k-muted; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Th { text: "KATEGORIYA"; }
+                            Rectangle {
+                                height: root.cat-h;
+                                for c in root.cat-chips: ChipBtn {
+                                    x: c.x; y: c.y; width: c.w;
+                                    label: c.label;
+                                    on: c.kind == 0 ? root.category == c.label : root.cat-new-open;
+                                    clicked => {
+                                        if (c.kind == 0) { root.category = c.label; root.cat-new-open = false; }
+                                        else { root.cat-new-open = !root.cat-new-open;  }
+                                    }
+                                }
+                            }
+                            if root.cat-new-open: FieldInput {
+                                auto-focus: true;
+                                text <=> root.category;
+                                placeholder: "Yangi kategoriya nomi";
+                            }
+                        }
+
+                        Th { text: "2 · BIRLIK VA QADOQ"; }
+                        VerticalLayout {
+                            spacing: 4px;
+                            Th { text: "SOTILISH BIRLIGI"; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                ChipBtn { label: "Dona"; on: !root.is-weighed; clicked => { root.is-weighed = false; root.unit = "dona"; root.recalc(); } }
+                                ChipBtn { label: "Kg"; on: root.is-weighed && root.unit == "kg"; clicked => { root.is-weighed = true; root.unit = "kg"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
+                                ChipBtn { label: "Litr"; on: root.is-weighed && root.unit == "litr"; clicked => { root.is-weighed = true; root.unit = "litr"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
+                                ChipBtn { label: "Metr"; on: root.is-weighed && root.unit == "metr"; clicked => { root.is-weighed = true; root.unit = "metr"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
+                                ChipBtn { label: "Markirovka"; on: root.is-marked; clicked => { root.is-marked = !root.is-marked; } }
+                            }
+                            Text { text: "Kg, litr va metr: miqdor ming'dan bir qismigacha (1,250) kiritiladi, narx 1 birlik uchun."; font-size: 11px; color: Theme.k-muted; wrap: word-wrap; }
+                        }
+
+                        if !root.is-weighed: VerticalLayout {
+                            spacing: 4px;
+                            Th { text: "QADOQ TURI (ixtiyoriy)"; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                ChipBtn { label: "Qadoqsiz"; on: root.pack-kind == "Qadoqsiz"; clicked => { root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.other-mode = false; root.recalc(); } }
+                                for k in ["Blok", "Quti", "Pachka"]: ChipBtn {
+                                    label: k;
+                                    on: root.pack-kind == k;
+                                    clicked => {
+                                        root.pack-kind = k;
+                                        if (root.pack-qty <= 1) { root.pack-qty = 6; }
+                                        root.recalc();
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.has-pack: VerticalLayout {
+                            spacing: 4px;
+                            Th { text: "QADOQDA NECHTA DONA?"; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                for n in [6, 12, 20, 24]: ChipBtn {
+                                    label: "" + n;
+                                    on: !root.other-on && root.pack-qty == n;
+                                    clicked => { root.pack-qty = n; root.other-mode = false; root.pack-custom = ""; root.recalc(); }
+                                }
+                                ChipBtn { label: "Boshqa"; on: root.other-on; clicked => { root.other-mode = true; root.active = 4; } }
+                                if root.other-on: FieldInput {
+                                    auto-focus: root.other-mode;
+                                    width: 90px;
+                                    height: 40px;
+                                    font-size: 14px;
+                                    text <=> root.pack-custom;
+                                    placeholder: "son";
+                                    input-type: InputType.number;
+                                    auto-kb: false;
+                                    select-on-focus: true;
+                                    edited(t) => { root.fresh = false; root.pack-custom-edited(t); }
+                                    focused => { root.active = 4; root.fresh = true; }
+                                }
+                            }
+                        }
+
+                        Th { text: "3 · NARX"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: stretch;
+                            // the purchase price is the owner's business: the warehouse clerk neither sees nor edits it here
+                            if root.show-cost: VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Th { text: root.is-weighed ? "Kelish (1 " + root.unit + ")" : "Kelish (1 dona)"; overflow: elide; }
+                                FieldInput {
+                                    text <=> root.cost;
+                                    placeholder: "0";
+                                    suffix: "so'm";
+                                    grouped: true;
+                                    input-type: InputType.number;
+                                    auto-kb: false;
+                                    select-on-focus: true;
+                                    edited(t) => { root.fresh = false; root.edited(1, t); }
+                                    focused => { root.active = 1; root.fresh = true; }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Th { text: root.is-weighed ? "Sotuv (1 " + root.unit + ") *" : "Sotuv (1 dona) *"; overflow: elide; }
+                                sale-field := FieldInput {
+                                    text <=> root.sale;
+                                    placeholder: "0";
+                                    suffix: "so'm";
+                                    grouped: true;
+                                    input-type: InputType.number;
+                                    auto-kb: false;
+                                    select-on-focus: true;
+                                    edited(t) => { root.fresh = false; root.edited(2, t); }
+                                    focused => { root.active = 2; root.fresh = true; }
+                                }
+                            }
+                            if root.has-pack: VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Th { text: "Qadoq sotuv"; overflow: elide; }
+                                FieldInput {
+                                    text <=> root.pack-sale;
+                                    placeholder: root.pack-sale-auto == "" ? "0" : root.pack-sale-auto;
+                                    suffix: root.pack-sale == "" ? "avto" : "so'm";
+                                    grouped: true;
+                                    input-type: InputType.number;
+                                    auto-kb: false;
+                                    select-on-focus: true;
+                                    edited(t) => { root.fresh = false; root.edited(3, t); }
+                                    focused => { root.active = 3; root.fresh = true; }
+                                }
+                            }
+                        }
+
+                        if ProductTax.enabled: TaxFields { }
+                    }
+                }
+            }
+
+            // ---------------- right: result, keypad, save ----------------
+            VerticalLayout {
+                width: 300px;
+                spacing: 12px;
+
+                BoardCard {
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 8px;
+                        Th { text: "NATIJA (hisoblab chiqarildi)"; }
+                        if root.has-pack && root.show-cost: HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: root.pack-cost-label; font-size: 14px; color: Theme.k-muted; overflow: elide; }
+                            Text { text: root.pack-cost-text; font-size: 14px; font-weight: 800; color: Theme.k-text; }
+                        }
+                        if root.has-pack: HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: root.pack-sale-label; font-size: 14px; color: Theme.k-muted; overflow: elide; }
+                            Text { text: root.pack-sale-text; font-size: 14px; font-weight: 800; color: Theme.k-text; }
+                        }
+                        if root.show-cost: Rectangle { height: 1px; background: Theme.k-border-soft; }
+                        if root.show-cost: HorizontalLayout {
+                            Text { horizontal-stretch: 1; text: root.is-weighed ? "Foyda (1 " + root.unit + ")" : "Foyda (1 dona)"; font-size: 13px; color: Theme.k-muted; vertical-alignment: bottom; }
+                            Text { text: root.profit-text; font-size: 26px; font-weight: 800; color: root.profit-ok ? (Theme.dark-mode ? #4ADE80 : #166534) : #B91C1C; }
+                        }
+                        if root.show-cost && root.markup-text != "": Text { text: root.markup-text; font-size: 12px; font-weight: 700; color: root.profit-ok ? (Theme.dark-mode ? #4ADE80 : #166534) : #B91C1C; }
+                        if !root.show-cost && !root.has-pack: Text { text: "Narxlar kiritilgach shu yerda ko'rinadi"; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    for row in [0, 1, 2, 3]: HorizontalLayout {
+                        spacing: 6px;
+                        for col in [0, 1, 2]: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 48px;
+                            border-radius: 12px;
+                            background: key-ta.pressed ? Theme.k-field-bg : Theme.k-key-bg;
+                            border-width: 1.5px;
+                            border-color: Theme.k-border;
+                            opacity: root.keys[row * 3 + col] == "," ? 0.35 : 1.0;
+                            key-ta := TouchArea { enabled: root.keys[row * 3 + col] != ","; mouse-cursor: pointer; clicked => { root.press(root.keys[row * 3 + col]); } }
+                            if root.keys[row * 3 + col] == "back": Icon { name: "backspace"; size: 24px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                            if root.keys[row * 3 + col] != "back": Text { text: root.keys[row * 3 + col]; font-size: 20px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+                Text { text: "Boshlang'ich qoldiq va ta'minotchi qarzi «Saqlash va kirim qilish» orqali kiritiladi."; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                if root.error-text != "": Text { text: root.error-text; font-size: 12px; font-weight: 700; color: #B91C1C; wrap: word-wrap; }
+                BoardBtn { label: "SAQLASH"; clicked => { root.save(); } }
+                BoardBtn { label: "Saqlash va kirim qilish"; outline: true; font-size: 14px; clicked => { root.save-and-kirim(); } }
+            }
+        }
+    }
+}

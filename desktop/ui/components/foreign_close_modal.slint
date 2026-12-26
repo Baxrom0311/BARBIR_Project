@@ -1,0 +1,114 @@
+import { Theme } from "../theme.slint";
+import { ShiftBar, SwCard, SwTh, SwBtn, SwChip, SwInput } from "shift_widgets.slint";
+
+// K12: close the forgotten shift of ANOTHER cashier. It is marked "not counted" and who closed it is recorded.
+export component ForeignCloseModal inherits Rectangle {
+    in property <string> title: "";
+    in property <string> sub-text: "";
+    in property <string> count-text: "";
+    in property <string> expected-text: "";
+    in property <string> card-debt-text: "";
+    in property <string> closer-name: "";
+    in property <string> owner-name: "";
+    in-out property <bool> counted: false;
+    in-out property <string> amount: "";
+    in property <string> error-text: "";
+    in property <string> app-version: "v1.0.12";
+    in property <string> clock-text: "";
+
+    callback confirm();
+    callback cancel();
+    callback request-keyboard(bool);
+
+    background: Theme.canvas-bg;
+    TouchArea {}
+
+    VerticalLayout {
+        ShiftBar { app-version: root.app-version; clock-text: root.clock-text; }
+        Rectangle {
+            vertical-stretch: 1;
+            Rectangle {
+                width: 700px;
+                height: col.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: max(8px, (parent.height - self.height) / 2);
+                border-radius: 24px;
+                background: Theme.card-bg;
+                border-width: 1.5px;
+                border-color: Theme.k-border-soft;
+                drop-shadow-blur: 60px;
+                drop-shadow-offset-y: 20px;
+                drop-shadow-color: #131B262E;
+                col := VerticalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: 24px;
+                    padding-bottom: 24px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: root.title; font-size: 22px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                        Text { text: root.sub-text; font-size: 13px; color: Theme.k-muted; overflow: elide; }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        for c in [
+                            { t: "CHEKLAR", v: root.count-text },
+                            { t: "KUTILGAN NAQD", v: root.expected-text },
+                            { t: "KARTA / NASIYA", v: root.card-debt-text },
+                        ]: SwCard {
+                            horizontal-stretch: 1;
+                            height: 68px;
+                            VerticalLayout {
+                                padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px;
+                                SwTh { text: c.t; }
+                                Text { text: c.v; font-size: 20px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 14px;
+                        background: Theme.k-amber-bg;
+                        border-width: 1.5px;
+                        border-color: #F59E0B;
+                        VerticalLayout {
+                            padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+                            spacing: 4px;
+                            Text { text: "Bu sizning smenangiz emas."; font-size: 13px; font-weight: 800; color: #92400E; }
+                            Text {
+                                text: "Yopsangiz: smena kutilgan naqd bilan yopiladi, \"Sanalmagan\" va \"" + root.closer-name + " yopdi\" deb belgilanadi. Farq bo'lsa, egasi tekshiradi. Sizning hisobotingizga ta'sir qilmaydi.";
+                                font-size: 13px;
+                                color: #92400E;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        SwTh { text: "TORTMADAGI PULNI SANADINGIZMI?"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            SwChip { label: "Sanamadim"; on: !root.counted; clicked => { root.counted = false; } }
+                            SwChip { label: "Sanadim, summasi:"; on: root.counted; clicked => { root.counted = true; } }
+                            SwInput {
+                                width: 200px;
+                                value <=> root.amount;
+                                kind: InputType.number;
+                                placeholder: "0";
+                                suffix: "so'm";
+                                wants-keyboard(n) => { root.counted = true; root.request-keyboard(n); }
+                            }
+                        }
+                    }
+                    if root.error-text != "": Text { text: root.error-text; font-size: 13px; font-weight: 700; color: #B91C1C; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        SwBtn { horizontal-stretch: 1; height: 56px; kind: 1; font-size: 15px; label: "Bekor qilish"; clicked => { root.cancel(); } }
+                        SwBtn { horizontal-stretch: 2; height: 56px; kind: 3; font-size: 16px; label: "SMENANI YOPISH"; clicked => { root.confirm(); } }
+                    }
+                }
+            }
+        }
+    }
+}

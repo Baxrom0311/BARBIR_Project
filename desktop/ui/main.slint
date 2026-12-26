@@ -1,0 +1,2221 @@
+import {
+    Theme,
+    KeyboardCtl,
+    Validation,
+    ReceiptCfg,
+    ProductTax,
+    CartItemRow,
+    ProductRow,
+    ReceiptRow,
+    DailyBarRow,
+    TopProductRow,
+    DeadStockRow,
+    AttentionRow,
+    SupplierRow,
+    SupplierTxRow,
+    IntakeHistoryRow,
+    KirimLineRow,
+    KirimPickRow,
+    ChipPos,
+    ReceiptLineRow,
+    ReceiptDetail,
+    CustomerDebtRow,
+    CustomerDebtTxRow,
+    ClosedShiftRow,
+    StaffRow,
+    ShiftListRow,
+    DenomRow,
+    KvRow,
+    ShiftTableRow,
+    HandoverRow,
+    TimelineRow,
+    HeldCartRow,
+    TagRow,
+    JournalRow,
+    QuickGroupRow,
+    QuickItemRow,
+    WriteoffRow,
+    ChatRow,
+    AssistantActionRow,
+    AssistantLogRow,
+    MonthlyReportRow,
+    CalendarDayCell,
+} from "theme.slint";
+import { DevicesState, DeviceRow, SyncHealth } from "devices.slint";
+import { Icon } from "components/icons.slint";
+import { Sidebar } from "components/sidebar.slint";
+import { Topbar } from "components/topbar.slint";
+import { PinModal } from "components/pin_modal.slint";
+import { RefundModal } from "components/refund_modal.slint";
+import { SplashScreen, LoadingOverlay } from "components/splash_loading.slint";
+import { TouchKeyboard } from "components/touch_keyboard.slint";
+import { ReceiptFullModal } from "components/receipt_preview.slint";
+import { CalculatorModal } from "components/calculator_modal.slint";
+import { WeightModal } from "components/weight_modal.slint";
+import { QrPairingModal } from "components/qr_pairing_modal.slint";
+import { LicenseModal } from "components/license_modal.slint";
+import { CalendarModal } from "components/calendar_modal.slint";
+import { LoginScreen } from "screens/login_screen.slint";
+import { ShiftModal } from "components/shift_modal.slint";
+import { CashOpModal } from "components/cash_op_modal.slint";
+import { ForeignCloseModal } from "components/foreign_close_modal.slint";
+import { ZCloseScreen } from "screens/z_close_screen.slint";
+import { ShiftsScreen } from "screens/shifts_screen.slint";
+import { StaffScreen } from "screens/staff_screen.slint";
+import { AssistantScreen } from "screens/assistant_screen.slint";
+import { TagsScreen, JournalScreen, QuickScreen } from "screens/home_screens.slint";
+import { SuppliersTab } from "screens/analytics_suppliers_tab.slint";
+import { WriteoffTab } from "screens/analytics_writeoff_tab.slint";
+import { KassaScreen } from "screens/kassa_screen.slint";
+import { CheckColumn, KassaTopbar, KassaMenu, OmborSidebar, OmborTopbar } from "components/kassa_chrome.slint";
+import { MixedModal } from "components/mixed_modal.slint";
+import { NasiyaScreen } from "screens/nasiya_screen.slint";
+import { XZReportScreen } from "screens/xz_report.slint";
+import { OmborScreen } from "screens/ombor_screen.slint";
+import { KirimScreen } from "screens/kirim_screen.slint";
+import { ProductForm } from "screens/intake_modal.slint";
+import { AnalyticsScreen } from "screens/analytics_screen.slint";
+
+export {
+    Theme,
+    Validation,
+    ReceiptCfg,
+    ProductTax,
+    CartItemRow,
+    ProductRow,
+    ReceiptRow,
+    DailyBarRow,
+    TopProductRow,
+    DeadStockRow,
+    SupplierRow,
+    SupplierTxRow,
+    IntakeHistoryRow,
+    KirimLineRow,
+    KirimPickRow,
+    ChipPos,
+    ReceiptLineRow,
+    CustomerDebtRow,
+    CustomerDebtTxRow,
+    ClosedShiftRow,
+    StaffRow,
+    ShiftListRow,
+    HeldCartRow,
+    TagRow,
+    JournalRow,
+    QuickGroupRow,
+    QuickItemRow,
+    WriteoffRow,
+    ChatRow,
+    AssistantActionRow,
+    AssistantLogRow,
+    MonthlyReportRow,
+    CalendarDayCell,
+}
+export { DevicesState, DeviceRow, SyncHealth }
+export component MainWindow inherits Window {
+    title: "Bari Biz! — POS & Ombor";
+    icon: @image-url("../assets/baribiz_icon.png");
+    no-frame: true;
+    // No hard minimum: the window scale factor is adapted in Rust (see responsive.rs) so the layout
+    // always receives at least a 1024x768 logical canvas, whatever the physical window size is.
+    min-width: 320px;
+    min-height: 240px;
+    preferred-width: 1024px;
+    preferred-height: 728px;
+    background: Theme.canvas-bg;
+
+    // Splash & Lightweight Loading Overlay state
+    in-out property <bool> splash-visible: true;
+    in-out property <float> splash-progress: 0.15;
+    in-out property <string> splash-status: "Bari Biz! ishga tushmoqda...";
+    in-out property <bool> is-loading: false;
+    in-out property <string> loading-message: "Yuklanmoqda...";
+
+    // Auth (Shop Owner Login + Create PIN + Quick PIN Unlock) state
+    in-out property <bool> is-authenticated: false;
+    // The owner (the only one who sees profit, staff and shift handovers) is signed in
+    in-out property <bool> is-owner-session: false;
+    in-out property <string> active-role-text: "";
+    in-out property <int> auth-stage: 0; // 0=Login, 1=Create PIN, 2=PIN Unlock
+    in-out property <int> auth-pin-length: 0;
+    in-out property <bool> auth-pin-confirm-step: false;
+    in-out property <string> login-owner-name: "";
+    in-out property <string> login-phone: "";
+    in-out property <string> login-password: "";
+    in-out property <string> login-error: "";
+    // First-run activation code shown on the activation screen (empty after activation)
+    in-out property <string> activation-code-hint: "";
+    callback print-activation-code();
+
+    // Per-cashier shift dialog (after the PIN): 0 hidden, 1 close my old shift first (K7), 2 open a new shift (K8)
+    in-out property <int> shift-modal-mode: 0;
+    in-out property <string> shift-modal-name: "";
+    in-out property <string> shift-modal-initial: "?";
+    in-out property <string> shift-modal-error: "";
+    in-out property <string> shift-welcome-sub: "";
+    in-out property <string> shift-old-title: "";
+    in-out property <string> shift-old-age: "";
+    in-out property <string> shift-old-count: "";
+    in-out property <string> shift-old-expected: "";
+    in-out property <string> shift-old-card-debt: "";
+    in-out property <string> shift-other-text: "";
+    in-out property <string> shift-open-sub: "";
+    in-out property <string> shift-expected-text: "";
+    in-out property <[DenomRow]> shift-denoms: [];
+    in-out property <string> shift-total-text: "0";
+    in-out property <string> shift-match-text: "";
+    in-out property <bool> shift-match-ok: false;
+    in-out property <string> shift-reason: "";
+    in-out property <bool> shift-reason-needed: false;
+    in-out property <string> clock-text: "";
+    callback shift-denom-select(int);
+    callback shift-confirm-expected();
+    callback shift-close-old();
+
+    // K11: close the shift (Z report)
+    in-out property <bool> z-open: false;
+    in-out property <string> z-sub: "";
+    in-out property <[KvRow]> z-lines: [];
+    in-out property <string> z-expected: "0";
+    in-out property <string> z-card: "0";
+    in-out property <string> z-debt: "0";
+    in-out property <string> z-count: "0";
+    in-out property <string> z-warning: "";
+    in-out property <string> z-counted: "";
+    in-out property <int> z-diff-kind: 0;
+    in-out property <string> z-diff-text: "";
+    in-out property <string> z-reason: "";
+    in-out property <string> z-error: "";
+    in-out property <bool> z-denom-open: false;
+    callback z-key(string);
+    callback z-confirm();
+    callback z-back();
+    callback z-open-denom();
+    callback z-denom-apply();
+
+    // K12: close the forgotten shift of another cashier
+    in-out property <bool> foreign-open: false;
+    in-out property <string> foreign-title: "";
+    in-out property <string> foreign-sub: "";
+    in-out property <string> foreign-count: "";
+    in-out property <string> foreign-expected: "";
+    in-out property <string> foreign-card-debt: "";
+    in-out property <string> foreign-closer: "";
+    in-out property <bool> foreign-counted: false;
+    in-out property <string> foreign-amount: "";
+    in-out property <string> foreign-error: "";
+    callback shift-foreign-open();
+    callback shift-foreign-confirm();
+    callback shift-key(string);
+    callback shift-confirm();
+
+    // Cashier screen (K1..K5): receipts column, menu, keypad entry, change card
+    in-out property <bool> menu-open: false;
+    in-out property <string> sync-time: "";
+    in-out property <bool> mixed-open: false;
+    in-out property <int> focus-tick: 0;
+    in-out property <int> quick-cash: 0;
+    in-out property <string> stale-title: "";
+    in-out property <string> stale-detail: "";
+    in-out property <string> done-title: "";
+    in-out property <string> done-amount: "";
+    in-out property <string> done-info: "";
+    in-out property <string> done-receipt: "";
+    // The receipt on the change card: its id (for "Chop etish") and whether its print failed (red line + retry).
+    in-out property <string> done-sale-id: "";
+    in-out property <bool> done-print-failed: false;
+    callback reprint-done-receipt();
+    // Banknote buttons of the kassa screen, computed from the total (Rust): amounts and their shown text.
+    in-out property <[int]> cash-chips: [];
+    in-out property <[string]> cash-chip-labels: [];
+    in-out property <string> total-count-text: "";
+    in-out property <string> selected-name: "";
+    in-out property <int> selected-index: 0;
+    in-out property <string> quick-active-name: "";
+    in-out property <string> quick-summary: "";
+    in-out property <string> entry-text: "";
+    in-out property <int> entry-mode: 0;
+    callback entry-key(string);
+    callback entry-commit(int, string);
+    callback select-line(int);
+    callback cancel-check();
+    in-out property <string> price-filter-text: "";
+    in-out property <bool> selected-weighed: false;
+    in-out property <string> selected-unit: "dona";
+    callback catalog-dismissed();
+    callback print-basket();
+    in-out property <string> pay-alloc-text: "";
+    in-out property <string> pay-alloc-status: "";
+    // AI yordamchi (owner)
+    in-out property <[ChatRow]> assistant-messages: [];
+    in-out property <[AssistantActionRow]> assistant-actions: [];
+    in-out property <bool> assistant-busy: false;
+    in-out property <string> assistant-error: "";
+    in-out property <string> assistant-draft: "";
+    in-out property <string> assistant-failed-id: "";
+    in-out property <string> assistant-failed-text: "";
+    callback assistant-send();
+    callback assistant-confirm(string);
+    callback assistant-dismiss(string);
+    callback assistant-clear();
+    in-out property <[AssistantLogRow]> assistant-log: [];
+    in-out property <bool> assistant-log-open: false;
+    callback assistant-open-log();
+    // Quick products (sections): managed in Ombor, used on the sales screen
+    in-out property <bool> quick-open: false;
+    in-out property <[QuickGroupRow]> quick-groups: [];
+    in-out property <[QuickItemRow]> quick-items: [];
+    in-out property <[QuickItemRow]> quick-results: [];
+    in-out property <string> quick-selected-name: "";
+    in-out property <string> quick-error: "";
+    in-out property <string> quick-new-group: "";
+    in-out property <string> quick-search: "";
+    callback quick-select-group(string);
+    callback quick-new-group-clicked();
+    callback quick-delete-group();
+    callback quick-move-group(int);
+    callback quick-search-edited();
+    callback quick-add-product(string);
+    callback quick-remove-item(string);
+    callback quick-move-item(string, int);
+    // Ombor -> Bosh sahifa (daily journal)
+    in-out property <[JournalRow]> journal-rows: [];
+    in-out property <int> journal-period: 0;
+    in-out property <string> journal-in-total: "0";
+    in-out property <string> journal-out-total: "0";
+    in-out property <string> journal-sales-total: "0";
+    in-out property <string> journal-profit-total: "";
+    in-out property <string> journal-day-label: "";
+    callback journal-set-period(int);
+    // Ombor -> Teglar
+    in-out property <[TagRow]> tag-rows: [];
+    in-out property <int> tags-filter: 0;
+    in-out property <string> tags-search: "";
+    in-out property <int> tags-selected-count: 0;
+    in-out property <int> tags-total-copies: 0;
+    callback tags-toggle(string);
+    callback tags-copies(string, int);
+    callback tags-copies-text(string, string);
+    callback tags-set-filter(int);
+    callback tags-search-edited();
+    callback tags-select-changed();
+    callback tags-clear();
+    callback tags-print();
+    // Boards O1/O5/O6/O7/O12 (home, suppliers, quick sections, tags, write-off) extra state
+    in-out property <int> journal-filter: 0;
+    in-out property <[int]> journal-counts: [0, 0, 0, 0];
+    in-out property <[string]> journal-card-subs: ["", "", ""];
+    in-out property <string> journal-sync-text: "Sinxronlangan";
+    in-out property <int> journal-sync-state: 0;
+    callback journal-set-filter(int);
+    in-out property <string> quick-selected-count-text: "";
+    callback quick-rename-group(string);
+    callback quick-save();
+    in-out property <[int]> tags-counts: [0, 0, 0];
+    in-out property <int> tags-size: 1;
+    in-out property <bool> tags-show-barcode: true;
+    in-out property <bool> tags-show-block: true;
+    in-out property <string> tags-printer-text: "";
+    in-out property <string> tags-pv-name: "";
+    in-out property <string> tags-pv-price: "";
+    in-out property <string> tags-pv-block: "";
+    in-out property <string> tags-pv-barcode: "";
+    callback tags-select-all();
+    callback tags-options-changed();
+    callback tags-print-test();
+    in-out property <string> supplier-search: "";
+    in-out property <string> suppliers-header: "";
+    in-out property <string> selected-supplier-debt-plain: "0";
+    callback supplier-search-edited();
+    in-out property <[QuickItemRow]> wo-results: [];
+    in-out property <string> wo-product-id: "";
+    in-out property <string> wo-product-name: "";
+    in-out property <string> wo-product-info: "";
+    in-out property <string> wo-product-price: "";
+    in-out property <string> wo-unit: "dona";
+    in-out property <string> wo-loss-text: "";
+    in-out property <string> wo-note: "";
+    in-out property <[WriteoffRow]> wo-rows: [];
+    in-out property <string> wo-total-text: "";
+    in-out property <string> wo-error: "";
+    callback wo-search-edited(string);
+    callback wo-search-accepted(string);
+    callback wo-pick(string);
+    callback wo-qty-changed(string);
+    callback wo-submit(string, string, string);
+    callback wo-strip-last(string) -> string;
+    callback scan-char(string);
+    callback scan-flush();
+
+    // Cash in / out of the drawer and hand-over between cashiers
+    in-out property <bool> cashop-open: false;
+    in-out property <int> cashop-mode: 0;
+    in-out property <int> cashop-reason: 0;
+    in-out property <int> cashop-receiver: 0;
+    in-out property <int> cashop-field: 0;
+    in-out property <string> cashop-note: "";
+    in-out property <string> cashop-after: "";
+    in-out property <string> cashop-my-name: "";
+    in-out property <string> cashop-my-after: "";
+    in-out property <string> cashop-rec-expected: "";
+    in-out property <string> cashop-rec-after: "";
+    in-out property <[string]> cashop-receiver-info: [];
+    in-out property <string> cashop-amount: "";
+    in-out property <string> cashop-expected: "";
+    in-out property <string> cashop-error: "";
+    in-out property <[string]> cashop-receivers: [];
+    in-out property <string> cashop-receiver-name: "";
+    in-out property <int> cashop-pin-length: 0;
+    callback cashop-key(string);
+    callback cashop-confirm();
+    callback cashop-cancel();
+    callback cashop-open-requested();
+    callback cashop-mode-changed();
+
+    // Ombor -> Xodimlar / Smenalar
+    in-out property <[StaffRow]> staff-rows: [];
+    in-out property <string> staff-selected-id: "";
+    in-out property <bool> staff-selected-owner: false;
+    in-out property <bool> staff-selected-active: true;
+    in-out property <string> staff-form-error: "";
+    in-out property <string> staff-form-name: "";
+    in-out property <string> staff-form-pin: "";
+    in-out property <int> staff-form-role: 0;
+    in-out property <string> staff-form-phone: "";
+    in-out property <int> staff-form-discount: 5;
+    in-out property <string> staff-pin-card-name: "";
+    in-out property <string> staff-pin-card-pin: "";
+    callback staff-self-cashier();
+    callback staff-select(string);
+    callback staff-new();
+    callback staff-save();
+    callback staff-toggle-active();
+    callback staff-random-pin();
+    // Ombor -> Smenalar: view 0 list (O9), 1 report (O10), 2 hand-over (O11)
+    in-out property <int> shifts-view: 0;
+    in-out property <int> shifts-period: 1;
+    in-out property <string> shifts-cashier-filter: "hammasi";
+    in-out property <string> shifts-kassa-filter: "hammasi";
+    in-out property <[string]> shifts-cashier-options: ["hammasi"];
+    in-out property <[string]> shifts-kassa-options: ["hammasi"];
+    in-out property <int> shifts-menu: 0;
+    in-out property <string> shifts-kpi-count: "0";
+    in-out property <string> shifts-kpi-count-sub: "";
+    in-out property <string> shifts-kpi-revenue: "0";
+    in-out property <string> shifts-kpi-revenue-sub: "";
+    in-out property <string> shifts-kpi-diff: "0";
+    in-out property <string> shifts-kpi-diff-sub: "";
+    in-out property <bool> shifts-kpi-diff-bad: false;
+    in-out property <[ShiftTableRow]> shifts-table: [];
+    in-out property <int> shifts-pending-count: 0;
+    in-out property <int> shifts-forced-count: 0;
+    in-out property <string> shifts-selected-id: "";
+    in-out property <string> shifts-detail-title: "";
+    in-out property <string> shifts-detail-badge: "";
+    in-out property <int> shifts-detail-badge-kind: 0;
+    in-out property <string> shifts-d-revenue: "0";
+    in-out property <string> shifts-d-revenue-sub: "";
+    in-out property <string> shifts-d-profit: "0";
+    in-out property <string> shifts-d-duration: "";
+    in-out property <string> shifts-d-duration-sub: "";
+    in-out property <string> shifts-d-cash: "0";
+    in-out property <string> shifts-d-card: "0";
+    in-out property <string> shifts-d-debt: "0";
+    in-out property <string> shifts-d-refund: "0";
+    in-out property <string> shifts-d-expected: "0";
+    in-out property <string> shifts-d-counted: "0";
+    in-out property <string> shifts-d-diff: "0";
+    in-out property <bool> shifts-d-diff-bad: false;
+    in-out property <string> shifts-d-reason: "";
+    in-out property <[TimelineRow]> shifts-timeline: [];
+    in-out property <bool> shifts-can-force-close: false;
+    in-out property <int> shifts-handover-filter: 0;
+    in-out property <[HandoverRow]> shifts-handover-rows: [];
+    in-out property <string> shifts-h-title: "";
+    in-out property <string> shifts-h-expected: "0";
+    in-out property <string> shifts-h-counted: "0";
+    in-out property <string> shifts-h-diff: "0";
+    in-out property <bool> shifts-h-diff-bad: false;
+    in-out property <bool> shifts-can-accept: false;
+    in-out property <string> shifts-h-default: "";
+    in-out property <string> shifts-error: "";
+    in-out property <string> shifts-accept-cash: "";
+    callback shifts-open-report(string);
+    callback shifts-back();
+    callback shifts-set-period(int);
+    callback shifts-set-cashier(string);
+    callback shifts-set-kassa(string);
+    callback shifts-open-handover();
+    callback shifts-handover-select(string);
+    callback shifts-set-handover-filter(int);
+    callback shifts-accept();
+    callback shifts-open-selected();
+    callback shifts-force-close();
+    callback shifts-reprint();
+
+    // Built-in Instant 0ms POS Touch Keyboard + Automatic Windows OS Touch Keyboard inset detection
+    in-out property <bool> keyboard-open <=> KeyboardCtl.open;
+    in-out property <bool> keyboard-numeric <=> KeyboardCtl.numeric;
+    in-out property <float> os-keyboard-height: 0.0;
+    property <bool> any-keyboard-open: root.keyboard-open || root.os-keyboard-height > 20.0;
+    property <length> workspace-height: root.splash-visible
+        ? root.height
+        : (root.keyboard-open
+            ? Math.max(300px, root.height - Theme.touch-keyboard-height)
+            : (root.os-keyboard-height > 20.0
+                ? Math.max(300px, root.height - root.os-keyboard-height * 1px)
+                : root.height));
+
+    // Auto-Updater state
+    in-out property <string> update-version: "";
+    // "Hozir yangilansinmi?" card: the update restarts the program
+    in-out property <bool> update-confirm-open: false;
+
+    // Navigation & global state
+    in-out property <string> app-version: "v1.0.12";
+    in-out property <int> kassa-tab: 0; // 0=Sotuv, 1=X, 2=Z, 3=Vozvrat, 4=Cheklar, 5=Nasiyalar
+    in-out property <int> ombor-tab: 0; // 0=Ombor, 1=Kirim(+), 2=Analitika, 3=Ta'minotchi, 4=Chiqim, 5=Hisobotlar
+    in-out property <string> active-user: "Do'kon egasi";
+    in-out property <string> search-text: "";
+    in-out property <bool> is-online: false;
+    in-out property <int> pending-sync: 0;
+    in-out property <bool> printer-online: false;
+    in-out property <bool> scanner-online: true;
+    in-out property <string> toast-message: "";
+    in-out property <bool> toast-is-error: false;
+    // A sticky toast (a failed print) stays until it is tapped.
+    in-out property <bool> toast-sticky: false;
+
+    // PIN Modal state
+    // Trial / license
+    in-out property <bool> license-modal-open: false;
+    in-out property <string> license-key-input: "";
+    in-out property <string> license-title: "Litsenziya";
+    in-out property <string> license-status: "";
+    in-out property <string> license-message: "";
+    in-out property <string> license-badge: "";
+    in-out property <string> license-device: "";
+    in-out property <bool> license-badge-warn: false;
+    in-out property <bool> license-blocking: false;
+    in-out property <bool> license-busy: false;
+    callback license-activate(string);
+    callback license-retry();
+
+    in-out property <bool> pin-modal-open: false;
+    // Vozvrat: the cashier chooses how the money goes back
+    in-out property <bool> refund-modal-open: false;
+    in property <string> refund-title: "Vozvrat";
+    in property <string> refund-total-text: "0";
+    in-out property <string> refund-cash-input: "";
+    in-out property <string> refund-card-input: "";
+    in-out property <string> refund-debt-input: "";
+    in property <string> refund-cash-text: "";
+    in property <string> refund-card-text: "";
+    in property <string> refund-debt-text: "";
+    in property <bool> refund-debt-allowed: false;
+    in-out property <int> refund-active: 0;
+    in property <string> refund-error: "";
+    callback refund-select(int);
+    callback refund-key(string);
+    callback refund-rest();
+    callback refund-confirm();
+    in-out property <int> pin-length: 0;
+    in-out property <string> pin-error: "";
+
+    // Built-in Kassir Calculator Modal state
+    in-out property <bool> calc-modal-open: false;
+    in-out property <string> calc-display: "0";
+    in-out property <string> calc-expression: "";
+
+    // Weight entry for weighed goods (kg keypad)
+    in-out property <bool> weight-dialog-open: false;
+    in-out property <string> weight-title: "";
+    in-out property <string> weight-price-text: "";
+    in-out property <string> weight-stock-text: "";
+    in-out property <string> weight-input: "";
+    in-out property <string> weight-total-text: "0 so'm";
+    in-out property <string> weight-error: "";
+    in-out property <string> weight-unit: "kg";
+    callback weight-key(string);
+    callback weight-confirm();
+    callback weight-cancel();
+    callback edit-cart-weight(int);
+
+    // Built-in Mobile QR Pairing Modal state
+    in-out property <bool> qr-modal-open: false;
+    // Visibility flags for the devices timers (Rust refreshes only while the section/QR is on screen)
+    out property <bool> devices-visible: root.is-authenticated && Theme.is-ombor && root.ombor-tab == 5;
+    out property <bool> offer-visible: root.qr-modal-open && root.qr-mode == 2;
+    // Set when "Ko'rish" is tapped in Kassa mode: after the Ombor PIN is accepted the Hisobotlar tab opens.
+    in-out property <bool> devices-jump-pending: false;
+    in-out property <image> qr-image;
+    in-out property <int> qr-mode: 0;
+    in-out property <string> qr-address-label: "";
+    in-out property <string> qr-status-text: "";
+    in-out property <bool> qr-server-ready: false;
+
+    // Built-in Uzbek Calendar Date Picker Modal state
+    in-out property <bool> calendar-modal-open: false;
+    in-out property <string> calendar-month-label: "";
+    in-out property <string> calendar-selected-date: "";
+    in-out property <[CalendarDayCell]> calendar-days: [];
+
+    // Kassa state
+    in-out property <[CartItemRow]> cart-items: [];
+    in-out property <int> active-cart-slot: 0;
+    in-out property <[HeldCartRow]> held-carts: [];
+    callback new-cart();
+    callback pay-cash-now();
+    callback pay-card-now();
+    callback toggle-no-receipt();
+    in-out property <bool> no-receipt: false;
+    in-out property <string> last-scanned-name: "Skaner kutmoqda...";
+    in-out property <string> last-scanned-price: "0 so'm";
+    in-out property <int> active-pay: 0;
+    in-out property <string> cash-input: "";
+    in-out property <string> card-input: "";
+    in-out property <string> debt-input: "";
+    in property <string> cash-text: "";
+    in property <string> card-text: "";
+    in property <string> debt-text: "";
+    in property <bool> cash-auto: true;
+    in property <string> pay-error: "";
+    in-out property <string> customer-name: "";
+    in-out property <string> customer-phone: "";
+    in-out property <string> discount-input: "";
+    in-out property <string> change-text: "0 so'm";
+    in-out property <string> total-text: "0";
+
+    // Live Thermal Receipt Preview & Synchronized Printing state
+    in-out property <bool> receipt-has-data: false;
+    in-out property <bool> receipt-modal-open: false;
+    in-out property <int> receipt-print-state: 0; // 0=idle, 1=printing, 2=printed_ok, 3=saved_offline
+    in-out property <float> receipt-feed-progress: 1.0;
+    in-out property <string> receipt-store-name: "BARI BIZ!";
+    in-out property <string> receipt-store-phone: "";
+    in-out property <string> receipt-title: "SAVDO CHEKI";
+    in-out property <string> receipt-date: "";
+    in-out property <string> receipt-cashier: "Do'kon egasi";
+    in-out property <string> receipt-payment: "Naqd";
+    in-out property <string> receipt-customer: "";
+    in-out property <[ReceiptLineRow]> receipt-lines: [];
+    in-out property <string> receipt-subtotal: "0 so'm";
+    in-out property <string> receipt-discount: "";
+    in-out property <string> receipt-total: "0 so'm";
+    in-out property <string> receipt-paid: "0 so'm";
+    in-out property <string> receipt-change: "";
+    in-out property <bool> receipt-is-refund: false;
+
+    // Shift / X-Z Report state
+    in-out property <string> shift-number: "#1";
+    in-out property <string> shift-opened-at: "";
+    in-out property <int> shift-sales-count: 0;
+    in-out property <string> shift-cash-sales: "0 so'm";
+    in-out property <string> shift-card-sales: "0 so'm";
+    in-out property <string> shift-debt-sales: "0 so'm";
+    in-out property <string> shift-refunds: "0 so'm";
+    in-out property <string> shift-grand-total: "0 so'm";
+    in-out property <string> shift-expected-cash: "0 so'm";
+    in-out property <[ReceiptRow]> recent-receipts: [];
+    in-out property <[ClosedShiftRow]> closed-shifts: [];
+    in-out property <[KvRow]> x-lines: [];
+    in-out property <string> receipt-search: "";
+    in-out property <int> receipt-filter: 0;
+    in-out property <int> receipts-date-index: 0; // 0 Bugun, 1 Kecha, 2 Hafta
+    callback receipts-date-changed(int);
+    in-out property <ReceiptDetail> receipt-detail;
+    in-out property <string> refund-result: "";
+
+    // Customer Nasiya (Debt Ledger) state
+    in-out property <string> nasiya-total-debt: "0 so'm";
+    in-out property <string> nasiya-debtors-count: "0 ta";
+    in-out property <string> nasiya-repaid-today: "0 so'm";
+    in-out property <[CustomerDebtRow]> nasiya-customers: [];
+    // Nasiya picker of the sale dialog (its own list: the recent customers, or the matches of what is typed)
+    in-out property <[CustomerDebtRow]> mixed-customers: [];
+    callback mixed-customer-search(string);
+    in-out property <[CustomerDebtTxRow]> nasiya-customer-txs: [];
+    in-out property <string> nasiya-search-query: "";
+    in-out property <bool> nasiya-only-debtors: true;
+    in-out property <string> selected-customer-id: "";
+    in-out property <string> selected-customer-name: "";
+    in-out property <string> selected-customer-phone: "";
+    in-out property <string> selected-customer-debt-text: "0 so'm";
+    in-out property <int> selected-customer-debt-uzs: 0;
+
+    // Ombor state
+    in-out property <string> kpi-products-count: "0 ta";
+    in-out property <string> kpi-cost-value: "0 so'm";
+    in-out property <string> kpi-sale-value: "0 so'm";
+    in-out property <string> kpi-proj-profit: "+0";
+    in-out property <string> kpi-low-count: "0 ta";
+    in-out property <int> ombor-filter: 0;
+    in-out property <int> count-all: 0;
+    in-out property <int> count-low: 0;
+    in-out property <int> count-out: 0;
+    in-out property <int> count-dead: 0;
+    in-out property <int> count-expiring: 0;
+    in-out property <[ProductRow]> products: [];
+
+    // Intake / Product Modal state
+    in-out property <bool> catalog-open: false;
+    in-out property <bool> intake-modal-open: false;
+    in-out property <int> intake-modal-mode: 0;
+    in-out property <int> kirim-panel-mode: 0;
+    in-out property <string> intake-product-id: "";
+    in-out property <string> intake-product-name: "";
+    in-out property <string> intake-barcode: "";
+    in-out property <string> intake-category: "Ichimliklar";
+    in-out property <int> intake-pack-qty: 6;
+    in-out property <string> intake-initial-stock: "";
+    in-out property <string> intake-supplier-name: "";
+    in-out property <string> intake-packs: "1";
+    in-out property <string> intake-units: "";
+    in-out property <bool> intake-price-by-pack: true;
+    in-out property <string> intake-cost-price: "";
+    in-out property <string> intake-sale-price: "";
+    in-out property <string> intake-pack-sale-price: "";
+    in-out property <string> intake-paid: "";
+    in-out property <bool> intake-is-marked: false;
+    in-out property <string> intake-sku: "";
+    in-out property <bool> intake-is-weighed: false;
+    in-out property <string> intake-unit: "dona";
+    in-out property <string> intake-computed-units: "0 dona";
+    in-out property <string> intake-computed-unit-cost: "0 so'm / dona";
+    in-out property <string> intake-computed-total: "0 so'm";
+    in-out property <string> intake-error: "";
+    in-out property <string> intake-pack-kind: "Blok";
+
+    // O3 product form (page under "Tovarlar") and O4 Kirim (partiya) state
+    in-out property <bool> product-form-open: false;
+    in-out property <bool> pf-new: true;
+    in-out property <string> pf-title: "Yangi mahsulot";
+    in-out property <int> pf-active: 0;
+    in-out property <string> pf-pack-custom: "";
+    in-out property <[ChipPos]> pf-cat-chips: [];
+    in-out property <length> pf-cat-h: 40px;
+    in-out property <[ChipPos]> pf-sup-chips: [];
+    in-out property <length> pf-sup-h: 40px;
+    in-out property <[ChipPos]> pf-sup-more: [];
+    in-out property <length> pf-sup-more-h: 40px;
+    in-out property <string> pf-pack-cost-label: "Qadoq kelish (6 dona)";
+    in-out property <string> pf-pack-cost: "—";
+    in-out property <string> pf-pack-sale-label: "Qadoq sotuv (6 dona)";
+    in-out property <string> pf-pack-sale: "—";
+    in-out property <string> pf-pack-sale-auto: "";
+    in-out property <string> pf-profit: "—";
+    in-out property <bool> pf-profit-ok: true;
+    in-out property <string> pf-markup: "";
+
+    in-out property <string> kirim-search: "";
+    in-out property <[KirimPickRow]> kirim-results: [];
+    in-out property <string> kirim-sel-id: "";
+    in-out property <string> kirim-sel-name: "";
+    in-out property <string> kirim-sel-info: "";
+    in-out property <bool> kirim-sel-expiring: false;
+    in-out property <bool> kirim-sel-weighed: false;
+    in-out property <string> kirim-sel-unit: "kg";
+    in-out property <bool> kirim-has-pack: true;
+    in-out property <int> kirim-pack-qty: 1;
+    in-out property <string> kirim-packs: "";
+    in-out property <string> kirim-units: "";
+    in-out property <bool> kirim-by-pack: true;
+    in-out property <string> kirim-cost: "";
+    in-out property <string> kirim-expiry: "";
+    in-out property <string> kirim-total-text: "0 dona";
+    in-out property <string> kirim-conv-label: "1 DONA";
+    in-out property <string> kirim-conv-text: "0";
+    in-out property <[KirimLineRow]> kirim-lines: [];
+    in-out property <string> kirim-batch-head: "PARTIYA · BO'SH";
+    in-out property <string> kirim-batch-time: "";
+    in-out property <string> kirim-batch-total: "0";
+    in-out property <string> kirim-supplier: "";
+    in-out property <string> kirim-paid: "";
+    in-out property <int> kirim-debt-kind: 0;
+    in-out property <string> kirim-debt-text: "";
+    in-out property <string> kirim-error: "";
+    in-out property <string> kirim-unknown-code: "";
+    in-out property <int> kirim-focus-tick: 0;
+    in-out property <int> kirim-focus-target: 0;
+    // The product form was opened from Kirim (unknown barcode): after saving, go back to Kirim
+    in-out property <bool> kirim-return: false;
+
+    // Analytics & Suppliers state (100% Offline SQLite: Bugun / Haftalik / Oylik / Barchasi)
+    in-out property <int> analytics-period: 0; // opens on "Bugun"
+    in-out property <string> period-chart-title: "Oylik savdo (Oflayn baza)";
+    in-out property <string> period-revenue: "0 so'm";
+    in-out property <string> period-profit: "0 so'm";
+    in-out property <string> period-sales-count: "0 chek";
+    in-out property <string> period-cash-text: "0 so'm";
+    in-out property <string> period-card-text: "0 so'm";
+    in-out property <string> period-debt-text: "0 so'm";
+    in-out property <string> all-time-revenue: "0 so'm";
+    in-out property <string> all-time-profit: "0 so'm";
+    in-out property <string> all-time-sales-count: "0 chek";
+    in-out property <[MonthlyReportRow]> monthly-reports: [];
+    in-out property <string> supplier-debt: "0 so'm";
+    in-out property <string> supplier-advance-total: "0 so'm";
+    in-out property <string> supplier-deadline-alert: "0 ta";
+    in-out property <string> staff-selected-role-text: "Kassir";
+    in-out property <string> period-label: "OY";
+    in-out property <string> period-margin-text: "";
+    in-out property <[AttentionRow]> attention-items: [];
+    in-out property <[DailyBarRow]> daily-bars: [];
+    in-out property <[TopProductRow]> top-products: [];
+    in-out property <[DeadStockRow]> dead-stock: [];
+    in-out property <[SupplierRow]> suppliers: [];
+    in-out property <[SupplierTxRow]> supplier-txs: [];
+    in-out property <string> selected-supplier-id: "";
+    in-out property <string> selected-supplier-name: "";
+    in-out property <string> selected-supplier-phone: "";
+    in-out property <string> selected-supplier-balance: "0 so'm";
+    in-out property <string> selected-supplier-balance-label: "Hisob nol";
+    in-out property <int> selected-supplier-balance-status: 0;
+    in-out property <string> selected-supplier-deadline: "";
+    in-out property <string> selected-supplier-deadline-label: "Belgilanmagan";
+    in-out property <int> selected-supplier-deadline-status: 0;
+    in-out property <string> new-supplier-name: "";
+    in-out property <string> new-supplier-phone: "";
+    in-out property <string> new-supplier-deadline: "";
+    in-out property <string> supplier-tx-amount: "";
+    in-out property <string> supplier-tx-note: "";
+    in-out property <string> writeoff-barcode: "";
+    in-out property <string> writeoff-qty: "1";
+    in-out property <string> new-cust-name: "";
+    in-out property <string> new-cust-phone: "";
+    in-out property <string> new-cust-debt: "";
+    in-out property <string> nasiya-tx-amount: "";
+    in-out property <string> nasiya-tx-note: "";
+    in-out property <[IntakeHistoryRow]> recent-intakes: [];
+
+    // Settings state
+    in-out property <string> set-store-name: "Bari Biz!";
+    in-out property <string> set-owner-name: "Do'kon egasi";
+    in-out property <string> set-owner-phone: "";
+    in-out property <string> set-new-pin: "";
+    in-out property <bool> ombor-pin-is-set: false;
+    in-out property <string> set-printer-name: "XP-80C";
+    in-out property <string> set-sync-url: "https://pos.baribiz.uz";
+    in-out property <string> db-path-text: "";
+
+    // Callbacks to Rust controller
+    callback search-submitted(string);
+    callback search-changed(string);
+    callback refresh-clicked();
+    callback toggle-theme();
+    callback pin-digit(string);
+    callback pin-clear();
+    callback pin-backspace();
+    callback pin-submit();
+    callback pin-cancelled();
+    callback switch-to-kassa();
+    callback tab-changed(int);
+
+    callback select-cart-slot(int);
+    callback clear-cart();
+    callback toggle-pack-mode(int);
+    callback inc-qty(int);
+    callback dec-qty(int);
+    callback remove-item(int);
+    callback quick-add-barcode(string);
+    callback select-pay(int);
+    callback pay-key(string);
+    callback pay-rest();
+    callback pay-reset();
+    callback discount-input-changed(string);
+    callback checkout-clicked();
+    callback reprint-last-receipt();
+
+    callback print-x-report();
+    callback close-z-shift(string);
+    callback print-shift-report(string);
+    callback refund-receipt(string);
+    callback reprint-receipt(string);
+    callback receipts-filter-changed(string, int);
+    callback select-receipt(string);
+    callback nasiya-amount-key(string);
+
+    callback nasiya-search-changed(string, bool);
+    callback add-nasiya-customer(string, string, string);
+    callback select-nasiya-customer(string);
+    callback record-nasiya-tx(string, int, string, string);
+
+    callback select-ombor-filter(int);
+    callback print-label(string);
+    callback edit-product(string);
+    callback quick-intake(string);
+    callback delete-product(string);
+    callback select-kirim-product(string);
+    callback open-new-product();
+    callback recalculate-intake();
+    callback intake-mode-changed(int);
+    callback generate-barcode();
+    callback save-intake();
+    callback save-product();
+    callback save-product-and-kirim();
+    callback kirim-search-changed(string);
+    callback kirim-search-submitted(string);
+    callback kirim-pick(string);
+    callback kirim-field-edited(int, string);
+    callback kirim-recalc();
+    callback kirim-add-line();
+    callback kirim-remove-line(int);
+    callback kirim-pay-all();
+    callback kirim-save-batch();
+    callback kirim-key(int, string, bool);
+    callback kirim-new-product();
+    callback pf-edited(int, string);
+    callback pf-key(string);
+    callback pf-pack-custom-edited(string);
+    callback pf-recalc();
+
+    callback select-analytics-period(int);
+    callback open-date-picker(int);
+    callback calendar-nav-month(int);
+    callback calendar-pick-date(string);
+    callback calendar-pick-preset(int);
+    callback calendar-clear-date();
+    callback add-supplier(string, string, string);
+    callback select-supplier(string);
+    callback record-supplier-tx(string, int, string, string, string) -> bool;
+    callback update-supplier-deadline(string, string);
+    callback set-deadline-days-preset(int);
+    callback save-settings(string, string, string, string, string, string);
+    callback backup-now();
+    callback reset-database(string);
+    callback submit-login();
+    callback auth-pin-digit(string);
+    callback auth-pin-backspace();
+    callback auth-pin-clear();
+    callback auth-switch-to-login();
+    callback logout-owner();
+    callback open-os-keyboard();
+    callback open-win-keyboard();
+    callback kb-key-char(string);
+    callback kb-backspace();
+    callback kb-clear();
+    callback kb-enter();
+    callback install-update();
+    callback toggle-fullscreen();
+    callback close-window();
+    callback calc-key(string);
+    callback calc-apply-cash();
+    callback open-qr-pairing();
+    callback link-account(string, string, string, string);
+    in-out property <string> account-phone: "";
+    in-out property <string> account-pass: "";
+    in-out property <string> account-pass2: "";
+    in-out property <string> account-store: "";
+    in-out property <string> account-status: "";
+    in-out property <bool> account-status-error: false;
+    in-out property <bool> account-busy: false;
+    in-out property <string> account-linked-phone: "";
+    callback qr-select-mode(int);
+    callback qr-refresh();
+
+    FocusScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.workspace-height;
+        key-pressed(event) => {
+            // Hotkeys (checkout, catalog, ...) are inert until the owner is authenticated
+            if (!root.is-authenticated) {
+                return reject;
+            }
+            if (event.text == Key.F2) {
+                root.focus-tick += 1;
+                return accept;
+            }
+            if (event.text == Key.F3 && !Theme.is-ombor && root.kassa-tab == 0) {
+                root.catalog-open = !root.catalog-open;
+                return accept;
+            }
+            if (event.text == Key.F4 && !Theme.is-ombor && root.kassa-tab == 0) {
+                root.calc-modal-open = !root.calc-modal-open;
+                return accept;
+            }
+            if (event.text == Key.F5) {
+                root.refresh-clicked();
+                return accept;
+            }
+            if (event.text == Key.F11) {
+                root.toggle-fullscreen();
+                return accept;
+            }
+            if (event.text == Key.F12 && !event.repeat && !Theme.is-ombor && root.kassa-tab == 0 && !root.pin-modal-open) {
+                root.checkout-clicked();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                if (root.weight-dialog-open) {
+                    root.weight-cancel();
+                    return accept;
+                }
+                // The intake/product form is NOT closed by Escape (a stray key press must not discard typed data)
+                root.pin-modal-open = false;
+                root.pin-cancelled();
+                root.catalog-open = false;
+                root.receipt-modal-open = false;
+                root.calc-modal-open = false;
+                root.qr-modal-open = false;
+                return accept;
+            }
+            // A barcode scanner types like a keyboard: when no text field has focus on the sales screen, collect the
+            // characters here; Rust decides (by their speed) whether it was a scan and adds the product.
+            if (!Theme.is-ombor && root.kassa-tab != 2 && root.shift-modal-mode == 0 && !root.cashop-open
+                && !root.pin-modal-open && !root.license-modal-open && !root.refund-modal-open
+                && !root.weight-dialog-open && !root.calc-modal-open && !root.receipt-modal-open) {
+                if (event.text == Key.Return) {
+                    root.scan-flush();
+                    return accept;
+                }
+                // Some scanners send the GS1 group separator as Ctrl+] (or as the raw 0x1D character)
+                if (event.text.character-count == 1 && event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                    && (event.text == "]" || event.text == "\u{1d}")) {
+                    root.scan-char("\u{1d}");
+                    return accept;
+                }
+                if (event.text.character-count == 1 && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                    root.scan-char(event.text);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+        // Cashier: the receipts column (K1). Ombor keeps the dark sidebar.
+        if !Theme.is-ombor: CheckColumn {
+            held-carts: root.held-carts;
+            app-version: root.app-version;
+            stale-title: root.stale-title;
+            stale-detail: root.stale-detail;
+            select-slot(i) => { root.kassa-tab = 0; root.select-cart-slot(i); }
+            new-cart => { root.kassa-tab = 0; root.new-cart(); }
+            close-stale => { root.shift-foreign-open(); }
+        }
+        if Theme.is-ombor: OmborSidebar {
+            active-tab: root.ombor-tab;
+            owner-tabs: root.is-owner-session;
+            printer-online: root.printer-online;
+            scanner-online: root.scanner-online;
+            is-online: root.is-online;
+            pending-sync: root.pending-sync;
+            user-name: root.active-user;
+            role-text: root.active-role-text;
+            app-version: root.app-version;
+            select-tab(idx) => { root.product-form-open = false; root.ombor-tab = idx; root.tab-changed(idx); }
+            back-to-kassa => { root.switch-to-kassa(); }
+        }
+        if false: Sidebar {
+                active-tab: Theme.is-ombor ? root.ombor-tab : root.kassa-tab;
+                user-name: root.active-user;
+                app-version: root.app-version;
+                is-online: root.is-online;
+                pending-sync: root.pending-sync;
+                license-text: root.license-badge;
+                license-warn: root.license-badge-warn;
+                owner-tabs: root.is-owner-session;
+                role-text: root.active-role-text;
+                license-clicked => { root.license-modal-open = true; }
+
+                select-tab(idx) => {
+                    if (idx == 99) {
+                        root.cashop-open-requested();
+                    } else if (Theme.is-ombor) {
+                        root.ombor-tab = idx;
+                        root.tab-changed(idx);
+                    } else {
+                        root.kassa-tab = idx;
+                        root.tab-changed(idx);
+                    }
+                }
+
+                lock-or-exit => {
+                    if (Theme.is-ombor) {
+                        root.switch-to-kassa();
+                    } else {
+                        root.logout-owner();
+                    }
+                }
+            }
+
+            // Main Workspace
+        VerticalLayout {
+                horizontal-stretch: 1;
+
+                if !Theme.is-ombor: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 12px;
+                    padding-bottom: 10px;
+                    KassaTopbar {
+                        search-text <=> root.search-text;
+                        printer-online: root.printer-online;
+                        scanner-online: root.scanner-online;
+                        pending-sync: root.pending-sync;
+                        is-online: root.is-online;
+                        // updating restarts the app: only the owner is offered it (never the cashier mid-sale)
+                        update-version: root.is-owner-session ? root.update-version : "";
+                        focus-tick: root.focus-tick;
+                        sync-time: root.sync-time;
+                        current-tab: root.kassa-tab;
+                        sync-clicked => { root.refresh-clicked(); }
+                        search-submitted(text) => { root.keyboard-open = false; root.search-submitted(text); }
+                        search-changed(text) => {
+                            // Typing a name on Cheklar / Nasiyalar / X: the product list lives on the sale screen
+                            if (root.kassa-tab != 0 && root.kassa-tab != 2 && text != "") {
+                                root.kassa-tab = 0;
+                                root.tab-changed(0);
+                            }
+                            root.search-changed(text);
+                        }
+                        search-tapped => { root.keyboard-numeric = false; root.keyboard-open = true; }
+                        back-to-sale => { root.kassa-tab = 0; root.tab-changed(0); }
+                        install-update => { root.install-update(); }
+                        toggle-theme => { root.toggle-theme(); }
+                        open-menu => { root.menu-open = !root.menu-open; }
+                    }
+                }
+                if Theme.is-ombor: OmborTopbar {
+                    show-search: root.ombor-tab == 0 && !root.product-form-open;
+                    search-text <=> root.search-text;
+                    update-version: root.update-version;
+                    show-update: root.is-owner-session;
+                    focus-tick: root.focus-tick;
+                    search-submitted(text) => { root.search-submitted(text); }
+                    search-changed(text) => { root.search-changed(text); }
+                    install-update => { root.update-confirm-open = true; }
+                    toggle-theme => { root.toggle-theme(); }
+                    open-keyboard => { root.open-os-keyboard(); }
+                    new-product => { root.open-new-product(); }
+                    to-kassa => { root.switch-to-kassa(); }
+                }
+                if false: topbar := Topbar {
+                    search-text <=> root.search-text;
+                    printer-online: root.printer-online;
+                    scanner-online: root.scanner-online;
+                    pending-sync: root.pending-sync;
+                    update-version: root.update-version;
+
+                    search-submitted(text) => { root.search-submitted(text); }
+                    search-changed(text) => { root.search-changed(text); }
+                    open-os-keyboard => { root.open-os-keyboard(); }
+                    install-update => { root.install-update(); }
+                    refresh-clicked => { root.refresh-clicked(); }
+                    toggle-theme => { root.toggle-theme(); }
+                    open-ombor-pin => {
+                        root.pin-error = "";
+                        root.pin-clear();
+                        root.pin-modal-open = true;
+                    }
+                    switch-to-kassa => { root.switch-to-kassa(); }
+                    open-new-intake => { root.open-new-product(); }
+                    open-qr-pairing => { root.open-qr-pairing(); }
+                }
+
+                // KASSA SCREENS
+            if !Theme.is-ombor && root.kassa-tab == 0: KassaScreen {
+                    window-width: root.width;
+                    vertical-stretch: 1;
+                    keyboard-open: root.any-keyboard-open;
+                    catalog-open <=> root.catalog-open;
+                    cart-items: root.cart-items;
+                    active-cart-slot: root.active-cart-slot;
+                    held-carts: root.held-carts;
+                    quick-groups: root.quick-groups;
+                    quick-items: root.quick-items;
+                    quick-open <=> root.quick-open;
+                    select-quick-group(id) => { root.quick-select-group(id); }
+                    last-scanned-name: root.last-scanned-name;
+                    last-scanned-price: root.last-scanned-price;
+                    active-pay <=> root.active-pay;
+                    cash-input <=> root.cash-input;
+                    card-input <=> root.card-input;
+                    debt-input <=> root.debt-input;
+                    cash-text: root.cash-text;
+                    card-text: root.card-text;
+                    debt-text: root.debt-text;
+                    cash-auto: root.cash-auto;
+                    pay-error: root.pay-error;
+                    customer-name <=> root.customer-name;
+                    customer-phone <=> root.customer-phone;
+                    nasiya-customers: root.nasiya-customers;
+                    discount-input <=> root.discount-input;
+                    change-text: root.change-text;
+                    total-text: root.total-text;
+                    catalog-items: root.products;
+                    printer-online: root.printer-online;
+                    receipt-has-data: root.receipt-has-data;
+                    receipt-print-state: root.receipt-print-state;
+                    receipt-feed-progress: root.receipt-feed-progress;
+                    receipt-store-name: root.receipt-store-name;
+                    receipt-store-phone: root.receipt-store-phone;
+                    receipt-title: root.receipt-title;
+                    receipt-date: root.receipt-date;
+                    receipt-cashier: root.receipt-cashier;
+                    receipt-payment: root.receipt-payment;
+                    receipt-customer: root.receipt-customer;
+                    receipt-lines: root.receipt-lines;
+                    receipt-subtotal: root.receipt-subtotal;
+                    receipt-discount: root.receipt-discount;
+                    receipt-total: root.receipt-total;
+                    receipt-paid: root.receipt-paid;
+                    receipt-change: root.receipt-change;
+                    receipt-is-refund: root.receipt-is-refund;
+
+                    select-cart-slot(s) => { root.select-cart-slot(s); }
+                    new-cart => { root.new-cart(); }
+                    pay-cash-now => { root.pay-cash-now(); }
+                    pay-card-now => { root.pay-card-now(); }
+                    toggle-no-receipt => { root.toggle-no-receipt(); }
+                    no-receipt: root.no-receipt;
+                    clear-cart => { root.clear-cart(); }
+                    toggle-pack-mode(i) => { root.toggle-pack-mode(i); }
+                    inc-qty(i) => { root.inc-qty(i); }
+                    dec-qty(i) => { root.dec-qty(i); }
+                    remove-item(i) => { root.remove-item(i); }
+                    edit-cart-weight(i) => { root.edit-cart-weight(i); }
+                    quick-add-barcode(bc) => { root.quick-add-barcode(bc); }
+                    select-pay(i) => { root.select-pay(i); }
+                    pay-key(k) => { root.pay-key(k); }
+                    pay-rest => { root.pay-rest(); }
+                    pay-reset => { root.pay-reset(); }
+                    discount-input-changed(v) => { root.discount-input-changed(v); }
+                    checkout-clicked => { root.checkout-clicked(); }
+                    add-from-catalog(bc) => { root.quick-add-barcode(bc); root.keyboard-open = false; }
+                    open-receipt-modal => { root.receipt-modal-open = true; }
+                    reprint-last-receipt => { root.reprint-last-receipt(); }
+                    open-calculator => { root.calc-modal-open = true; }
+                    quick-cash <=> root.quick-cash;
+                    done-title: root.done-title;
+                    done-amount: root.done-amount;
+                    done-info: root.done-info;
+                    done-receipt: root.done-receipt;
+                    done-print-failed: root.done-print-failed;
+                    cash-chips: root.cash-chips;
+                    cash-chip-labels: root.cash-chip-labels;
+                    reprint-done-receipt => { root.reprint-done-receipt(); }
+                    total-count-text: root.total-count-text;
+                    selected-name: root.selected-name;
+                    selected-index: root.selected-index;
+                    quick-active-name: root.quick-active-name;
+                    quick-summary: root.quick-summary;
+                    entry-commit(m, t) => { root.entry-commit(m, t); }
+                    entry-key(k) => { root.entry-key(k); }
+                    entry-text <=> root.entry-text;
+                    entry-mode <=> root.entry-mode;
+                    select-line(i) => { root.select-line(i); }
+                    price-filter-text: root.price-filter-text;
+                    selected-weighed: root.selected-weighed;
+                    selected-unit: root.selected-unit;
+                    catalog-dismissed => { root.catalog-dismissed(); }
+                    print-basket => { root.print-basket(); }
+                    open-mixed => { root.mixed-open = true; }
+                    open-keyboard => { root.open-os-keyboard(); }
+                }
+
+                if !Theme.is-ombor && root.kassa-tab >= 1 && root.kassa-tab <= 4 && root.kassa-tab != 2: XZReportScreen {
+                    vertical-stretch: 1;
+                    mode: root.kassa-tab;
+                    shift-number: root.shift-number;
+                    cashier-name: root.active-user;
+                    opened-at: root.shift-opened-at;
+                    sales-count: root.shift-sales-count;
+                    cash-sales-text: root.shift-cash-sales;
+                    card-sales-text: root.shift-card-sales;
+                    debt-sales-text: root.shift-debt-sales;
+                    refunds-text: root.shift-refunds;
+                    grand-total-text: root.shift-grand-total;
+                    expected-cash-text: root.shift-expected-cash;
+                    recent-receipts: root.recent-receipts;
+                    closed-shifts: root.closed-shifts;
+                    x-lines: root.x-lines;
+                    search-query <=> root.receipt-search;
+                    filter-index <=> root.receipt-filter;
+                    date-index <=> root.receipts-date-index;
+                    date-changed(d) => { root.receipts-date-changed(d); }
+                    request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
+                    detail: root.receipt-detail;
+                    refund-result <=> root.refund-result;
+                    filter-changed(q, f) => { root.receipts-filter-changed(q, f); }
+                    select-receipt(id) => { root.select-receipt(id); }
+
+                    print-x-report => { root.print-x-report(); }
+                    close-z-shift(cash) => { root.close-z-shift(cash); }
+                    print-shift-report(id) => { root.print-shift-report(id); }
+                    refund-receipt(id) => { root.refund-receipt(id); }
+                    reprint-receipt(id) => { root.reprint-receipt(id); }
+                }
+
+                if !Theme.is-ombor && root.kassa-tab == 5: NasiyaScreen {
+                    vertical-stretch: 1;
+                    total-debt-text: root.nasiya-total-debt;
+                    debtors-count-text: root.nasiya-debtors-count;
+                    repaid-today-text: root.nasiya-repaid-today;
+                    customers: root.nasiya-customers;
+                    customer-txs: root.nasiya-customer-txs;
+                    search-query <=> root.nasiya-search-query;
+                    only-debtors <=> root.nasiya-only-debtors;
+                    selected-customer-id: root.selected-customer-id;
+                    selected-customer-name: root.selected-customer-name;
+                    selected-customer-phone: root.selected-customer-phone;
+                    selected-customer-debt-text: root.selected-customer-debt-text;
+                    selected-customer-debt-uzs: root.selected-customer-debt-uzs;
+                    new-cust-name <=> root.new-cust-name;
+                    new-cust-phone <=> root.new-cust-phone;
+                    new-cust-debt <=> root.new-cust-debt;
+                    tx-amount-input <=> root.nasiya-tx-amount;
+                    tx-note-input <=> root.nasiya-tx-note;
+
+                    search-changed(q, only) => { root.nasiya-search-changed(q, only); }
+                    add-customer(n, p, d) => { root.add-nasiya-customer(n, p, d); }
+                    select-customer(id) => { root.select-nasiya-customer(id); }
+                    record-customer-tx(cid, m, amt, note) => { root.record-nasiya-tx(cid, m, amt, note); }
+                    amount-key(k) => { root.nasiya-amount-key(k); }
+                }
+
+                // OMBOR SCREENS
+            if Theme.is-ombor && root.ombor-tab == 0 && !root.product-form-open: OmborScreen {
+                    show-cost: root.is-owner-session;
+                    vertical-stretch: 1;
+                    kpi-products-count: root.kpi-products-count;
+                    kpi-cost-value: root.kpi-cost-value;
+                    kpi-sale-value: root.kpi-sale-value;
+                    kpi-proj-profit: root.kpi-proj-profit;
+                    kpi-low-count: root.kpi-low-count;
+                    active-filter: root.ombor-filter;
+                    count-all: root.count-all;
+                    count-low: root.count-low;
+                    count-out: root.count-out;
+                    count-dead: root.count-dead;
+                    count-expiring: root.count-expiring;
+                    products: root.products;
+                    empty-shop: root.count-all == 0 && root.ombor-filter == 0 && root.search-text == "";
+                    query: root.search-text;
+                    add-cashier => { if (root.is-owner-session) { root.ombor-tab = 7; root.tab-changed(7); } }
+                    test-printer => { ReceiptCfg.print-test(); }
+                    go-kassa => { root.switch-to-kassa(); }
+
+                    select-filter(f) => { root.select-ombor-filter(f); }
+                    open-new-product => { root.open-new-product(); }
+                    writeoff-product(id) => { root.ombor-tab = 4; root.tab-changed(4); root.wo-pick(id); }
+                    edit-product(id) => { root.edit-product(id); }
+                    quick-intake(id) => { root.quick-intake(id); }
+                    delete-product(id) => { root.delete-product(id); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 0 && root.product-form-open: ProductForm {
+                    vertical-stretch: 1;
+                    show-cost: root.is-owner-session;
+                    keyboard-open: root.any-keyboard-open;
+                    title: root.pf-title;
+                    product-name <=> root.intake-product-name;
+                    barcode <=> root.intake-barcode;
+                    category <=> root.intake-category;
+                    pack-qty <=> root.intake-pack-qty;
+                    pack-kind <=> root.intake-pack-kind;
+                    pack-custom <=> root.pf-pack-custom;
+                    is-weighed <=> root.intake-is-weighed;
+                    unit <=> root.intake-unit;
+                    is-marked <=> root.intake-is-marked;
+                    sku <=> root.intake-sku;
+                    cost <=> root.intake-cost-price;
+                    sale <=> root.intake-sale-price;
+                    pack-sale <=> root.intake-pack-sale-price;
+                    supplier-name <=> root.intake-supplier-name;
+                    active <=> root.pf-active;
+                    cat-chips: root.pf-cat-chips;
+                    cat-h: root.pf-cat-h;
+                    sup-chips: root.pf-sup-chips;
+                    sup-h: root.pf-sup-h;
+                    sup-more: root.pf-sup-more;
+                    sup-more-h: root.pf-sup-more-h;
+                    pack-cost-label: root.pf-pack-cost-label;
+                    pack-cost-text: root.pf-pack-cost;
+                    pack-sale-label: root.pf-pack-sale-label;
+                    pack-sale-text: root.pf-pack-sale;
+                    pack-sale-auto: root.pf-pack-sale-auto;
+                    profit-text: root.pf-profit;
+                    profit-ok: root.pf-profit-ok;
+                    markup-text: root.pf-markup;
+                    error-text: root.intake-error;
+
+                    back => { root.product-form-open = false; root.intake-error = ""; }
+                    save => { root.save-product(); }
+                    save-and-kirim => { root.save-product-and-kirim(); }
+                    edited(f, t) => { root.pf-edited(f, t); }
+                    key(k) => { root.pf-key(k); }
+                    pack-custom-edited(t) => { root.pf-pack-custom-edited(t); }
+                    recalc => { root.pf-recalc(); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 1: KirimScreen {
+                    vertical-stretch: 1;
+                    suppliers: root.suppliers;
+                    search-text <=> root.kirim-search;
+                    results: root.kirim-results;
+                    sel-id: root.kirim-sel-id;
+                    sel-name: root.kirim-sel-name;
+                    sel-info: root.kirim-sel-info;
+                    sel-expiring: root.kirim-sel-expiring;
+                    weighed: root.kirim-sel-weighed;
+                    unit: root.kirim-sel-unit;
+                    has-pack: root.kirim-has-pack;
+                    packs <=> root.kirim-packs;
+                    units <=> root.kirim-units;
+                    by-pack <=> root.kirim-by-pack;
+                    cost <=> root.kirim-cost;
+                    expiry <=> root.kirim-expiry;
+                    total-text: root.kirim-total-text;
+                    conv-label: root.kirim-conv-label;
+                    conv-text: root.kirim-conv-text;
+                    lines: root.kirim-lines;
+                    batch-head: root.kirim-batch-head;
+                    batch-time: root.kirim-batch-time;
+                    batch-total: root.kirim-batch-total;
+                    supplier <=> root.kirim-supplier;
+                    paid <=> root.kirim-paid;
+                    debt-kind: root.kirim-debt-kind;
+                    debt-text: root.kirim-debt-text;
+                    error-text: root.kirim-error;
+                    unknown-code: root.kirim-unknown-code;
+                    focus-tick: root.kirim-focus-tick;
+                    focus-target: root.kirim-focus-target;
+
+                    key(w, k, f) => { root.kirim-key(w, k, f); }
+                    new-product => { root.kirim-new-product(); }
+                    search-changed(t) => { root.kirim-search-changed(t); }
+                    search-submitted(t) => { root.kirim-search-submitted(t); }
+                    pick(id) => { root.kirim-pick(id); }
+                    field-edited(w, t) => { root.kirim-field-edited(w, t); }
+                    recalc => { root.kirim-recalc(); }
+                    add-line => { root.kirim-add-line(); }
+                    remove-line(i) => { root.kirim-remove-line(i); }
+                    pay-all => { root.kirim-pay-all(); }
+                    save-batch => { root.kirim-save-batch(); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 6: ShiftsScreen {
+                    vertical-stretch: 1;
+                    view <=> root.shifts-view;
+                    show-profit: root.is-owner-session;
+                    period <=> root.shifts-period;
+                    cashier-filter: root.shifts-cashier-filter;
+                    kassa-filter: root.shifts-kassa-filter;
+                    menu <=> root.shifts-menu;
+                    cashier-options: root.shifts-cashier-options;
+                    kassa-options: root.shifts-kassa-options;
+                    kpi-count: root.shifts-kpi-count;
+                    kpi-count-sub: root.shifts-kpi-count-sub;
+                    kpi-revenue: root.shifts-kpi-revenue;
+                    kpi-revenue-sub: root.shifts-kpi-revenue-sub;
+                    kpi-diff: root.shifts-kpi-diff;
+                    kpi-diff-sub: root.shifts-kpi-diff-sub;
+                    kpi-diff-bad: root.shifts-kpi-diff-bad;
+                    rows: root.shifts-table;
+                    pending-count: root.shifts-pending-count;
+                    detail-title: root.shifts-detail-title;
+                    detail-badge: root.shifts-detail-badge;
+                    detail-badge-kind: root.shifts-detail-badge-kind;
+                    d-revenue: root.shifts-d-revenue;
+                    d-revenue-sub: root.shifts-d-revenue-sub;
+                    d-profit: root.shifts-d-profit;
+                    d-duration: root.shifts-d-duration;
+                    d-duration-sub: root.shifts-d-duration-sub;
+                    d-cash: root.shifts-d-cash;
+                    d-card: root.shifts-d-card;
+                    d-debt: root.shifts-d-debt;
+                    d-refund: root.shifts-d-refund;
+                    d-expected: root.shifts-d-expected;
+                    d-counted: root.shifts-d-counted;
+                    d-diff: root.shifts-d-diff;
+                    d-diff-bad: root.shifts-d-diff-bad;
+                    d-reason: root.shifts-d-reason;
+                    timeline: root.shifts-timeline;
+                    can-force-close: root.shifts-can-force-close;
+                    handover-filter: root.shifts-handover-filter;
+                    forced-count: root.shifts-forced-count;
+                    handover-rows: root.shifts-handover-rows;
+                    has-handover-selected: root.shifts-selected-id != "";
+                    h-title: root.shifts-h-title;
+                    h-expected: root.shifts-h-expected;
+                    h-counted: root.shifts-h-counted;
+                    h-diff: root.shifts-h-diff;
+                    h-diff-bad: root.shifts-h-diff-bad;
+                    can-accept: root.shifts-can-accept;
+                    h-default: root.shifts-h-default;
+                    error-text: root.shifts-error;
+                    accept-cash <=> root.shifts-accept-cash;
+                    open-report(id) => { root.shifts-open-report(id); }
+                    back-to-list => { root.shifts-back(); }
+                    set-period(p) => { root.shifts-set-period(p); }
+                    set-cashier(n) => { root.shifts-set-cashier(n); }
+                    set-kassa(n) => { root.shifts-set-kassa(n); }
+                    open-handover => { root.shifts-open-handover(); }
+                    handover-select(id) => { root.shifts-handover-select(id); }
+                    set-handover-filter(f) => { root.shifts-set-handover-filter(f); }
+                    accept => { root.shifts-accept(); }
+                    open-selected-report => { root.shifts-open-selected(); }
+                    force-close => { root.shifts-force-close(); }
+                    reprint => { root.shifts-reprint(); }
+                    request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 11: AssistantScreen {
+                    vertical-stretch: 1;
+                    messages: root.assistant-messages;
+                    actions: root.assistant-actions;
+                    busy: root.assistant-busy;
+                    error-text: root.assistant-error;
+                    draft <=> root.assistant-draft;
+                    failed-id: root.assistant-failed-id;
+                    failed-text: root.assistant-failed-text;
+                    send => { root.assistant-send(); }
+                    confirm(id) => { root.assistant-confirm(id); }
+                    dismiss(id) => { root.assistant-dismiss(id); }
+                    clear-chat => { root.assistant-clear(); }
+                    log: root.assistant-log;
+                    log-open <=> root.assistant-log-open;
+                    open-log => { root.assistant-open-log(); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 10: QuickScreen {
+                    vertical-stretch: 1;
+                    groups: root.quick-groups;
+                    items: root.quick-items;
+                    results: root.quick-results;
+                    selected-name: root.quick-selected-name;
+                    error-text: root.quick-error;
+                    new-group-name <=> root.quick-new-group;
+                    search <=> root.quick-search;
+                    select-group(id) => { root.quick-select-group(id); }
+                    new-group => { root.quick-new-group-clicked(); }
+                    delete-group => { root.quick-delete-group(); }
+                    move-group(d) => { root.quick-move-group(d); }
+                    search-edited => { root.quick-search-edited(); }
+                    add-product(id) => { root.quick-add-product(id); }
+                    remove-item(id) => { root.quick-remove-item(id); }
+                    move-item(id, to) => { root.quick-move-item(id, to); }
+                    selected-count-text: root.quick-selected-count-text;
+                    rename-group(n) => { root.quick-rename-group(n); }
+                    save => { root.quick-save(); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 9: JournalScreen {
+                    vertical-stretch: 1;
+                    entries: root.journal-rows;
+                    period: root.journal-period;
+                    in-total: root.journal-in-total;
+                    out-total: root.journal-out-total;
+                    sales-total: root.journal-sales-total;
+                    profit-total: root.journal-profit-total;
+                    day-label: root.journal-day-label;
+                    set-period(p) => { root.journal-set-period(p); }
+                    filter: root.journal-filter;
+                    counts: root.journal-counts;
+                    card-subs: root.journal-card-subs;
+                    show-money: root.is-owner-session;
+                    sync-state: root.journal-sync-state;
+                    sync-text: root.journal-sync-text;
+                    set-filter(f) => { root.journal-set-filter(f); }
+                    goto-intake => { root.ombor-tab = 1; root.tab-changed(1); }
+                    goto-writeoff => { root.ombor-tab = 4; root.tab-changed(4); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 8: TagsScreen {
+                    vertical-stretch: 1;
+                    tags: root.tag-rows;
+                    filter: root.tags-filter;
+                    search <=> root.tags-search;
+                    selected-count: root.tags-selected-count;
+                    total-copies: root.tags-total-copies;
+                    toggle(id) => { root.tags-toggle(id); }
+                    copies(id, d) => { root.tags-copies(id, d); }
+                    copies-text(id, t) => { root.tags-copies-text(id, t); }
+                    set-filter(f) => { root.tags-set-filter(f); }
+                    search-edited => { root.tags-search-edited(); }
+                    clear-selection => { root.tags-clear(); }
+                    print => { root.tags-print(); }
+                    counts: root.tags-counts;
+                    size-index <=> root.tags-size;
+                    show-barcode <=> root.tags-show-barcode;
+                    show-block <=> root.tags-show-block;
+                    printer-text: root.tags-printer-text;
+                    pv-name: root.tags-pv-name;
+                    pv-price: root.tags-pv-price;
+                    pv-block: root.tags-pv-block;
+                    pv-barcode: root.tags-pv-barcode;
+                    select-all => { root.tags-select-all(); }
+                    options-changed => { root.tags-options-changed(); }
+                    print-test => { root.tags-print-test(); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 7: StaffScreen {
+                    vertical-stretch: 1;
+                    staff: root.staff-rows;
+                    selected-id: root.staff-selected-id;
+                    selected-owner: root.staff-selected-owner;
+                    selected-active: root.staff-selected-active;
+                    selected-role-text: root.staff-selected-role-text;
+                    form-error: root.staff-form-error;
+                    form-name <=> root.staff-form-name;
+                    form-pin <=> root.staff-form-pin;
+                    form-role <=> root.staff-form-role;
+                    form-phone <=> root.staff-form-phone;
+                    form-discount <=> root.staff-form-discount;
+                    pin-card-name: root.staff-pin-card-name;
+                    pin-card-pin: root.staff-pin-card-pin;
+                    pin-card-close => { root.staff-pin-card-pin = ""; root.staff-pin-card-name = ""; }
+                    self-cashier => { root.staff-self-cashier(); }
+                    select(id) => { root.staff-select(id); }
+                    new-staff => { root.staff-new(); }
+                    save => { root.staff-save(); }
+                    toggle-active => { root.staff-toggle-active(); }
+                    random-pin => { root.staff-random-pin(); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 3: SuppliersTab {
+                    vertical-stretch: 1;
+                    keyboard-open: root.any-keyboard-open;
+                    suppliers: root.suppliers;
+                    supplier-txs: root.supplier-txs;
+                    search <=> root.supplier-search;
+                    header-text: root.suppliers-header;
+                    selected-supplier-id: root.selected-supplier-id;
+                    selected-supplier-name: root.selected-supplier-name;
+                    selected-supplier-phone: root.selected-supplier-phone;
+                    selected-supplier-balance: root.selected-supplier-balance;
+                    selected-supplier-debt-plain: root.selected-supplier-debt-plain;
+                    selected-supplier-balance-label: root.selected-supplier-balance-label;
+                    selected-supplier-balance-status: root.selected-supplier-balance-status;
+                    selected-supplier-deadline <=> root.selected-supplier-deadline;
+                    selected-supplier-deadline-label: root.selected-supplier-deadline-label;
+                    selected-supplier-deadline-status: root.selected-supplier-deadline-status;
+                    new-supplier-name <=> root.new-supplier-name;
+                    new-supplier-phone <=> root.new-supplier-phone;
+                    new-supplier-deadline <=> root.new-supplier-deadline;
+                    tx-amount-input <=> root.supplier-tx-amount;
+                    tx-note-input <=> root.supplier-tx-note;
+                    search-edited => { root.supplier-search-edited(); }
+                    open-date-picker(t) => { root.open-date-picker(t); }
+                    add-supplier(n, p, dl) => { root.add-supplier(n, p, dl); }
+                    select-supplier(id) => { root.select-supplier(id); }
+                    record-supplier-tx(sid, kind, amt, dl, note) => { return root.record-supplier-tx(sid, kind, amt, dl, note); }
+                    update-supplier-deadline(sid, dl) => { root.update-supplier-deadline(sid, dl); }
+                    set-deadline-days-preset(days) => { root.set-deadline-days-preset(days); }
+                    new-intake => { root.intake-supplier-name = root.selected-supplier-name; root.ombor-tab = 1; root.tab-changed(1); }
+                }
+
+                if Theme.is-ombor && root.ombor-tab == 4: WriteoffTab {
+                    vertical-stretch: 1;
+                    show-cost: root.is-owner-session;
+                    results: root.wo-results;
+                    product-id: root.wo-product-id;
+                    product-name: root.wo-product-name;
+                    product-info: root.wo-product-info;
+                    product-price: root.wo-product-price;
+                    unit: root.wo-unit;
+                    loss-text: root.wo-loss-text;
+                    rows: root.wo-rows;
+                    total-text: root.wo-total-text;
+                    error-text: root.wo-error;
+                    search <=> root.writeoff-barcode;
+                    qty <=> root.writeoff-qty;
+                    note <=> root.wo-note;
+                    search-edited(t) => { root.wo-search-edited(t); }
+                    search-accepted(t) => { root.wo-search-accepted(t); }
+                    pick(id) => { root.wo-pick(id); }
+                    qty-changed(q) => { root.wo-qty-changed(q); }
+                    submit(id, q, r) => { root.wo-submit(id, q, r); }
+                    strip-last(s) => { return root.wo-strip-last(s); }
+                }
+
+                if Theme.is-ombor && (root.ombor-tab == 2 || root.ombor-tab == 5): AnalyticsScreen {
+                    vertical-stretch: 1;
+                    keyboard-open: root.any-keyboard-open;
+                    sub-tab: root.ombor-tab;
+                    analytics-period <=> root.analytics-period;
+                    period-chart-title: root.period-chart-title;
+                    period-label: root.period-label;
+                    period-margin-text: root.period-margin-text;
+                    attention-items: root.attention-items;
+                    sync-ok: root.pending-sync == 0 && root.is-online && SyncHealth.failed-count == 0;
+                    sync-text: SyncHealth.failed-count > 0 ? "Xato: " + SyncHealth.failed-count + " ta" : (root.pending-sync == 0 ? (root.is-online ? "Sinxronlangan" : "Oflayn") : (root.is-online ? "" + root.pending-sync + " kutmoqda" : "Oflayn · " + root.pending-sync + " kutmoqda"));
+                    open-staff => { root.ombor-tab = 7; root.tab-changed(7); }
+                    open-license => { root.license-modal-open = true; }
+                    license-text: root.license-badge;
+                    period-revenue: root.period-revenue;
+                    period-profit: root.period-profit;
+                    period-sales-count: root.period-sales-count;
+                    period-cash-text: root.period-cash-text;
+                    period-card-text: root.period-card-text;
+                    period-debt-text: root.period-debt-text;
+                    all-time-revenue: root.all-time-revenue;
+                    all-time-profit: root.all-time-profit;
+                    all-time-sales-count: root.all-time-sales-count;
+                    monthly-reports: root.monthly-reports;
+                    supplier-debt: root.supplier-debt;
+                    supplier-advance-total: root.supplier-advance-total;
+                    supplier-deadline-alert: root.supplier-deadline-alert;
+                    daily-bars: root.daily-bars;
+                    top-products: root.top-products;
+                    dead-stock: root.dead-stock;
+                    suppliers: root.suppliers;
+                    supplier-txs: root.supplier-txs;
+                    selected-supplier-id: root.selected-supplier-id;
+                    selected-supplier-name: root.selected-supplier-name;
+                    selected-supplier-phone: root.selected-supplier-phone;
+                    selected-supplier-balance: root.selected-supplier-balance;
+                    selected-supplier-balance-label: root.selected-supplier-balance-label;
+                    selected-supplier-balance-status: root.selected-supplier-balance-status;
+                    selected-supplier-deadline <=> root.selected-supplier-deadline;
+                    selected-supplier-deadline-label: root.selected-supplier-deadline-label;
+                    selected-supplier-deadline-status: root.selected-supplier-deadline-status;
+                    new-supplier-name <=> root.new-supplier-name;
+                    new-supplier-phone <=> root.new-supplier-phone;
+                    new-supplier-deadline <=> root.new-supplier-deadline;
+                    tx-amount-input <=> root.supplier-tx-amount;
+                    tx-note-input <=> root.supplier-tx-note;
+                    set-store-name <=> root.set-store-name;
+                    set-owner-name <=> root.set-owner-name;
+                    set-owner-phone <=> root.set-owner-phone;
+                    set-new-pin <=> root.set-new-pin;
+                    ombor-pin-is-set: root.ombor-pin-is-set;
+                    set-printer-name <=> root.set-printer-name;
+                    set-sync-url <=> root.set-sync-url;
+                    db-path-text: root.db-path-text;
+
+                    select-analytics-period(p) => { root.select-analytics-period(p); }
+                    open-date-picker(t) => { root.open-date-picker(t); }
+                    add-supplier(n, p, dl) => { root.add-supplier(n, p, dl); }
+                    select-supplier(id) => { root.select-supplier(id); }
+                    record-supplier-tx(sid, kind, amt, dl, note) => { root.record-supplier-tx(sid, kind, amt, dl, note); }
+                    update-supplier-deadline(sid, dl) => { root.update-supplier-deadline(sid, dl); }
+                    set-deadline-days-preset(days) => { root.set-deadline-days-preset(days); }
+                    save-settings(sn, on, op, pin, pn, url) => { root.save-settings(sn, on, op, pin, pn, url); }
+                    backup-now => { root.backup-now(); }
+                    reset-database(w) => { root.reset-database(w); }
+                    open-qr-pairing => { root.open-qr-pairing(); }
+                    link-account(a, b, c, d) => { root.link-account(a, b, c, d); }
+                    account-phone <=> root.account-phone;
+                    account-pass <=> root.account-pass;
+                    account-pass2 <=> root.account-pass2;
+                    account-store <=> root.account-store;
+                    account-status: root.account-status;
+                    account-status-error: root.account-status-error;
+                    account-busy: root.account-busy;
+                    account-linked-phone: root.account-linked-phone;
+                    exit-app => { root.close-window(); }
+                }
+            }
+        }
+    }
+
+    // Toast notification banner (wide & word-wrapped so validation messages never clip!)
+    // Below the top bar (never over its status pills); an error stays until it is tapped.
+    if root.toast-message != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 76px;
+        width: Math.min(parent.width - 40px, 600px);
+        height: Math.max(48px, toast-txt.preferred-height + 20px);
+        border-radius: 24px;
+        background: root.toast-is-error ? Theme.danger : Theme.kassa-accent;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000033;
+
+        TouchArea {
+            clicked => { root.toast-message = ""; root.toast-sticky = false; }
+        }
+
+        // a mark besides the colour: "!" for an error, "OK" otherwise
+        Rectangle {
+            x: 12px;
+            y: (parent.height - self.height) / 2;
+            width: 32px;
+            height: 32px;
+            border-radius: 16px;
+            background: #FFFFFF40;
+            Text { text: root.toast-is-error ? "!" : "OK"; font-size: root.toast-is-error ? 18px : 12px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+        }
+
+        toast-txt := Text {
+            x: 56px;
+            width: parent.width - 56px - 18px;
+            height: parent.height;
+            text: root.toast-message;
+            color: #FFFFFF;
+            font-size: 14px;
+            font-weight: 700;
+            wrap: word-wrap;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+        }
+    }
+
+    // New-device banner (stays ~8 s; Rust clears it)
+    if DevicesState.new-device-name != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 70px;
+        width: Math.min(parent.width - 40px, 620px);
+        height: 56px;
+        border-radius: 14px;
+        background: Theme.card-bg;
+        border-width: 2px;
+        border-color: Theme.kassa-accent;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000044;
+        HorizontalLayout {
+            padding-left: 16px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: "Yangi qurilma ulandi: " + DevicesState.new-device-name;
+                color: Theme.text-primary; font-size: 13px; font-weight: 800;
+                vertical-alignment: center; overflow: elide;
+            }
+            Rectangle {
+                width: 96px; height: 44px; border-radius: 22px;
+                background: nd-ta.pressed ? Theme.kassa-accent-hover : Theme.kassa-accent;
+                nd-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        DevicesState.new-device-name = "";
+                        if (Theme.is-ombor) {
+                            root.ombor-tab = 5;
+                        } else {
+                            root.devices-jump-pending = true;
+                            root.pin-error = "";
+                            root.pin-clear();
+                            root.pin-modal-open = true;
+                        }
+                    }
+                }
+                Text { text: "KO'RISH"; color: #FFFFFF; font-size: 12px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Rectangle {
+                width: 44px; height: 44px; border-radius: 22px; background: Theme.surface-subtle;
+                TouchArea { mouse-cursor: pointer; clicked => { DevicesState.new-device-name = ""; } }
+                Icon { name: "close"; size: 18px; icon-color: Theme.text-muted; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+            }
+        }
+    }
+
+    // Full-size 80mm Standard Thermal Receipt Modal
+    if root.receipt-modal-open: ReceiptFullModal {
+        width: parent.width;
+        height: parent.height;
+        print-state: root.receipt-print-state;
+        feed-progress: root.receipt-feed-progress;
+        store-name: root.receipt-store-name;
+        store-phone: root.receipt-store-phone;
+        receipt-title: root.receipt-title;
+        date-text: root.receipt-date;
+        cashier-name: root.receipt-cashier;
+        payment-label: root.receipt-payment;
+        customer-name: root.receipt-customer;
+        lines: root.receipt-lines;
+        subtotal-text: root.receipt-subtotal;
+        discount-text: root.receipt-discount;
+        total-text: root.receipt-total;
+        paid-text: root.receipt-paid;
+        change-text: root.receipt-change;
+        is-refund: root.receipt-is-refund;
+
+        reprint => { root.reprint-last-receipt(); }
+        close-modal => { root.receipt-modal-open = false; }
+    }
+
+    // Vozvrat split modal
+    if root.refund-modal-open: RefundModal {
+        width: parent.width;
+        height: parent.height;
+        title: root.refund-title;
+        total-text: root.refund-total-text;
+        cash-text: root.refund-cash-text;
+        card-text: root.refund-card-text;
+        debt-text: root.refund-debt-text;
+        debt-allowed: root.refund-debt-allowed;
+        active: root.refund-active;
+        error: root.refund-error;
+        select(i) => { root.refund-select(i); }
+        key(k) => { root.refund-key(k); }
+        rest => { root.refund-rest(); }
+        confirm => { root.refund-confirm(); }
+        cancel => { root.refund-modal-open = false; }
+    }
+
+    // PIN Lock Modal overlay
+    if root.pin-modal-open: PinModal {
+        width: parent.width;
+        height: parent.height;
+        pin-length: root.pin-length;
+        error-message: root.pin-error;
+
+        // the 4th digit sends the PIN by itself (like the login screen); "KIRISH" stays for a keyboard
+        digit-pressed(d) => { root.pin-digit(d); if (root.pin-length == 4) { root.pin-submit(); } }
+        clear-pressed => { root.pin-clear(); }
+        backspace-pressed => { root.pin-backspace(); }
+        submit-pressed => { root.pin-submit(); }
+        cancel-pressed => { root.pin-modal-open = false; root.devices-jump-pending = false; root.pin-cancelled(); }
+    }
+
+    // Weight entry overlay (weighed goods)
+    if root.weight-dialog-open: WeightModal {
+        width: parent.width;
+        height: parent.height;
+        title: root.weight-title;
+        price-text: root.weight-price-text;
+        stock-text: root.weight-stock-text;
+        input-text: root.weight-input;
+        total-text: root.weight-total-text;
+        error-text: root.weight-error;
+        unit-text: root.weight-unit;
+
+        key(k) => { root.weight-key(k); }
+        confirm => { root.weight-confirm(); }
+        cancel => { root.weight-cancel(); }
+    }
+
+    // Built-in Kassir Calculator Modal overlay
+    if root.calc-modal-open: CalculatorModal {
+        width: parent.width;
+        height: parent.height;
+        display-text: root.calc-display;
+        expression-text: root.calc-expression;
+
+        key-pressed-btn(k) => { root.calc-key(k); }
+        apply-to-cash => { root.calc-apply-cash(); }
+        close-modal => { root.calc-modal-open = false; }
+    }
+
+    // Built-in Uzbek Calendar Date Picker Modal overlay
+    if root.calendar-modal-open: CalendarModal {
+        width: parent.width;
+        height: parent.height;
+        month-label: root.calendar-month-label;
+        selected-date: root.calendar-selected-date;
+        days: root.calendar-days;
+
+        prev-month => { root.calendar-nav-month(-1); }
+        next-month => { root.calendar-nav-month(1); }
+        pick-date(d) => { root.calendar-pick-date(d); }
+        pick-preset(days) => { root.calendar-pick-preset(days); }
+        clear-date => { root.calendar-clear-date(); }
+        close-modal => { root.calendar-modal-open = false; }
+    }
+
+    // Built-in Mobile QR Pairing Modal overlay
+    if root.qr-modal-open: QrPairingModal {
+        width: parent.width;
+        height: parent.height;
+        qr-image: root.qr-image;
+        mode: root.qr-mode;
+        address-label: root.qr-address-label;
+        status-text: root.qr-status-text;
+        server-ready: root.qr-server-ready;
+
+        select-mode(m) => { root.qr-select-mode(m); }
+        refresh-qr => { root.qr-refresh(); }
+        close-modal => { root.qr-modal-open = false; }
+    }
+
+    if root.cashop-open && root.is-authenticated: CashOpModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.workspace-height;
+        mode <=> root.cashop-mode;
+        reason <=> root.cashop-reason;
+        receiver <=> root.cashop-receiver;
+        field <=> root.cashop-field;
+        note <=> root.cashop-note;
+        amount-text: root.cashop-amount;
+        expected-text: root.cashop-expected;
+        after-text: root.cashop-after;
+        error-text: root.cashop-error;
+        receivers: root.cashop-receivers;
+        receiver-info: root.cashop-receiver-info;
+        receiver-name: root.cashop-receiver-name;
+        my-name: root.cashop-my-name;
+        my-after-text: root.cashop-my-after;
+        rec-expected-text: root.cashop-rec-expected;
+        rec-after-text: root.cashop-rec-after;
+        pin-length: root.cashop-pin-length;
+        app-version: root.app-version;
+        clock-text: root.clock-text;
+        key(k) => { root.cashop-key(k); }
+        confirm => { root.cashop-confirm(); }
+        cancel => { root.cashop-cancel(); }
+        mode-changed => { root.cashop-mode-changed(); }
+        request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
+    }
+
+    // K11: close the shift (Z report). Opened from the menu (tab 2) or from the sign-in dialog (K7).
+    if root.z-open && root.is-authenticated: ZCloseScreen {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.workspace-height;
+        sub-text: root.z-sub;
+        lines: root.z-lines;
+        expected-text: root.z-expected;
+        card-text: root.z-card;
+        debt-text: root.z-debt;
+        count-text: root.z-count;
+        warning-text: root.z-warning;
+        counted-text: root.z-counted;
+        diff-kind: root.z-diff-kind;
+        diff-text: root.z-diff-text;
+        reason <=> root.z-reason;
+        error-text: root.z-error;
+        keyboard-open: root.any-keyboard-open;
+        app-version: root.app-version;
+        clock-text: root.clock-text;
+        back-text: root.shift-modal-mode == 1 ? "Orqaga" : "Kassaga qaytish";
+        denom-open: root.z-denom-open;
+        denoms: root.shift-denoms;
+        denom-total: root.shift-total-text;
+        key(k) => { root.z-key(k); }
+        confirm => { root.z-confirm(); }
+        back => { root.z-back(); }
+        request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
+        open-denom => { root.z-open-denom(); }
+        denom-select(i) => { root.shift-denom-select(i); }
+        denom-key(k) => { root.shift-key(k); }
+        denom-apply => { root.z-denom-apply(); }
+        denom-cancel => { root.z-denom-open = false; }
+    }
+
+    // K12: close the forgotten shift of another cashier
+    if root.foreign-open && root.is-authenticated: ForeignCloseModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.workspace-height;
+        title: root.foreign-title;
+        sub-text: root.foreign-sub;
+        count-text: root.foreign-count;
+        expected-text: root.foreign-expected;
+        card-debt-text: root.foreign-card-debt;
+        closer-name: root.foreign-closer;
+        counted <=> root.foreign-counted;
+        amount <=> root.foreign-amount;
+        error-text: root.foreign-error;
+        app-version: root.app-version;
+        clock-text: root.clock-text;
+        confirm => { root.shift-foreign-confirm(); }
+        cancel => { root.foreign-open = false; root.keyboard-open = false; }
+        request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
+    }
+
+    if root.menu-open && !Theme.is-ombor && root.is-authenticated: KassaMenu {
+        current-tab: root.kassa-tab;
+        user-text: root.active-user + " · " + root.active-role-text;
+        go-tab(t) => { root.menu-open = false; root.kassa-tab = t; root.tab-changed(t); }
+        open-catalog => { root.menu-open = false; root.kassa-tab = 0; root.catalog-open = true; }
+        open-discount => { root.menu-open = false; root.kassa-tab = 0; root.mixed-open = true; }
+        reprint => { root.menu-open = false; root.reprint-last-receipt(); }
+        open-calculator => { root.menu-open = false; root.calc-modal-open = true; }
+        open-cashop => { root.menu-open = false; root.kassa-tab = 0; root.cashop-open-requested(); }
+        open-keyboard => { root.menu-open = false; root.open-os-keyboard(); }
+        refresh => { root.menu-open = false; root.refresh-clicked(); }
+        toggle-theme => { root.toggle-theme(); }
+        open-ombor-pin => {
+            root.menu-open = false;
+            root.pin-error = "";
+            root.pin-clear();
+            root.pin-modal-open = true;
+        }
+        cancel-check => { root.menu-open = false; root.cancel-check(); }
+        clear-basket => { root.menu-open = false; root.clear-cart(); }
+        lock => { root.menu-open = false; root.logout-owner(); }
+        dismiss => { root.menu-open = false; }
+    }
+
+    if root.mixed-open && !Theme.is-ombor && root.is-authenticated: MixedModal {
+        total-text: root.total-text;
+        cash-text: root.cash-text;
+        card-text: root.card-text;
+        debt-text: root.debt-text;
+        cash-auto: root.cash-auto;
+        pay-error: root.pay-error;
+        alloc-text: root.pay-alloc-text;
+        alloc-status: root.pay-alloc-status;
+        change-text: root.change-text;
+        active-pay: root.active-pay;
+        customers: root.mixed-customers;
+        customer-search(q) => { root.mixed-customer-search(q); }
+        request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
+        customer-name <=> root.customer-name;
+        customer-phone <=> root.customer-phone;
+        discount-input <=> root.discount-input;
+        debt-used: root.debt-input != "" || root.active-pay == 2;
+        select-pay(i) => { root.select-pay(i); }
+        pay-key(k) => { root.pay-key(k); }
+        pay-rest => { root.pay-rest(); }
+        pay-reset => { root.pay-reset(); }
+        discount-changed(v) => { root.discount-input-changed(v); }
+        confirm => { root.checkout-clicked(); }
+        cancel => { root.mixed-open = false; }
+    }
+
+    if root.shift-modal-mode > 0 && root.is-authenticated && !root.z-open: ShiftModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.workspace-height;
+        mode: root.shift-modal-mode;
+        staff-name: root.shift-modal-name;
+        staff-initial: root.shift-modal-initial;
+        app-version: root.app-version;
+        clock-text: root.clock-text;
+        error-text: root.shift-modal-error;
+        welcome-sub: root.shift-welcome-sub;
+        old-title: root.shift-old-title;
+        old-age: root.shift-old-age;
+        old-count: root.shift-old-count;
+        old-expected: root.shift-old-expected;
+        old-card-debt: root.shift-old-card-debt;
+        other-text: root.shift-other-text;
+        open-sub: root.shift-open-sub;
+        expected-text: root.shift-expected-text;
+        denoms: root.shift-denoms;
+        total-text: root.shift-total-text;
+        match-text: root.shift-match-text;
+        match-ok: root.shift-match-ok;
+        reason <=> root.shift-reason;
+        reason-needed: root.shift-reason-needed;
+        request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
+        key(k) => { root.shift-key(k); }
+        select-denom(i) => { root.shift-denom-select(i); }
+        confirm => { root.shift-confirm(); }
+        confirm-expected => { root.shift-confirm-expected(); }
+        close-old => { root.shift-close-old(); }
+        logout => { root.logout-owner(); }
+    }
+
+    // Trial / license dialog (sales stay blocked until a valid license; reports remain reachable)
+    if root.license-modal-open && root.is-authenticated: LicenseModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.workspace-height;
+        title: root.license-title;
+        status-text: root.license-status;
+        message: root.license-message;
+        busy: root.license-busy;
+        blocking: root.license-blocking;
+        device-text: root.license-device;
+        key-text <=> root.license-key-input;
+
+        activate => { root.license-activate(root.license-key-input); }
+        retry => { root.license-retry(); }
+        open-os-keyboard => { root.open-os-keyboard(); }
+        close-modal => { root.license-modal-open = false; root.keyboard-open = false; }
+    }
+
+    // Shop Owner Login / Create PIN / Quick PIN Unlock Screen (sits cleanly ABOVE keyboard when open!)
+    if !root.is-authenticated && !root.splash-visible: LoginScreen {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.workspace-height;
+        auth-stage: root.auth-stage;
+        auth-pin-length: root.auth-pin-length;
+        auth-pin-confirm-step: root.auth-pin-confirm-step;
+        owner-name <=> root.login-owner-name;
+        phone-number <=> root.login-phone;
+        password <=> root.login-password;
+        active-owner-display: root.active-user;
+        app-version: root.app-version;
+        error-text: root.login-error;
+        keyboard-open: root.any-keyboard-open;
+        activation-code: root.activation-code-hint;
+
+        open-os-keyboard => { root.open-os-keyboard(); }
+        print-code => { root.print-activation-code(); }
+        submit-login => { root.submit-login(); }
+        auth-pin-digit(d) => { root.auth-pin-digit(d); }
+        auth-pin-backspace => { root.auth-pin-backspace(); }
+        auth-pin-clear => { root.auth-pin-clear(); }
+        switch-to-login => { root.auth-switch-to-login(); }
+    }
+
+    // Built-in Instant 0ms POS Touch Keyboard + Numpad (works on 100% of inputs!)
+    if root.keyboard-open && !root.splash-visible: TouchKeyboard {
+        x: 0px;
+        y: parent.height - self.height;
+        width: parent.width;
+        numeric-mode <=> root.keyboard-numeric;
+
+        key-char(ch) => { root.kb-key-char(ch); }
+        backspace => { root.kb-backspace(); }
+        clear-field => { root.kb-clear(); }
+        enter-key => { root.kb-enter(); }
+        open-win-keyboard => { root.open-win-keyboard(); }
+        close-keyboard => { root.keyboard-open = false; }
+    }
+
+    // Update confirm card (owner): the program closes and opens again with the new version
+    if root.update-confirm-open && root.update-version != "": Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000099;
+        TouchArea { clicked => { root.update-confirm-open = false; } }
+        Rectangle {
+            width: 460px;
+            height: 238px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 18px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border;
+            TouchArea { }
+            VerticalLayout {
+                padding: 22px;
+                spacing: 10px;
+                Text { text: "Yangi versiya v" + root.update-version; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                Text { text: "Dastur yopilib, yangilanib, o'zi qayta ochiladi (1-2 daqiqa). Chek yoki smena ochiq bo'lsa, avval uni yakunlang."; font-size: 14px; color: Theme.k-text2; wrap: word-wrap; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 52px;
+                        border-radius: 14px;
+                        background: Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.update-confirm-open = false; } }
+                        Text { text: "Keyinroq"; font-size: 16px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 52px;
+                        border-radius: 14px;
+                        background: #047857;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.update-confirm-open = false; root.install-update(); } }
+                        Text { text: "Hozir yangilash"; font-size: 16px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+
+    // Lightweight Overlay (used ONLY for real background I/O: Backup / OTA Update)
+    if root.is-loading: LoadingOverlay {
+        width: parent.width;
+        height: parent.height;
+        message: root.loading-message;
+    }
+
+    // Fast Native Vector Splash Screen on Startup (< 450ms)
+    if root.splash-visible: SplashScreen {
+        width: parent.width;
+        height: parent.height;
+        progress: root.splash-progress;
+        status-text: root.splash-status;
+    }
+}

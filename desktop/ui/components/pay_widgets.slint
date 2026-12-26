@@ -1,0 +1,59 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "icons.slint";
+
+export component PayRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> placeholder: "0";
+    in property <bool> active: false;
+    in property <bool> auto: false;
+    in property <color> accent: Theme.kassa-accent;
+    callback clicked();
+    height: 44px;
+    border-radius: 10px;
+    background: root.active ? Theme.kassa-accent-soft : Theme.surface-subtle;
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? root.accent : Theme.border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px;
+        spacing: 8px;
+        Text { text: root.label; font-size: 13px; font-weight: 800; color: root.active ? root.accent : Theme.text-primary; vertical-alignment: center; width: 78px; }
+        Text {
+            horizontal-stretch: 1;
+            text: root.value != "" ? root.value : root.placeholder;
+            font-size: 18px; font-weight: 800;
+            color: root.value != "" ? Theme.text-primary : Theme.text-muted;
+            horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+        }
+        Text { text: "so'm"; font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; }
+    }
+}
+
+export component KeyBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent: false;
+    callback pressed-key();
+    min-height: 28px;
+    border-radius: 8px;
+    background: key-ta.pressed ? Theme.kassa-accent-soft : (root.accent ? Theme.surface-subtle : Theme.card-bg);
+    border-width: 1px;
+    border-color: Theme.border;
+    key-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pressed-key(); } }
+    if !(root.label == "⌫" || root.label == "back" || root.label == "<-"): Text { text: root.label; font-size: 17px; font-weight: 800; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+    if root.label == "⌫" || root.label == "back" || root.label == "<-": Icon { name: "backspace"; size: 24px; icon-color: Theme.text-primary; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+}
+
+export component ChipBtn inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 30px;
+    horizontal-stretch: 1;
+    border-radius: 15px;
+    background: Theme.card-bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text { text: root.label; font-size: 11px; font-weight: 800; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+}
+

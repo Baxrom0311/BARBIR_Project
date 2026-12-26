@@ -1,0 +1,2748 @@
+openapi: 3.1.0
+info:
+  title: BARIBR (Bari Biz!) Cloud Sync API
+  version: 1.0.0
+  description: |
+    Offline-first POS cloud backend. Desktop kassas and phones push an outbox of events and pull the other
+    devices' events (protocol v2, see docs/SYNC_PROTOCOL.md). All money is integer UZS, all quantities are
+    integer base units (dona; grams for weighed products).
+
+    **Auth.** Sync/data routes need `Authorization: Bearer <token>` where the token is either the legacy global
+    `SYNC_TOKEN` (shop `default`) or a per-shop sync token returned by the license endpoints (multi-shop stores
+    only). If the server has no `SYNC_TOKEN` configured, every authenticated route answers 503
+    `server token is not configured`. License admin routes use `Authorization: Bearer <LICENSE_ADMIN_TOKEN>`
+    (min 16 chars, else 503 `license_admin_disabled`).
+
+    **Middleware.** Every response may be gzip-compressed (`Accept-Encoding: gzip`, except OTA downloads);
+    request bodies may be sent `Content-Encoding: gzip`. CORS is open (`*`). A panic yields 500
+    `{"error":"internal server error"}`.
+
+    **Errors** are JSON `{"error": "<code>"}` unless stated otherwise.
+servers:
+  - url: /
+tags:
+  - name: AI
+    description: Receipt/waybill photo reading (chekdan kirim). Stateless, PostgreSQL only, monthly per-shop quota.
+  - name: Analytics
+    description: |
+      Product analytics ("Tahlil"): velocity, own sell-through cycle, relative status, ABC/XYZ, FIFO expiry-risk estimate,
+      price what-if and promotion candidates. Computed from the shop's own sales/intake history in PostgreSQL (501
+      `analytics_requires_postgresql` otherwise). Plan gating: `analytics_basic` (all endpoints) and `analytics_ai`
+      (`ai=1`); denied -> 403 `{"error":"plan_required","feature":"..."}` (everything is allowed until tariffs exist).
+      30 requests/min per shop (429 `rate_limited`). Results are cached 15 minutes per (shop, window).
+  - name: Shifts
+    description: |
+      Owner view of cashier shifts, forgotten shifts, cash handover (PostgreSQL only, 501 `shifts_require_postgresql`
+      otherwise). Same bearer auth as Analytics. `pin_hash` of staff is never returned.
+  - name: Sync
+    description: Outbox push, event pull, device registry, pairing.
+  - name: License
+    description: Public trial/activation/refresh (IP rate limited, 30 requests per minute per IP).
+  - name: Auth
+    description: Phone+password accounts; one account can own many shops. PostgreSQL only (501 `accounts_require_postgresql` otherwise).
+  - name: Web
+    description: |
+      Website cabinet API (baribiz.uz), cookie auth (`bz_web`). Same origin only: no CORS headers. Every POST/DELETE needs
+      `Content-Type: application/json` (else 415) and an allowed `Origin` (else 403 `bad_origin`). No response ever
+      carries a sync token. PostgreSQL only (501 `accounts_require_postgresql` otherwise).
+  - name: Dashboard
+    description: Owner read-only aggregates.
+  - name: Products
+    description: Product search/upsert and warehouse movements.
+  - name: Service
+    description: Telemetry and OTA updates.
+  - name: Admin
+    description: License administration (LICENSE_ADMIN_TOKEN).
+  - name: Health
+    description: Liveness and service index.
+security:
+  - shopToken: []
+paths:
+  /:
+    get:
+      tags: [Health]
+      summary: Service index
+      security: []
+      responses:
+        "200":
+          description: Service info with absolute endpoint URLs.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: {type: string, example: baribiz-server}
+                  status: {type: string, example: ok}
+                  version: {type: string, example: 1.0.0}
+                  base_url: {type: string}
+                  endpoints:
+                    type: object
+                    additionalProperties: {type: string}
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: The process runs and the database answers a ping (3 s limit). `version` is the build stamp (also sent as `X-Server-Version` on every response).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [ok, degraded], example: ok}
+                  service: {type: string, example: baribiz-server}
+                  version: {type: string, example: 1.0.0-dev}
+                  storage: {type: string, description: Store engine name, or "none"}
+                  db_status: {type: string, enum: [ok, down]}
+                  uptime_sec: {type: integer, format: int64}
+        "503":
+          description: The database does not answer (`status` degraded, `db_status` down).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: degraded}
+                  db_status: {type: string, example: down}
+  /pair:
+    get:
+      tags: [Sync]
+      summary: Mobile pairing QR page (HTML)
+      description: |
+        Shown without auth only to a direct loopback request (never behind a proxy, no forwarding headers,
+        Host is localhost/127.0.0.1/::1). Otherwise needs `Authorization: Bearer <token>`; the token is never
+        accepted as a query parameter.
+      security:
+        - {}
+        - shopToken: []
+      responses:
+        "200":
+          description: HTML page with a QR code of the `baribiz://pair?...` URI.
+          content:
+            text/html: {schema: {type: string}}
+        "403":
+          description: Not loopback and no valid Bearer token (plain-text Uzbek message).
+          content:
+            text/plain: {schema: {type: string}}
+        "500":
+          description: QR generation failed (plain text).
+          content:
+            text/plain: {schema: {type: string}}
+  /api/v1/pairing:
+    get:
+      tags: [Sync]
+      summary: Pairing payload for a phone
+      description: Returns the caller's shop token (per-shop token, or legacy SYNC_TOKEN for shop `default`).
+      responses:
+        "200":
+          description: Pairing data.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PairingPayload"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/sync/push:
+    post:
+      tags: [Sync]
+      summary: Push outbox events
+      description: |
+        Idempotent per event id. Only ids in `accepted_ids` are synced; `rejected_ids` are permanently
+        malformed and must be parked, anything else is retried. Max 500 events and 4 MB (decompressed) per
+        request. `X-Device-ID` (or body `device_id`) registers the caller in the shop device registry
+        (max 20 devices per shop).
+
+        When the server runs with `LICENSE_ENFORCE_SYNC=true`, `X-License-Token` and `X-Device-Fingerprint`
+        are mandatory for desktops (phones with ids starting `mob-` / `baribiz-mob` only need the shop token).
+        Missing or invalid licence gives 402 `license_required`.
+
+        Event types and payloads are described in the `EventType` schema.
+      parameters:
+        - {$ref: "#/components/parameters/DeviceId"}
+        - {$ref: "#/components/parameters/KassaNo"}
+        - {$ref: "#/components/parameters/AppVersion"}
+        - {$ref: "#/components/parameters/LicenseToken"}
+        - {$ref: "#/components/parameters/DeviceFingerprint"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SyncPushRequest"}
+      responses:
+        "200":
+          description: Batch processed (an empty batch returns processed 0).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SyncPushResponse"}
+        "400":
+          description: "`invalid json payload`, `invalid gzip body` or `invalid_device_id`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "402": {$ref: "#/components/responses/LicenseRequired"}
+        "409": {$ref: "#/components/responses/TooManyDevices"}
+        "413":
+          description: "`too_many_events` (over 500 events) or body over 4 MB."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "500":
+          description: "`sync processing failed`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+  /api/v1/sync/pull:
+    get:
+      tags: [Sync]
+      summary: Pull other devices' events (protocol v2)
+      description: |
+        Events of the caller's shop with `seq > cursor`, ordered by `seq`, never including the caller's own
+        device id. `cursor=0` replays the whole history. If a stored cursor exceeds `latest_seq` the server log
+        was reset and the client must restart from 0.
+      parameters:
+        - {$ref: "#/components/parameters/DeviceIdRequired"}
+        - {$ref: "#/components/parameters/KassaNo"}
+        - {$ref: "#/components/parameters/AppVersion"}
+        - {$ref: "#/components/parameters/LicenseToken"}
+        - {$ref: "#/components/parameters/DeviceFingerprint"}
+        - name: cursor
+          in: query
+          schema: {type: integer, format: int64, minimum: 0, default: 0}
+        - name: limit
+          in: query
+          description: Default 200 when omitted; values above 500 are clamped by the store.
+          schema: {type: integer}
+      responses:
+        "200":
+          description: Page of events.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PullResponse"}
+        "400":
+          description: "`device_id_required`, `invalid_device_id`, `invalid_cursor` or `invalid_limit`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "402": {$ref: "#/components/responses/LicenseRequired"}
+        "409": {$ref: "#/components/responses/TooManyDevices"}
+        "500":
+          description: "`sync processing failed`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+  /api/v1/restore/snapshot:
+    get:
+      tags: [Sync]
+      summary: Paginated export of the shop's state, for a new or reinstalled kassa
+      description: |
+        Keyset-paginated export of one section of the caller's shop. `sales` and `shifts` are filtered by
+        `kassa_no` (required for those two; rows whose kassa is unknown have `kassa_no` 0). Items mirror the sync
+        event payloads, so the desktop can reuse its parsers. `customers` / `suppliers` interleave two shapes told
+        apart by `record`: parties first (`customer` / `supplier`, `debt_uzs` = server balance), then their ledger
+        lines (`customer_debt_tx` / `supplier_tx`, in the push payload shape plus `delta_uzs`). Answers 501
+        `restore_unsupported` on the single-shop JSON store.
+      parameters:
+        - {$ref: "#/components/parameters/DeviceIdRequired"}
+        - {$ref: "#/components/parameters/KassaNo"}
+        - {$ref: "#/components/parameters/AppVersion"}
+        - {$ref: "#/components/parameters/LicenseToken"}
+        - {$ref: "#/components/parameters/DeviceFingerprint"}
+        - name: section
+          in: query
+          required: true
+          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops]}
+        - name: kassa_no
+          in: query
+          description: Required for `sales`, `shifts` and `cash_ops` (0..999).
+          schema: {type: integer}
+        - name: cursor
+          in: query
+          description: Opaque `next_cursor` of the previous page; omit for the first page.
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: Default 200, at most 500 (larger values are clamped).
+          schema: {type: integer, minimum: 1}
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SnapshotPage"}
+        "400":
+          description: "`device_id_required`, `invalid_device_id`, `invalid_section`, `kassa_no_required`, `invalid_kassa_no`, `invalid_cursor` or `invalid_limit`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "402": {$ref: "#/components/responses/LicenseRequired"}
+        "409": {$ref: "#/components/responses/TooManyDevices"}
+        "500":
+          description: "`snapshot failed`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501":
+          description: "`restore_unsupported` (single-shop JSON store)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+  /api/v1/devices:
+    get:
+      tags: [Sync]
+      summary: List the shop's devices (kassas and phones)
+      responses:
+        "200":
+          description: Device registry.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  devices:
+                    type: array
+                    items: {$ref: "#/components/schemas/Device"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/telemetry/crash:
+    post:
+      tags: [Service]
+      summary: Upload crash/error reports
+      description: |
+        Body is either one `CrashReport` (requires non-empty `message`) or a batch `{device_id, reports[]}`.
+        Missing id/device_id/level/title/occurred_at are filled by the server (device from `X-Device-ID`).
+        Body capped at 1 MB. Alerts the Telegram bot for `crash`/`error` levels of the default shop.
+      parameters:
+        - {$ref: "#/components/parameters/DeviceId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: "#/components/schemas/CrashReport"}
+                - {$ref: "#/components/schemas/CrashBatchRequest"}
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CrashBatchResponse"}
+        "400":
+          description: "`invalid body` or `invalid crash report payload`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500":
+          description: "`failed to store crash report`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/telemetry/crashes:
+    get:
+      tags: [Service]
+      summary: List stored crash reports
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, default: 50}
+      responses:
+        "200":
+          description: Crash reports.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/CrashReport"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500":
+          description: "`failed to list crash reports`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/updates/latest:
+    get:
+      tags: [Service]
+      summary: Latest POS release manifest
+      description: Read from `<UpdatesDir>/latest.json` or the `POS_*` environment variables.
+      responses:
+        "200":
+          description: Manifest.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UpdateManifest"}
+        "204":
+          description: No self-hosted update published (the POS falls back to GitHub Releases).
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/updates/download/{filename}:
+    get:
+      tags: [Service]
+      summary: Download an OTA binary
+      description: Served from UpdatesDir; never gzip-compressed; supports Range.
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: The binary.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "400":
+          description: Invalid filename (plain text).
+          content:
+            text/plain: {schema: {type: string}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: UpdatesDir not configured or file not found (plain text).
+          content:
+            text/plain: {schema: {type: string}}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/shifts:
+    get:
+      tags: [Shifts]
+      summary: Shifts of the shop, newest first
+      description: |
+        Ordered by `shift_number` desc, then `opened_at` desc, then id (keyset pagination through `cursor`).
+        `status`: `open`, `closed`, `pending` (closed, handover pending), `forgotten` (open >= 14 h or opened on an earlier
+        Tashkent day) or `attention` (any of forgotten / pending / big_diff / uncounted). `from` (inclusive) and `to`
+        (exclusive) filter on `opened_at`. `cashier` is a case-insensitive exact match.
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [open, closed, pending, forgotten, attention]}}
+        - {name: cashier, in: query, schema: {type: string}}
+        - {name: kassa_no, in: query, schema: {type: integer, minimum: 0, maximum: 999}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: cursor, in: query, description: "Opaque `next_cursor` of the previous page.", schema: {type: string}}
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shifts: {type: array, items: {$ref: "#/components/schemas/ShiftView"}}
+                  next_cursor: {type: [string, "null"]}
+        "400":
+          description: "`invalid_status | invalid_params | invalid_cursor`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501": {$ref: "#/components/responses/ShiftsNotPostgres"}
+  /api/v1/shifts/summary:
+    get:
+      tags: [Shifts]
+      summary: Counters for the owner's shift badges
+      description: |
+        `big_diff`: closed shifts of the last 14 days with `abs(cash_diff) >= big_diff_threshold`. `uncounted`: closed
+        shifts with `counted=false` whose handover is not accepted yet.
+      responses:
+        "200":
+          description: Counters.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pending_handover: {type: integer}
+                  forgotten_open: {type: integer}
+                  big_diff: {type: integer}
+                  uncounted: {type: integer}
+                  big_diff_threshold: {type: integer, format: int64}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501": {$ref: "#/components/responses/ShiftsNotPostgres"}
+  /api/v1/shifts/{id}:
+    get:
+      tags: [Shifts]
+      summary: One shift with its cash operations
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: The shift.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ShiftView"
+                  - type: object
+                    properties:
+                      cash_ops: {type: array, items: {$ref: "#/components/schemas/CashOp"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: "`shift_not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/ShiftsNotPostgres"}
+  /api/v1/shifts/{id}/accept:
+    post:
+      tags: [Shifts]
+      summary: The owner takes the cash of a closed shift over
+      description: |
+        Only a closed shift with `handover_status = pending` can be accepted. Sets `handover_status = accepted`,
+        `handover_cash`, `handover_at`, `handover_by` and appends a `handover_accept` event (`source: mobile`) to the
+        pull log so every kassa applies it.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [received_cash]
+              properties:
+                received_cash: {type: integer, format: int64, minimum: 0}
+                accepted_by: {type: string, description: "Optional display name; default `Egasi (telefon)`."}
+      responses:
+        "200":
+          description: The updated shift.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShiftView"}
+        "400":
+          description: "`invalid_amount` (missing, negative or not a number)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: "`shift_not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "409":
+          description: "`shift_not_pending`: the shift is open, already accepted or has no handover."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/ShiftsNotPostgres"}
+  /api/v1/dashboard/today:
+    get:
+      tags: [Dashboard]
+      summary: Today's totals
+      responses:
+        "200":
+          description: Summary.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TodaySummary"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/dashboard/low-stock:
+    get:
+      tags: [Dashboard]
+      summary: Products at or below their minimum stock
+      responses:
+        "200":
+          description: Products.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Product"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/dashboard/debts:
+    get:
+      tags: [Dashboard]
+      summary: Supplier and customer debt totals
+      responses:
+        "200":
+          description: Debts.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DebtSummary"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/dashboard/stats:
+    get:
+      tags: [Dashboard]
+      summary: Server statistics
+      responses:
+        "200":
+          description: Stats.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ServerStats"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/ai/receipt:
+    post:
+      tags: [AI]
+      summary: Read a receipt or supplier waybill from 1-3 photos
+      description: |
+        Sends the photos to an external vision model and returns a DRAFT: validated lines with `flags`, receipt
+        `checks`, Uzbek `warnings` and up to 3 product `matches` per line from THIS shop's catalog. It never changes
+        stock; the human reviews and approves through the normal intake path. Validation is done by the server, not by
+        the model. Nothing is stored: images and receipt content are neither saved nor logged; only a per-shop monthly
+        scan counter and token totals are kept. A scan is counted only when the provider call succeeded.
+
+        Limits: 1..3 images (JPEG, PNG or WebP, checked by magic bytes), each at most `AI_MAX_IMAGE_BYTES` (default
+        8 MiB) decoded, request body at most 20 MiB, 6 requests/min per shop, monthly quota `AI_FREE_MONTHLY_LIMIT`
+        (default 10, calendar month Asia/Tashkent). A provider call may take up to ~70 s (retry on 5xx/timeout).
+
+        Line `flags`: `line_math`, `qty_missing`, `price_missing`, `unit_unknown`, `low_confidence`, `name_missing`,
+        `negative_value`, `absurd_value`. `unit` is `dona|kg|litr|blok|boshqa`. For a matched product with
+        `is_weighed` the client converts kg to grams. Errors: `400 invalid_image | too_many_images | image_too_large | ai_consent_required`,
+        `429 ai_quota_exceeded` (with `usage`) or `429 rate_limited` (+ `Retry-After`), `501 ai_requires_postgresql`,
+        `502 ai_provider_failed`, `503 ai_not_configured | ai_busy` (+ `Retry-After`), `504 ai_timeout`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [images, consent]
+              properties:
+                consent:
+                  type: string
+                  description: |
+                    Versioned consent token (`ai-v1`, `ai-v2`, ...) recorded by the client after showing the user that the
+                    photo is sent to an external AI provider. Missing or not starting with `ai-v` -> 400 `ai_consent_required`
+                    and nothing is sent to the provider.
+                images:
+                  type: array
+                  minItems: 1
+                  maxItems: 3
+                  items:
+                    type: object
+                    required: [data_base64]
+                    properties:
+                      mime: {type: string, enum: [image/jpeg, image/png, image/webp], description: Informational; the real type is detected from the bytes.}
+                      data_base64: {type: string, description: Standard base64 of the image file (a data-URL prefix is tolerated).}
+      responses:
+        "200":
+          description: Validated draft.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AIReceipt"}
+        "400":
+          description: "`invalid_image`, `too_many_images` or `image_too_large`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429":
+          description: "`ai_quota_exceeded` (body also carries `usage`) or `rate_limited` (with `Retry-After`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  usage: {$ref: "#/components/schemas/AIUsage"}
+        "501":
+          description: "`ai_requires_postgresql`: the single-shop JSON store has no usage counter."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "502":
+          description: "`ai_provider_failed` (provider error or unusable output; provider text is never returned)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503":
+          description: "`ai_not_configured` (no provider key) or `ai_busy` (provider rate limited, `Retry-After`)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "504":
+          description: "`ai_timeout`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/ai/usage:
+    get:
+      tags: [AI]
+      summary: AI scan usage of the current month
+      responses:
+        "200":
+          description: Usage block plus whether the server has a provider configured.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/AIUsage"
+                  - type: object
+                    properties:
+                      configured: {type: boolean}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501":
+          description: "`ai_requires_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/ai/assistant/status:
+    get:
+      tags: [AI]
+      summary: AI assistant (owner chat) availability and today's usage
+      description: "`enabled` is true only when the server has `AI_ASSISTANT_ENABLED=true` and an AI provider key. Keys are never returned."
+      responses:
+        "200":
+          description: Status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, daily_limit, used_today]
+                properties:
+                  enabled: {type: boolean}
+                  daily_limit: {type: integer}
+                  used_today: {type: integer}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /api/v1/ai/assistant:
+    post:
+      tags: [AI]
+      summary: Ask the AI assistant (proposes actions, never executes them)
+      description: |
+        Answers in Uzbek (Latin) using only the supplied `context`. Proposed `actions` are validated (known tool, product id
+        present in the context, whole numbers in range, price change at most 10x) and invalid ones are dropped; the desktop
+        shows the rest for confirmation. Text is stripped of control characters and treated as data. Limits: 12 requests/min
+        per shop (`429 rate_limited`), `AI_ASSISTANT_DAILY_LIMIT` per shop and day (`429 assistant_daily_limit`, default 60);
+        only answered requests count.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messages, context, consent]
+              properties:
+                consent: {type: string, description: "Versioned AI consent, e.g. `ai-v1`."}
+                messages:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  description: The last message must have role `user`.
+                  items:
+                    type: object
+                    required: [role, content]
+                    properties:
+                      role: {type: string, enum: [user, assistant]}
+                      content: {type: string, maxLength: 2000}
+                context:
+                  type: object
+                  properties:
+                    now: {type: string, format: date-time}
+                    shop_name: {type: string}
+                    today:
+                      type: object
+                      properties:
+                        sales_total: {type: integer}
+                        sales_count: {type: integer}
+                        cash: {type: integer}
+                        card: {type: integer}
+                        debt: {type: integer}
+                    products:
+                      type: array
+                      maxItems: 80
+                      items:
+                        type: object
+                        properties:
+                          id: {type: string}
+                          name: {type: string}
+                          barcode: {type: string}
+                          stock_text: {type: string}
+                          sale_price: {type: integer}
+                          cost_price: {type: integer}
+                          sold_30d: {type: integer}
+                          status: {type: string, enum: [normal, low, out, dead, expiry]}
+      responses:
+        "200":
+          description: Reply and validated action proposals.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reply, actions, usage]
+                properties:
+                  reply: {type: string}
+                  actions:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, tool, args, summary]
+                      properties:
+                        id: {type: string, format: uuid}
+                        tool: {type: string, enum: [set_sale_price, record_intake, record_writeoff]}
+                        args:
+                          type: object
+                          description: |
+                            `set_sale_price{product_id,new_price_uzs}`, `record_intake{product_id,units,unit_cost_uzs,supplier_name?}`,
+                            `record_writeoff{product_id,units,reason}`.
+                        summary: {type: string}
+                  usage:
+                    type: object
+                    properties:
+                      used_today: {type: integer}
+                      daily_limit: {type: integer}
+        "400":
+          description: "`invalid_request|ai_consent_required|invalid_messages|too_many_messages|message_too_long|invalid_context|too_many_products`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403":
+          description: "`plan_required`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "429":
+          description: "`rate_limited` or `assistant_daily_limit` (with `usage`)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "502":
+          description: "`ai_provider_failed`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503":
+          description: "`assistant_disabled` or `ai_busy`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "504":
+          description: "`ai_timeout`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/analytics/products:
+    get:
+      tags: [Analytics]
+      summary: Per-product analytics (paged)
+      description: |
+        Every active product of the shop with its metrics. All numbers are computed deterministically in code from the
+        shop's sales (unit_cost snapshots), intakes, write-offs, adjustments and audits. Quantities are in DISPLAY units
+        (`dona`, or `kg` for weighed products); money is whole so'm (per kg for weighed products).
+
+        `status` is judged against the product's OWN cycle: `fast | normal | slow | stagnant | dead | insufficient_data`
+        (fewer than 5 sale days or 14 available days -> `insufficient_data`, no advice). Velocity is measured over days the
+        product was in stock only (a stock-out day is not a zero-demand day).
+      parameters:
+        - {$ref: "#/components/parameters/AnalyticsWindow"}
+        - name: sort
+          in: query
+          schema: {type: string, enum: [profit, revenue, velocity, stock_value, cover, margin, cycle, days_since_last_sale, name], default: profit}
+        - name: order
+          in: query
+          schema: {type: string, enum: [asc, desc]}
+          description: Default `desc` (`asc` for `name` and `cover`). Products without a value for the sort key come last.
+        - name: status
+          in: query
+          description: Comma separated statuses to keep.
+          schema: {type: string}
+        - name: q
+          in: query
+          description: Case-insensitive name substring.
+          schema: {type: string}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        "200":
+          description: A page of product analyses (weekday profile and promo what-if ranges are only in the detail call).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  window_days: {type: integer}
+                  generated_at: {type: string, format: date-time}
+                  total: {type: integer}
+                  limit: {type: integer}
+                  offset: {type: integer}
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/ProductAnalysis"}
+        "400": {$ref: "#/components/responses/AnalyticsBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/PlanRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "501": {$ref: "#/components/responses/AnalyticsNotPostgres"}
+  /api/v1/analytics/products/{id}:
+    get:
+      tags: [Analytics]
+      summary: Full analytics of one product
+      description: Adds the weekday profile (only with enough data), the expiry-risk evidence, the promotion band with its what-if ranges and this product's insights.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {$ref: "#/components/parameters/AnalyticsWindow"}
+      responses:
+        "200":
+          description: Detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  window_days: {type: integer}
+                  generated_at: {type: string, format: date-time}
+                  product: {$ref: "#/components/schemas/ProductAnalysis"}
+                  insights:
+                    type: array
+                    items: {$ref: "#/components/schemas/AnalyticsInsight"}
+        "400": {$ref: "#/components/responses/AnalyticsBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/PlanRequired"}
+        "404":
+          description: "`not_found` (also for another shop's product id)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "501": {$ref: "#/components/responses/AnalyticsNotPostgres"}
+  /api/v1/analytics/insights:
+    get:
+      tags: [Analytics]
+      summary: Typed insights with evidence (optionally an AI narrative)
+      description: |
+        Insights are template based (Uzbek text) and ordered by severity, then estimated so'm impact. Types:
+        `reorder_soon`, `overstock`, `stagnant`, `dead_stock`, `expiry_risk`, `promo_candidate`, `margin_leak`,
+        `price_whatif_opportunity`, `data_gap`. Each has evidence numbers, a severity (`info|warning|critical`) and a
+        confidence (`low|medium|high`). Products with `insufficient_data` never get advice, only `data_gap` notes.
+
+        `ai=1` adds `narrative`: a short Uzbek summary plus prioritized actions written by an AI model from the computed
+        FACTS only. A strict verifier in code discards the AI text if any number in it is not among the facts (then the
+        deterministic template narrative is returned). AI off, failing, over quota or not in the plan degrades silently:
+        `narrative.source = "template"` and `narrative.ai_status` says why (`disabled | quota_exceeded | failed |
+        verification_failed | plan_required`). The call may first classify up to 120 product NAMES (cached per product, used
+        for the expiry-risk class). AI calls count against a separate monthly counter (`ai_text_calls`,
+        default 100 per shop), not against the receipt-scan quota. No consent field is needed.
+
+        PRIVACY: to the external AI provider go only product names (classifier) and aggregated numeric facts with short
+        product names (narrative). No photos, receipts, customers, phone numbers, supplier names or product ids. Nothing
+        is stored at the provider by us; the classification (name hash, class, category) is cached in our database.
+      parameters:
+        - {$ref: "#/components/parameters/AnalyticsWindow"}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - name: type
+          in: query
+          description: Comma separated insight types to keep.
+          schema: {type: string}
+        - name: ai
+          in: query
+          schema: {type: string, enum: ["0", "1"], default: "0"}
+      responses:
+        "200":
+          description: Insights.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  window_days: {type: integer}
+                  generated_at: {type: string, format: date-time}
+                  total: {type: integer, description: Matching insights before `limit`.}
+                  insights:
+                    type: array
+                    items: {$ref: "#/components/schemas/AnalyticsInsight"}
+                  summary: {$ref: "#/components/schemas/AnalyticsSummary"}
+                  narrative: {$ref: "#/components/schemas/AnalyticsNarrative"}
+        "400": {$ref: "#/components/responses/AnalyticsBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/PlanRequired"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "501": {$ref: "#/components/responses/AnalyticsNotPostgres"}
+  /api/v1/analytics/whatif:
+    get:
+      tags: [Analytics]
+      summary: Price what-if (ranges, never a promise)
+      description: |
+        Estimates units/day, revenue/day and profit/day at a proposed price as RANGES with a confidence label and the list
+        of assumptions. The elasticity comes from the product's own price history only when it has at least 3 price levels
+        with at least 7 selling days each (log-log regression, 95% interval); otherwise a wide category prior is used
+        (`source = category_prior`, confidence `low`). Refuses (`status = insufficient_data`) when the product has fewer
+        than 5 sale days or 14 available days, and (`out_of_range`) when the price is more than 50% away from the current one.
+        Always HTTP 200 for a known product: read `status`.
+      parameters:
+        - {name: product_id, in: query, required: true, schema: {type: string}}
+        - name: price
+          in: query
+          required: true
+          description: Proposed sale price in so'm (per kg for weighed products), positive integer.
+          schema: {type: integer, minimum: 1}
+        - {$ref: "#/components/parameters/AnalyticsWindow"}
+      responses:
+        "200":
+          description: What-if result.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WhatIfResult"}
+        "400": {$ref: "#/components/responses/AnalyticsBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/PlanRequired"}
+        "404":
+          description: "`not_found`: no such active product in this shop."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "501": {$ref: "#/components/responses/AnalyticsNotPostgres"}
+  /api/v1/products:
+    get:
+      tags: [Products]
+      summary: Search / list products (keyset paging)
+      description: |
+        Active products ordered by `(name, id)`. `limit` defaults to 200 and is honoured up to 2000. A full page
+        (`len == limit`) may have a successor: its cursor is in the `X-Next-Cursor` response header (absent on
+        the last page). Pass it back as `after` to get the next page; stop when the header is missing. The body
+        stays a plain JSON array; `envelope=1` returns `{"items": [...], "next": "<cursor or empty>"}` instead.
+      parameters:
+        - name: q
+          in: query
+          description: Name / barcode query; empty lists all.
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: Page size, 1..2000 (larger values are clamped to 2000; missing or invalid means 200).
+          schema: {type: integer, default: 200, maximum: 2000}
+        - name: after
+          in: query
+          description: Opaque cursor from the previous page (`X-Next-Cursor`). An invalid one answers 400 `invalid_cursor`.
+          schema: {type: string}
+        - name: envelope
+          in: query
+          description: "`1` wraps the page as `{items, next}`."
+          schema: {type: string, enum: ["1"]}
+      responses:
+        "200":
+          description: Products.
+          headers:
+            X-Next-Cursor:
+              description: Cursor of the next page (only when the page is full).
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Product"}
+        "400":
+          description: Invalid `after` cursor (`invalid_cursor`).
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+    post:
+      tags: [Products]
+      summary: Create or update a product
+      description: |
+        Wraps a `product_upsert` event. `name` and `barcode` are required. `stock_qty` is ignored (stock moves
+        only through events). An omitted `cost_price` / `is_active` keeps the stored value (new product:
+        is_active true). Defaults: id `prod-<base36 time>`, category `Ichimliklar`, pack_qty 1.
+        Returns the stored product (the barcode may resolve to an existing product id, and a `sku` that another
+        active product already owns comes back with the first free suffix, e.g. `879-2`; see SYNC_PROTOCOL.md "SKU rule").
+        Conflict rule: the newer `updated_at` wins; a REST edit is stamped with the server time.
+      parameters:
+        - {$ref: "#/components/parameters/DeviceId"}
+        - {$ref: "#/components/parameters/KassaNo"}
+        - {$ref: "#/components/parameters/AppVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Product"}
+      responses:
+        "200":
+          description: Stored product.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Product"}
+        "400":
+          description: "`invalid product json`, `name and barcode are required` or `invalid_device_id`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/TooManyDevices"}
+        "422":
+          description: "`product_rejected` (the store refused the event, e.g. is_weighed change on a product with history)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+  /api/v1/movements:
+    get:
+      tags: [Products]
+      summary: Warehouse movement ledger
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, default: 50}
+      responses:
+        "200":
+          description: Movements, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/WarehouseMovement"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/license/trial:
+    post:
+      tags: [License]
+      summary: Start (or resume) the 15-day trial
+      description: Public, per-IP rate limited. Body max 8 KB. `key` is ignored.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LicenseRequest"}
+      responses:
+        "200": {$ref: "#/components/responses/LicenseResult"}
+        "400": {$ref: "#/components/responses/LicenseError"}
+        "403": {$ref: "#/components/responses/LicenseError"}
+        "404": {$ref: "#/components/responses/LicenseError"}
+        "402": {$ref: "#/components/responses/LicenseError"}
+        "409": {$ref: "#/components/responses/LicenseError"}
+        "429": {$ref: "#/components/responses/LicenseError"}
+        "500": {$ref: "#/components/responses/LicenseError"}
+        "503": {$ref: "#/components/responses/LicenseError"}
+  /api/v1/license/activate:
+    post:
+      tags: [License]
+      summary: Activate a license key on this device
+      description: Public, per-IP rate limited. May bind a new device (409 `device_limit` when full).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LicenseRequest"}
+      responses:
+        "200": {$ref: "#/components/responses/LicenseResult"}
+        "400": {$ref: "#/components/responses/LicenseError"}
+        "402": {$ref: "#/components/responses/LicenseError"}
+        "403": {$ref: "#/components/responses/LicenseError"}
+        "404": {$ref: "#/components/responses/LicenseError"}
+        "409": {$ref: "#/components/responses/LicenseError"}
+        "429": {$ref: "#/components/responses/LicenseError"}
+        "500": {$ref: "#/components/responses/LicenseError"}
+        "503": {$ref: "#/components/responses/LicenseError"}
+  /api/v1/license/refresh:
+    post:
+      tags: [License]
+      summary: Refresh the license token of an already activated device
+      description: Same body and errors as activate, but never binds a new device (403 `not_activated`).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LicenseRequest"}
+      responses:
+        "200": {$ref: "#/components/responses/LicenseResult"}
+        "400": {$ref: "#/components/responses/LicenseError"}
+        "402": {$ref: "#/components/responses/LicenseError"}
+        "403": {$ref: "#/components/responses/LicenseError"}
+        "404": {$ref: "#/components/responses/LicenseError"}
+        "409": {$ref: "#/components/responses/LicenseError"}
+        "429": {$ref: "#/components/responses/LicenseError"}
+        "500": {$ref: "#/components/responses/LicenseError"}
+        "503": {$ref: "#/components/responses/LicenseError"}
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Create an account or link the caller's shop to an existing one
+      description: |
+        Needs a per-shop sync token (the legacy SYNC_TOKEN shop `default` is rejected with 400 `shop_not_supported`).
+        Unknown phone creates the account (argon2id hash); a known phone needs the right password. Linking the same
+        shop again is idempotent (a non-empty `store_name` updates the name). Wrong password counts toward the
+        login rate limit. Errors: 400 `invalid_phone` / `invalid_password` / `invalid_store_name` /
+        `shop_not_supported`, 401 `invalid_credentials`, 429 `too_many_attempts` (Retry-After), 501
+        `accounts_require_postgresql`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, password]
+              properties:
+                phone: {type: string, description: "Normalized server-side to +998 and 9 digits; spaces and dashes accepted.", example: "+998901234567"}
+                password: {type: string, minLength: 8, maxLength: 128}
+                store_name: {type: string, maxLength: 80}
+      responses:
+        "200":
+          description: Account and all its linked shops.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account_id: {type: string}
+                  phone: {type: string}
+                  shops:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        shop_id: {type: string}
+                        store_name: {type: string}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "401": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in with phone and password, list the account's shops with sync tokens
+      description: |
+        Public. Unknown phone and wrong password are indistinguishable (401 `invalid_credentials`). Attempts are
+        reserved BEFORE the password is checked: max 5 per (phone, client) and 30 per phone and 20 per client per
+        15 minutes (IPv6 clients count by /64), then 429 `too_many_attempts` with `Retry-After`. Password hashing is
+        limited to 4 concurrent operations: 503 `busy` + `Retry-After: 2` when saturated. Each returned shop token
+        is a NEW per-device session token (`sync_token` field unchanged); 409 `too_many_devices` when every shop is
+        at 20 active devices.
+        Revoked, expired or blocked shops are omitted from `shops`. `sync_url` is the server's configured public
+        base URL. 400 `invalid_phone`, 501 `accounts_require_postgresql`, 503 `license_not_configured`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, password]
+              properties:
+                phone: {type: string, example: "+998901234567"}
+                password: {type: string}
+                device_id: {type: string, description: "Optional; a random one is generated when absent."}
+                device_name: {type: string, description: "Optional, max 60 chars; defaults to Qurilma."}
+                kind: {type: string, enum: [pos, phone], description: "Optional session kind."}
+      responses:
+        "200":
+          description: Phone and active shops.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  phone: {type: string}
+                  shops:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        shop_id: {type: string}
+                        store_name: {type: string}
+                        sync_url: {type: string}
+                        sync_token: {type: string}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "401": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+        "503": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/signup:
+    post:
+      tags: [Auth]
+      summary: Create an account and a new trial shop (server-minted)
+      description: |
+        Public. Creates the account and a brand-new trial shop atomically; the shop id is opaque. Phone already
+        registered: 409 `phone_taken` (log in instead). Max 5 signups per client IP and 3 per phone per hour,
+        then 429 `too_many_attempts` with `Retry-After`. Response is shaped like login.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, password, store_name]
+              properties:
+                phone: {type: string, example: "+998901234567"}
+                password: {type: string, minLength: 8, maxLength: 128}
+                store_name: {type: string, minLength: 2, maxLength: 80}
+                device_id: {type: string, description: "Optional; a random one is generated when absent."}
+                device_name: {type: string, description: "Optional, max 60 chars; defaults to Qurilma."}
+                kind: {type: string, enum: [pos, phone], description: "Optional session kind."}
+      responses:
+        "200":
+          description: Phone and the new shop with its sync token.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  phone: {type: string}
+                  shops:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        shop_id: {type: string}
+                        store_name: {type: string}
+                        sync_url: {type: string}
+                        sync_token: {type: string}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "409": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+        "500": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+        "503": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/link/offer:
+    post:
+      tags: [Auth]
+      summary: Create a single-use 45 s device-link code for this shop
+      description: |
+        Requires the shop Bearer token and an `X-Device-ID` header (400 `device_id_required` otherwise). The code
+        has 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`. At most 5 live codes per shop (oldest dropped).
+        Codes are held in memory (single server instance).
+      parameters:
+        - {name: X-Device-ID, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: The code and a QR payload.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {type: string, example: "ABCD2345"}
+                  qr: {type: string, example: "baribiz://link?c=ABCD2345&u=https%3A%2F%2Fsync.example"}
+                  expires_in: {type: integer, example: 45}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "401": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/link/claim:
+    post:
+      tags: [Auth]
+      summary: Exchange a link code for the shop's sync credentials
+      description: |
+        Public. The code is case-insensitive; spaces and dashes are ignored. It is single use. Unknown, expired,
+        used or revoked-shop codes all give 404 `invalid_or_expired`. Max 10 attempts per client IP per minute
+        and 60 per hour, then 429 `too_many_attempts` with `Retry-After`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string, example: "abcd-2345"}
+                device_id: {type: string, description: "Optional; a random one is generated when absent."}
+                device_name: {type: string, description: "Optional, max 60 chars; defaults to Qurilma."}
+                kind: {type: string, enum: [pos, phone], description: "Optional session kind."}
+      responses:
+        "200":
+          description: Shop credentials.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shop_id: {type: string}
+                  store_name: {type: string}
+                  sync_url: {type: string}
+                  sync_token: {type: string}
+                  expires_in: {type: integer, example: 0}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+        "503": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/qr/start:
+    post:
+      tags: [Auth]
+      summary: Start a QR login from a device that is not logged in
+      description: |
+        Public. The device shows `qr` and polls `/auth/qr/status` with `request_id` + `poll_secret` (known only to
+        it). Valid 45 s. Max 10 starts per client IP per minute (429 `too_many_attempts`). 400
+        `invalid_device_name` (1..60 chars) / `invalid_device_id` (8..64 chars).
+        `match` is a 2-digit number (10..99) returned ONLY here: the device shows it and the approving phone must
+        type it (anti-phishing). Clients MUST verify the host of a `baribiz://` link before acting on it.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_name, device_id]
+              properties:
+                device_name: {type: string, example: "Windows POS"}
+                device_id: {type: string}
+                kind: {type: string, enum: [pos, phone], description: "Optional; becomes the kind of the session minted on approval."}
+      responses:
+        "200":
+          description: Request created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: {type: string}
+                  code: {type: string, example: "ABCD2345"}
+                  poll_secret: {type: string}
+                  qr: {type: string, example: "baribiz://login?c=ABCD2345"}
+                  match: {type: string, example: "42", description: "2-digit confirmation number, shown on this device only."}
+                  expires_in: {type: integer, example: 45}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/qr/status:
+    post:
+      tags: [Auth]
+      summary: Poll a QR login request
+      description: |
+        Public. `approved` carries the shop credentials and is delivered exactly once (the request is then
+        deleted; so is a delivered `denied`). Unknown id, wrong secret or expired: 404 `invalid_or_expired`. Max
+        120 polls per client IP per minute.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id, poll_secret]
+              properties:
+                request_id: {type: string}
+                poll_secret: {type: string}
+      responses:
+        "200":
+          description: Current state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state: {type: string, enum: [pending, approved, denied]}
+                  shop_id: {type: string}
+                  store_name: {type: string}
+                  sync_url: {type: string}
+                  sync_token: {type: string}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/qr/info:
+    get:
+      tags: [Auth]
+      summary: Describe a pending QR login request (logged-in phone)
+      description: |
+        Requires the shop Bearer token. `ip` is masked (202.79.x.x). 404 `invalid_or_expired` for unknown, expired
+        or already decided codes. 400 `shop_not_supported` for the legacy shop. Rate limited per IP and shop.
+      parameters:
+        - {name: code, in: query, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Requesting device.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  device_name: {type: string}
+                  device_id_tail: {type: string}
+                  device_kind: {type: string, enum: [pos, phone, unknown]}
+                  ip: {type: string, example: "202.79.x.x"}
+                  requested_seconds_ago: {type: integer}
+                  expires_in: {type: integer}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "401": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/qr/approve:
+    post:
+      tags: [Auth]
+      summary: Approve or deny a QR login request (logged-in phone)
+      description: |
+        Requires the shop Bearer token. `approve:true` attaches this shop's credentials to the request;
+        `approve:false` denies it. Only one decision is possible (a second one gives 404 `invalid_or_expired`).
+        403 `shop_unavailable` when the shop is revoked or expired. `approve:true` needs `match`, the number shown
+        on the requesting device: a wrong one gives 400 `match_failed`, and the third wrong attempt destroys the
+        request (404 afterwards). The session minted for the requesting device carries the device id / name / kind
+        it supplied at `/qr/start`. 409 `too_many_devices` when the shop has 20 active devices.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, approve]
+              properties:
+                code: {type: string}
+                approve: {type: boolean}
+                match: {type: string, example: "42", description: "Required with approve:true."}
+      responses:
+        "200":
+          description: Decision recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  store_name: {type: string, description: "Present on approval, so the new device can show a confirmation."}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "401": {$ref: "#/components/responses/AuthError"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/sessions:
+    get:
+      tags: [Auth]
+      summary: List the active device sessions of the shop
+      description: "Any valid token of the shop. Token hashes are never returned. `current` marks the caller own session."
+      responses:
+        "200":
+          description: Active sessions, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions:
+                    type: array
+                    items: {$ref: "#/components/schemas/Session"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501": {$ref: "#/components/responses/AuthError"}
+  /api/v1/sessions/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke one session of this shop
+      description: "Revoking the callers own session is allowed. 404 when the id is not a session of this shop."
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+  /api/v1/sessions/revoke-others:
+    post:
+      tags: [Auth]
+      summary: Revoke every session of the shop except the caller's
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  revoked: {type: integer}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501": {$ref: "#/components/responses/AuthError"}
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the caller's own session
+      description: "A legacy shop token or the global SYNC_TOKEN has no session: 200 no-op."
+      responses:
+        "200":
+          description: Logged out.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /api/v1/admin/licenses:
+    get:
+      tags: [Admin]
+      summary: List licenses
+      security: [{adminToken: []}]
+      responses:
+        "200":
+          description: All licenses.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/License"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+    post:
+      tags: [Admin]
+      summary: Create a license
+      security: [{adminToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                customer: {type: string}
+                days: {type: integer}
+                max_devices: {type: integer}
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/License"}
+        "400":
+          description: "`bad_request` or a validation message from the license service."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/licenses/{key}/revoke:
+    post:
+      tags: [Admin]
+      summary: Revoke a license
+      security: [{adminToken: []}]
+      parameters: [{$ref: "#/components/parameters/LicenseKey"}]
+      responses:
+        "200": {$ref: "#/components/responses/AdminStatus"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/LicenseError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/licenses/{key}/extend:
+    post:
+      tags: [Admin]
+      summary: Extend a license by N days
+      security: [{adminToken: []}]
+      parameters: [{$ref: "#/components/parameters/LicenseKey"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                days: {type: integer}
+      responses:
+        "200": {$ref: "#/components/responses/AdminStatus"}
+        "400":
+          description: "`bad_request` or a validation message."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/LicenseError"}
+        "404": {$ref: "#/components/responses/LicenseError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/licenses/{key}/profile:
+    post:
+      tags: [Admin]
+      summary: Set the shop profile delivered inside the signed token
+      security: [{adminToken: []}]
+      parameters: [{$ref: "#/components/parameters/LicenseKey"}]
+      requestBody:
+        required: true
+        description: Defaults when fields are omitted are enforce_marking true, fiscal.provider "off".
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Profile"}
+      responses:
+        "200": {$ref: "#/components/responses/AdminStatus"}
+        "400":
+          description: "`bad_request` or a validation message (unknown fiscal provider, bad tin/cash_register_id)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/LicenseError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/licenses/{key}/release:
+    post:
+      tags: [Admin]
+      summary: Release all device bindings of a license
+      security: [{adminToken: []}]
+      parameters: [{$ref: "#/components/parameters/LicenseKey"}]
+      responses:
+        "200": {$ref: "#/components/responses/AdminStatus"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/LicenseError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/web/auth/register:
+    post:
+      tags: [Web]
+      summary: Create an account with its first trial shop and log in
+      description: |
+        Same creation, limits and atomicity as `/auth/signup` (signup IP/phone/global limits, argon2 slots, trial shop
+        minted by the server). Sets the `bz_web` cookie (HttpOnly, Secure, SameSite=Lax, Path=/, Max-Age 7 days).
+        409 `phone_taken`, 400 `invalid_phone|invalid_password|invalid_store_name`, 429 `too_many_attempts`,
+        403 `bad_origin`, 415, 503 `busy|license_not_configured`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, password, store_name]
+              properties:
+                phone: {type: string, example: "+998901234567"}
+                password: {type: string}
+                store_name: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/WebAccount"}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "409": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/auth/login:
+    post:
+      tags: [Web]
+      summary: Log in with phone and password (cookie session)
+      description: |
+        Shares the throttling of `/auth/login` (same buckets: 5 per phone+client, 30 per phone, 20 per client per
+        15 minutes), the argon2 slots and the dummy hash for unknown phones. Returns ALL shops of the account
+        (also expired ones) and NO tokens. 401 `invalid_credentials`, 429 `too_many_attempts`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, password]
+              properties:
+                phone: {type: string}
+                password: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/WebAccount"}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "401": {$ref: "#/components/responses/AuthError"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/auth/logout:
+    post:
+      tags: [Web]
+      summary: Revoke the current web session and clear the cookie
+      description: "Idempotent: always 200 (also without a valid cookie) once Origin and Content-Type are right."
+      security: []
+      responses:
+        "200": {$ref: "#/components/responses/WebOK"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/me:
+    get:
+      tags: [Web]
+      summary: The logged-in account with its shops, license state and device counts
+      description: |
+        `license.state` is `trial|active|expired|revoked|unknown` (`unknown` when the registry cannot map the shop;
+        `plan` is then `unknown` too). `expires_at` / `days_left` are null when unknown (or a license not yet
+        activated). `devices.active` counts the same slots as the 20-device cap.
+      security: [{cookieAuth: []}]
+      responses:
+        "200":
+          description: Account and shops.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account_id: {type: string}
+                  phone: {type: string}
+                  shops:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        shop_id: {type: string}
+                        store_name: {type: string}
+                        license:
+                          type: object
+                          properties:
+                            state: {type: string, enum: [trial, active, expired, revoked, unknown]}
+                            plan: {type: string}
+                            expires_at: {type: [string, "null"], format: date-time}
+                            days_left: {type: [integer, "null"]}
+                        devices:
+                          type: object
+                          properties:
+                            active: {type: integer}
+                            limit: {type: integer, example: 20}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "501": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/shops:
+    post:
+      tags: [Web]
+      summary: Add another trial shop to the account
+      description: |
+        Max 3 new shops per account per 24 hours (the shop created at registration does not count): 429
+        `too_many_shops_today`; max 10 shops per account (env `WEB_MAX_SHOPS_PER_ACCOUNT`): 409 `too_many_shops`.
+        Also counts toward the global signup limit (200/hour).
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_name]
+              properties:
+                store_name: {type: string}
+      responses:
+        "200":
+          description: The new shop.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shop_id: {type: string}
+                  store_name: {type: string}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "409": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/shops/{shop_id}/sessions:
+    get:
+      tags: [Web]
+      summary: Device sessions and legacy kassas of one of the account's shops
+      description: |
+        `sessions` is the same list as `GET /sessions` (without `current`). `legacy_devices` are registry rows of kassas
+        without a device session (old shop tokens). A shop that is not linked to the account answers 404 (never 403).
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions:
+                    type: array
+                    items: {$ref: "#/components/schemas/Session"}
+                  legacy_devices:
+                    type: array
+                    items: {$ref: "#/components/schemas/Device"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/shops/{shop_id}/sessions/{id}:
+    delete:
+      tags: [Web]
+      summary: Revoke a device session of one of the account's shops
+      description: 404 when the shop is not linked to the account or the id is not a session of that shop.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {$ref: "#/components/responses/WebOK"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/sessions:
+    get:
+      tags: [Web]
+      summary: The account's website logins
+      security: [{cookieAuth: []}]
+      responses:
+        "200":
+          description: Active web sessions, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        created_at: {type: string, format: date-time}
+                        last_seen: {type: string, format: date-time}
+                        ip_masked: {type: string}
+                        ua_short: {type: string}
+                        current: {type: boolean}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+  /api/v1/web/sessions/{id}:
+    delete:
+      tags: [Web]
+      summary: Revoke one website login of the account
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {$ref: "#/components/responses/WebOK"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: bz_web
+      description: |
+        Website session cookie (opaque 32 random bytes, only its SHA-256 is stored). HttpOnly, Secure, SameSite=Lax,
+        Path=/, Max-Age 7 days, renewed when older than an hour, hard cap 30 days from login. Revoked / expired:
+        401 `not_logged_in` and the cookie is cleared. Device Bearer tokens do not work on `/web/*` and the cookie
+        does not work anywhere else.
+    shopToken:
+      type: http
+      scheme: bearer
+      description: |
+        Per-device session token `bd1.<session>.<secret>` (login / signup / link claim / QR login; revocable, see
+        `/sessions`), a legacy per-shop token `bz1.*` from the license endpoints (stateless, still accepted unless
+        LEGACY_SHOP_TOKENS=false), or the legacy global SYNC_TOKEN (shop `default`). A revoked session answers
+        401 `session_revoked` on every endpoint; a revoked/blocked shop answers 403 `shop_revoked`.
+    adminToken:
+      type: http
+      scheme: bearer
+      description: LICENSE_ADMIN_TOKEN (sent as `Authorization`, not a separate header).
+  parameters:
+    DeviceId:
+      name: X-Device-ID
+      in: header
+      required: false
+      description: Device id (1-128 chars, no control characters). Registers the caller in the device registry.
+      schema: {type: string, maxLength: 128}
+    DeviceIdRequired:
+      name: X-Device-ID
+      in: header
+      required: true
+      schema: {type: string, maxLength: 128}
+    AnalyticsWindow:
+      name: window
+      in: query
+      description: Analysis window in days, 7..365 (default 90). The incomplete current day is not counted.
+      schema: {type: integer, minimum: 7, maximum: 365, default: 90}
+    KassaNo:
+      name: X-Kassa-No
+      in: header
+      required: false
+      description: Kassa number 1-999; ignored when malformed.
+      schema: {type: integer, minimum: 1, maximum: 999}
+    AppVersion:
+      name: X-App-Version
+      in: header
+      required: false
+      description: App version, max 32 chars; ignored when malformed.
+      schema: {type: string, maxLength: 32}
+    LicenseToken:
+      name: X-License-Token
+      in: header
+      required: false
+      description: Signed license token; required when the server enforces licensing on sync (LICENSE_ENFORCE_SYNC).
+      schema: {type: string}
+    DeviceFingerprint:
+      name: X-Device-Fingerprint
+      in: header
+      required: false
+      description: JSON object (max 1024 bytes) field -> hex SHA-256; required for desktops when licensing is enforced on sync.
+      schema: {type: string}
+    LicenseKey:
+      name: key
+      in: path
+      required: true
+      schema: {type: string}
+  responses:
+    AnalyticsBadRequest:
+      description: "`invalid_window | invalid_sort | invalid_order | invalid_status | invalid_paging | invalid_params | invalid_price | product_id_required`."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    PlanRequired:
+      description: The plan does not include the feature.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: {type: string, enum: [plan_required]}
+              feature: {type: string, enum: [analytics_basic, analytics_ai]}
+    RateLimited:
+      description: "`rate_limited` (+ `Retry-After`)."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    ShiftsNotPostgres:
+      description: "`shifts_require_postgresql`."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    AnalyticsNotPostgres:
+      description: "`analytics_requires_postgresql`."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    WebAccount:
+      description: Phone and the account's shops (no tokens). Sets the `bz_web` cookie.
+      headers:
+        Set-Cookie: {schema: {type: string}}
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              phone: {type: string}
+              shops:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    shop_id: {type: string}
+                    store_name: {type: string}
+    WebOK:
+      description: Done.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              ok: {type: boolean}
+    WebNotLoggedIn:
+      description: No valid web session (missing, expired or revoked cookie); the cookie is cleared.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: not_logged_in}
+    Unauthorized:
+      description: Missing or wrong Bearer token.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: unauthorized}
+    TokenNotConfigured:
+      description: "The server has no SYNC_TOKEN configured (`server token is not configured`)."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    LicenseRequired:
+      description: "`license_required`: licensing is enforced on sync and the license token is missing, invalid, expired, revoked or for another shop."
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: license_required}
+    TooManyDevices:
+      description: "`too_many_devices`: the shop already has 20 registered device ids."
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: too_many_devices}
+    BusyOrUnconfigured:
+      description: "`busy` (per-shop lock timeout; sets `Retry-After: 2`, retry) or `server token is not configured`."
+      headers:
+        Retry-After: {schema: {type: integer}, description: Seconds, present on `busy`.}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: busy}
+    InternalError:
+      description: "`internal server error`."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    LicenseResult:
+      description: License state and signed token.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/LicenseResult"}
+    LicenseError:
+      description: |
+        Error code. 400 `bad_request`/`fingerprint_invalid`; 402 `license_expired`; 403
+        `license_revoked`/`not_activated`/`device_blocked`; 404 `license_invalid`; 409 `device_limit`;
+        429 `rate_limited`/`trial_limit`; 500 `internal_error`; 503 `license_not_configured`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    AuthError:
+      description: |
+        Error code (register also answers 401 `unauthorized` for a bad Bearer token). 400
+        `bad_request`/`invalid_phone`/`invalid_password`/`invalid_store_name`/`shop_not_supported`; 401
+        `invalid_credentials`; 429 `too_many_attempts` (with Retry-After); 500 `internal_error`; 501
+        `accounts_require_postgresql`; 503 `license_not_configured`; 404 `invalid_or_expired`; 409 `phone_taken`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    AdminStatus:
+      description: Done.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              status: {type: string, enum: [revoked, extended, profile_set, released]}
+    AdminDisabled:
+      description: "`license_not_configured` or `license_admin_disabled` (LICENSE_ADMIN_TOKEN shorter than 16 chars)."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  schemas:
+    ProductAnalysis:
+      type: object
+      properties:
+        product_id: {type: string}
+        name: {type: string}
+        category: {type: string}
+        unit: {type: string, enum: [dona, kg]}
+        is_weighed: {type: boolean}
+        status: {type: string, enum: [fast, normal, slow, stagnant, dead, insufficient_data]}
+        status_reason: {type: string, description: Machine reason code, e.g. few_sales, within_own_cycle, no_sale_over_3_cycles_long_cover.}
+        confidence: {type: string, enum: [low, medium, high]}
+        window_days: {type: integer}
+        available_days: {type: integer, description: Days the product was in stock (denominator of velocity).}
+        sale_days: {type: integer}
+        stockout_days: {type: integer}
+        velocity_per_day: {type: number, description: Display units per available day.}
+        velocity_recent: {type: [number, "null"]}
+        velocity_earlier: {type: [number, "null"]}
+        trend: {type: string, enum: [up, down, flat, unknown], description: Needs >= 25% change and |t| >= 2 (Welch).}
+        trend_change_pct: {type: [number, "null"]}
+        weekday_index:
+          type: array
+          description: 7 values, Sunday first, mean 1.0. Only in the detail call and only with >= 6 weeks of data.
+          items: {type: number}
+        stock: {type: number}
+        days_of_cover: {type: [number, "null"], description: stock / velocity; null when velocity is 0, 0 when out of stock.}
+        own_cycle_days: {type: [number, "null"], description: Robust median of inter-sale gaps (stock-out days excluded), blended 70/30 with the intake interval when >= 3 intakes.}
+        cycle_source: {type: string, enum: [sales_gaps, "sales_gaps+intakes"]}
+        days_since_last_sale: {type: [integer, "null"]}
+        last_sale_date: {type: string, format: date}
+        revenue: {type: integer, format: int64}
+        profit: {type: integer, format: int64}
+        margin_pct: {type: [number, "null"], description: Realized over the window.}
+        list_margin_pct: {type: [number, "null"], description: Current sale price vs cost price.}
+        avg_price: {type: integer, format: int64}
+        cost_price: {type: integer, format: int64}
+        sale_price: {type: integer, format: int64}
+        stock_value_cost: {type: integer, format: int64}
+        abc: {type: string, enum: [A, B, C], description: By profit contribution, A = top 80% cumulative, B = next 15%.}
+        xyz: {type: string, enum: ["", X, Y, Z], description: By the coefficient of variation of weekly demand (X < 0.5, Y < 1.0); empty with fewer than 6 weeks.}
+        expiry: {$ref: "#/components/schemas/ExpiryRisk"}
+        promo: {$ref: "#/components/schemas/PromoCandidate"}
+        data_gaps:
+          type: array
+          items: {type: string, enum: [negative_stock_reconstructed, cost_price_missing]}
+    ExpiryRisk:
+      type: object
+      description: ESTIMATE from FIFO intake age of the remaining units vs a shelf-life class prior. No expiry dates exist. Absent when the class is unknown.
+      properties:
+        risk: {type: string, enum: [none, watch, high]}
+        class: {type: string, enum: [fresh_1_3d, fresh_4_7d, chilled_1_4w, ambient_1_6m, long_6m_plus, nonperishable]}
+        class_source: {type: string, enum: [ai, keyword]}
+        shelf_life_days: {type: number}
+        oldest_age_days: {type: integer}
+        stock: {type: number}
+        units_at_risk: {type: number}
+        at_risk_pct: {type: number}
+        unattributed_units: {type: number, description: Stock older than the known intakes; age unknown, not counted.}
+        assumptions: {type: array, items: {type: string}}
+    PromoCandidate:
+      type: object
+      properties:
+        reason: {type: string, enum: [long_cover_healthy_margin, expiry_risk]}
+        discount_pct_low: {type: number}
+        discount_pct_high: {type: number, description: Never deeper than keeps price >= cost (+2% margin; exactly cost when expiry risk is high); max 30%.}
+        price_at_low_discount: {type: integer, format: int64}
+        price_at_high_discount: {type: integer, format: int64}
+        margin_pct_at_high_discount: {type: number}
+        days_of_cover: {type: number}
+        capital_at_cost: {type: integer, format: int64}
+        whatif_low_discount: {$ref: "#/components/schemas/WhatIfResult"}
+        whatif_high_discount: {$ref: "#/components/schemas/WhatIfResult"}
+    WhatIfResult:
+      type: object
+      properties:
+        product_id: {type: string}
+        status: {type: string, enum: [ok, insufficient_data, out_of_range, invalid]}
+        reason: {type: string}
+        confidence: {type: string, enum: [low, medium, high]}
+        source: {type: string, enum: [own_history, category_prior]}
+        current_price: {type: integer, format: int64}
+        new_price: {type: integer, format: int64}
+        unit: {type: string}
+        elasticity:
+          type: object
+          properties:
+            point: {type: number}
+            low: {type: number}
+            high: {type: number}
+            price_levels: {type: integer}
+            r2: {type: number}
+        units_per_day: {$ref: "#/components/schemas/Range"}
+        units_per_day_now: {type: number}
+        units_change_pct: {$ref: "#/components/schemas/Range"}
+        revenue_per_day: {$ref: "#/components/schemas/Range"}
+        revenue_per_day_now: {type: integer, format: int64}
+        profit_per_day: {$ref: "#/components/schemas/Range"}
+        profit_per_day_now: {type: integer, format: int64}
+        profit_change_per_day: {$ref: "#/components/schemas/Range"}
+        assumptions: {type: array, items: {type: string}}
+    Range:
+      type: object
+      properties:
+        low: {type: number}
+        high: {type: number}
+    AnalyticsInsight:
+      type: object
+      properties:
+        type: {type: string, enum: [reorder_soon, overstock, stagnant, dead_stock, expiry_risk, promo_candidate, margin_leak, price_whatif_opportunity, data_gap]}
+        product_id: {type: string}
+        product_name: {type: string}
+        severity: {type: string, enum: [info, warning, critical]}
+        confidence: {type: string, enum: [low, medium, high]}
+        title: {type: string, description: Uzbek (Latin).}
+        action: {type: string, description: Recommended action, Uzbek (Latin), template based.}
+        evidence: {type: object, additionalProperties: true, description: The numbers behind the insight (units in `evidence.unit`).}
+        impact_uzs: {type: integer, format: int64, description: Rough so'm magnitude used only for ordering.}
+    AnalyticsSummary:
+      type: object
+      properties:
+        products: {type: integer}
+        by_status: {type: object, additionalProperties: {type: integer}}
+        revenue: {type: integer, format: int64}
+        profit: {type: integer, format: int64}
+        dead_stock_capital: {type: integer, format: int64}
+        insight_counts: {type: object, additionalProperties: {type: integer}}
+    AnalyticsNarrative:
+      type: object
+      properties:
+        source: {type: string, enum: [ai, template]}
+        ai_status: {type: string, enum: [ok, disabled, quota_exceeded, failed, verification_failed, plan_required]}
+        summary: {type: string}
+        actions:
+          type: array
+          items:
+            type: object
+            properties:
+              priority: {type: integer}
+              product_id: {type: string}
+              product_name: {type: string}
+              text: {type: string}
+    AIUsage:
+      type: object
+      properties:
+        scans_used: {type: integer}
+        scans_limit: {type: integer}
+        resets: {type: string, format: date, description: First day of the next month (counter reset).}
+    AIMatch:
+      type: object
+      properties:
+        product_id: {type: string}
+        name: {type: string}
+        barcode: {type: string}
+        is_weighed: {type: boolean}
+        score: {type: number, minimum: 0, maximum: 1, description: "1 = exact barcode found in the line text."}
+    AIReceipt:
+      type: object
+      properties:
+        doc_type: {type: string, enum: [chek, nakladnoy, boshqa]}
+        supplier: {type: string}
+        date: {type: string, description: "YYYY-MM-DD or empty when unreadable."}
+        currency: {type: string, example: UZS}
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              idx: {type: integer}
+              name: {type: string}
+              qty: {type: number, description: Fractional for kg/litr.}
+              unit: {type: string, enum: [dona, kg, litr, blok, boshqa]}
+              unit_price: {type: integer, description: UZS}
+              total: {type: integer, description: UZS}
+              flags: {type: array, items: {type: string}}
+              matches: {type: array, items: {$ref: "#/components/schemas/AIMatch"}}
+        discount: {type: integer}
+        total: {type: integer}
+        checks:
+          type: object
+          properties:
+            sum_ok: {type: boolean}
+            line_math_ok: {type: boolean}
+            date_ok: {type: boolean}
+        warnings: {type: array, items: {type: string}, description: Uzbek.}
+        usage: {$ref: "#/components/schemas/AIUsage"}
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+    EventType:
+      type: string
+      description: |
+        `event_type` of an outbox event. Unknown types are rejected (`rejected_ids`). Payloads are the JSON
+        records of the matching model; all `*_uzs`/price fields are integer UZS, quantities integer base units.
+        - `product_upsert`: Product. `stock_qty` is ignored; omitted `cost_price`/`is_active`/`sku`/`is_weighed`/`unit` keep stored values (`unit` and `is_weighed` imply each other); newer `updated_at` wins.
+        - `stock_intake`: StockIntakeRecord. Adds `total_base_qty` to stock; the optional `expiry_date` is stored with the delivery.
+        - `sale`: SaleRecord with `items` (SaleItemRecord). Subtracts `base_qty` per item (refund adds back).
+        - `shift_open`: Shift with `status: open`. Inserts the row; never reopens a stored closed shift.
+        - `shift_close`: Shift (extended with the cashier-shift fields). Inserts, or turns a stored OPEN row into the closed one; a later duplicate is ignored.
+        - `staff_upsert`: StaffRecord. Last writer wins by `updated_at`; always logged for pull. `pin_hash` is never returned by the HTTP API (only inside this event payload to the shop's own kassas).
+        - `cash_op`: CashOp. Idempotent insert.
+        - `handover_accept`: HandoverAccept. Applied only to a closed shift whose handover is pending.
+        - `writeoff`: WriteoffRecord. Subtracts `qty_base`.
+        - `inventory_audit`: InventoryAuditRecord with `items`.
+        - `stock_adjust`: StockAdjustRecord, a signed correction `stock += delta_base`.
+        - `customer_debt_tx`, `supplier_tx`: accepted and logged for pull, no server-side effect.
+
+        Stock only moves through events and is never clamped (may go negative).
+      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx]
+    OutboxEvent:
+      type: object
+      required: [id, event_type, payload]
+      properties:
+        id: {type: string, description: "Globally unique idempotency key (UUID v7 on desktop, `ev-...` on phones)"}
+        event_type: {$ref: "#/components/schemas/EventType"}
+        entity_id: {type: string}
+        payload:
+          description: JSON payload, shape depends on event_type.
+          oneOf:
+            - {$ref: "#/components/schemas/Product"}
+            - {$ref: "#/components/schemas/StockIntakeRecord"}
+            - {$ref: "#/components/schemas/SaleRecord"}
+            - {$ref: "#/components/schemas/Shift"}
+            - {$ref: "#/components/schemas/WriteoffRecord"}
+            - {$ref: "#/components/schemas/InventoryAuditRecord"}
+            - {$ref: "#/components/schemas/StockAdjustRecord"}
+            - {type: object}
+        created_at: {type: string, description: RFC 3339 timestamp}
+    SyncPushRequest:
+      type: object
+      properties:
+        device_id: {type: string, description: Used when the X-Device-ID header is absent}
+        events:
+          type: array
+          maxItems: 500
+          items: {$ref: "#/components/schemas/OutboxEvent"}
+    SyncPushResponse:
+      type: object
+      required: [accepted_ids, processed]
+      properties:
+        accepted_ids: {type: array, items: {type: string}}
+        rejected_ids:
+          type: array
+          items: {type: string}
+          description: Permanently malformed events; park them, do not retry. Omitted when empty.
+        processed: {type: integer}
+    PullEvent:
+      type: object
+      properties:
+        seq: {type: integer, format: int64}
+        event_id: {type: string}
+        device_id: {type: string}
+        event_type: {$ref: "#/components/schemas/EventType"}
+        entity_id: {type: string}
+        payload: {description: Raw stored payload of the event.}
+        created_at: {type: string}
+    PullResponse:
+      type: object
+      properties:
+        events:
+          type: array
+          items: {$ref: "#/components/schemas/PullEvent"}
+        next_cursor: {type: integer, format: int64}
+        more: {type: boolean, description: True means call again immediately.}
+        latest_seq: {type: integer, format: int64, description: Highest seq of the shop log (0 when empty).}
+    SnapshotPage:
+      type: object
+      properties:
+        section: {type: string}
+        items:
+          type: array
+          description: |
+            products: product_upsert payload plus `stock_qty` (the server's current stock).
+            sales: `sale` payload (SaleRecord with `kassa_no` and `items`).
+            shifts: `shift_close` payload (Shift) plus `kassa_no`, `handover_at`, `handover_by`.
+            cash_ops: `cash_op` payload (CashOp) of the shifts of the kassa.
+            customers / suppliers: objects with `record` = `customer` {id, full_name, phone, debt_uzs, notes, created_at, updated_at}
+            | `customer_debt_tx` {id, customer_id, customer_name, customer_phone, sale_id|null, receipt_number|null, tx_type,
+            payment_method, amount_uzs, delta_uzs, balance_after_uzs, note, created_by, created_at, kassa_no}
+            | `supplier` {id, name, phone, debt_uzs, created_at, updated_at}
+            | `supplier_tx` {id, supplier_id, supplier_name, supplier_phone, tx_type, amount_uzs, delta_uzs, balance_after_uzs,
+            note, created_by, created_at, kassa_no}.
+            Balances are exact sums of the ledger deltas (never clamped).
+          items: {type: object, additionalProperties: true}
+        next_cursor: {type: string, description: 'Empty on the last page.'}
+        more: {type: boolean}
+        server_time: {type: string, description: RFC 3339 UTC.}
+    Device:
+      type: object
+      properties:
+        device_id: {type: string}
+        kassa_no: {type: integer}
+        app_version: {type: string}
+        first_seen: {type: string}
+        last_seen: {type: string}
+    Session:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        device_name: {type: string}
+        kind: {type: string, enum: [pos, phone, unknown]}
+        created_at: {type: string, format: date-time}
+        last_seen: {type: string, format: date-time}
+        ip_masked: {type: string, example: "202.79.x.x"}
+        via: {type: string, enum: [login, signup, claim, qr, legacy]}
+        current: {type: boolean}
+    PairingPayload:
+      type: object
+      properties:
+        url: {type: string}
+        token: {type: string}
+        store: {type: string}
+        uri: {type: string, description: "`baribiz://pair?url=&token=&store=`"}
+    Product:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        barcode: {type: string}
+        pack_barcode: {type: [string, "null"]}
+        category: {type: string}
+        pack_qty: {type: integer, format: int64}
+        stock_qty: {type: integer, format: int64, description: Base units (grams when is_weighed). Server owned; ignored in upserts.}
+        min_stock_qty: {type: integer, format: int64}
+        cost_price: {type: integer, format: int64}
+        sale_price: {type: integer, format: int64, description: UZS per unit (per kg when is_weighed)}
+        pack_sale_price: {type: [integer, "null"], format: int64}
+        is_marked: {type: boolean}
+        is_active: {type: boolean}
+        sku: {type: string}
+        is_weighed: {type: boolean, description: "True for every measured unit (kg, litr, metr)."}
+        unit:
+          type: string
+          enum: [dona, kg, litr, metr]
+          description: |
+            Absent/empty on a push = derived (`kg` when is_weighed, else `dona`); omitted keeps the stored unit. Measured units
+            (kg, litr, metr) keep `is_weighed = true`: `stock_qty`, `min_stock_qty` and all quantities are integer thousandths
+            (g, ml, mm) and prices are per whole unit. Always present in responses.
+        expiry_date: {type: [string, "null"], description: "Read only. Expiry (YYYY-MM-DD) of the latest dated delivery; null when no delivery carried one."}
+        expiry_days: {type: [integer, "null"], description: "Read only. Whole days from today (Asia/Tashkent) to expiry_date; negative = expired. Products within 30 days are 'Muddati yaqin'."}
+        created_at: {type: string}
+        updated_at: {type: string}
+    SaleItemRecord:
+      type: object
+      properties:
+        id: {type: string}
+        sale_id: {type: string}
+        product_id: {type: string}
+        product_name: {type: string}
+        barcode: {type: string}
+        sold_as_pack: {type: boolean}
+        pack_qty: {type: integer, format: int64}
+        input_qty: {type: integer, format: int64}
+        base_qty: {type: integer, format: int64}
+        unit_price: {type: integer, format: int64}
+        unit_cost: {type: integer, format: int64}
+        line_total: {type: integer, format: int64}
+        line_profit: {type: integer, format: int64}
+        marking_code: {type: [string, "null"]}
+    SaleRecord:
+      type: object
+      properties:
+        id: {type: string}
+        receipt_number: {type: integer, format: int64}
+        shift_id: {type: string}
+        cashier_name: {type: string}
+        payment_method: {type: string, description: "Single method, or the dominant one (largest amount) of a split payment."}
+        customer_name: {type: string}
+        subtotal_uzs: {type: integer, format: int64}
+        discount_uzs: {type: integer, format: int64}
+        total_uzs: {type: integer, format: int64}
+        paid_uzs: {type: integer, format: int64}
+        change_uzs: {type: integer, format: int64}
+        cash_uzs: {type: integer, format: int64, description: "Split payment: the part settled in cash (negative on a refund). Optional when sending: older kassas omit the three split fields and the server reads the single `payment_method`. `cash_uzs + card_uzs + debt_uzs = total_uzs`."}
+        card_uzs: {type: integer, format: int64, description: The part settled by card/QR.}
+        debt_uzs: {type: integer, format: int64, description: The part left as customer debt (nasiya).}
+        total_cost_uzs: {type: integer, format: int64}
+        net_profit_uzs: {type: integer, format: int64}
+        is_refund: {type: boolean}
+        created_at: {type: string}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/SaleItemRecord"}
+    StockIntakeRecord:
+      type: object
+      properties:
+        id: {type: string}
+        supplier_id: {type: [string, "null"]}
+        supplier_name: {type: string}
+        product_id: {type: string}
+        product_name: {type: string}
+        barcode: {type: string}
+        packs_qty: {type: integer, format: int64}
+        units_qty: {type: integer, format: int64}
+        pack_qty: {type: integer, format: int64}
+        total_base_qty: {type: integer, format: int64}
+        unit_cost: {type: integer, format: int64}
+        pack_cost: {type: integer, format: int64}
+        total_cost: {type: integer, format: int64}
+        paid_uzs: {type: integer, format: int64}
+        debt_uzs: {type: integer, format: int64}
+        notes: {type: string}
+        created_by: {type: string}
+        created_at: {type: string}
+        expiry_date: {type: string, description: "Optional expiry of this delivery, YYYY-MM-DD. Absent or empty = none."}
+    StockAdjustRecord:
+      type: object
+      description: |
+        Payload of `stock_adjust`: signed correction in base units, applied everywhere as `stock += delta_base`.
+        Emitted when a product is created with initial stock or the Ombor form edits `stock_qty`.
+        A non-integer `delta_base` fails decoding and the event is rejected.
+      properties:
+        id: {type: string}
+        product_id: {type: string}
+        barcode: {type: string}
+        delta_base: {type: integer, format: int64, description: Signed; grams for weighed products.}
+        reason: {type: string, description: Documented values "initial" or "manual".}
+        created_by: {type: string}
+        created_at: {type: string}
+      required: [product_id, delta_base]
+    Shift:
+      type: object
+      properties:
+        id: {type: string}
+        shift_number: {type: integer, format: int64}
+        cashier_name: {type: string}
+        opened_at: {type: string}
+        closed_at: {type: [string, "null"]}
+        opening_cash: {type: integer, format: int64}
+        expected_cash: {type: integer, format: int64}
+        actual_cash: {type: [integer, "null"], format: int64}
+        cash_diff: {type: [integer, "null"], format: int64}
+        total_cash_sales: {type: integer, format: int64}
+        total_card_sales: {type: integer, format: int64}
+        total_debt_sales: {type: integer, format: int64}
+        total_refunds: {type: integer, format: int64}
+        total_sales_count: {type: integer, format: int64}
+        net_profit: {type: integer, format: int64}
+        status: {type: string}
+        kassa_no: {type: integer, description: "The kassa the shift ran on."}
+        cash_diff_reason: {type: string, description: "Optional: why the counted cash differs from the expected cash. Default empty."}
+        staff_id: {type: string, description: "Default empty."}
+        closed_by: {type: string, description: "Default empty."}
+        close_kind: {type: string, enum: [normal, by_other, forced], description: "Default normal."}
+        counted: {type: boolean, description: "Default true."}
+        handover_status: {type: string, enum: [none, pending, accepted], description: "Default none."}
+        handover_cash: {type: [integer, "null"], format: int64}
+    ShiftView:
+      description: Shift plus handover details and attention flags (owner endpoints).
+      type: object
+      properties:
+        id: {type: string}
+        shift_number: {type: integer, format: int64}
+        cashier_name: {type: string}
+        opened_at: {type: string}
+        closed_at: {type: [string, "null"]}
+        opening_cash: {type: integer, format: int64}
+        expected_cash: {type: integer, format: int64}
+        actual_cash: {type: [integer, "null"], format: int64}
+        cash_diff: {type: [integer, "null"], format: int64}
+        total_cash_sales: {type: integer, format: int64}
+        total_card_sales: {type: integer, format: int64}
+        total_debt_sales: {type: integer, format: int64}
+        total_refunds: {type: integer, format: int64}
+        total_sales_count: {type: integer, format: int64}
+        net_profit: {type: integer, format: int64}
+        status: {type: string, enum: [open, closed]}
+        kassa_no: {type: integer}
+        cash_diff_reason: {type: string, description: "Why the counted cash differs from the expected cash; empty when none."}
+        staff_id: {type: string}
+        closed_by: {type: string}
+        close_kind: {type: string, enum: [normal, by_other, forced]}
+        counted: {type: boolean}
+        handover_status: {type: string, enum: [none, pending, accepted]}
+        handover_cash: {type: [integer, "null"], format: int64}
+        handover_at: {type: [string, "null"]}
+        handover_by: {type: string}
+        is_forgotten: {type: boolean}
+        attention:
+          type: array
+          items: {type: string, enum: [pending_handover, forgotten, big_diff, uncounted]}
+    CashOp:
+      type: object
+      properties:
+        id: {type: string}
+        shift_id: {type: string}
+        kind: {type: string, enum: [out, in, transfer_out, transfer_in]}
+        amount_uzs: {type: integer, format: int64}
+        reason: {type: string}
+        note: {type: string}
+        counterpart_shift_id: {type: [string, "null"]}
+        created_by: {type: string}
+        created_at: {type: string}
+    StaffRecord:
+      description: "`staff_upsert` payload."
+      type: object
+      properties:
+        id: {type: string}
+        full_name: {type: string}
+        role: {type: string, enum: [egasi, omborchi, kassir]}
+        pin_hash: {type: string, description: "pbkdf2-sha256$iterations$salt$hash. Only travels inside sync events."}
+        active: {type: boolean}
+        updated_at: {type: string}
+        phone: {type: string, description: "Optional, default empty."}
+        max_discount_pct: {type: integer, minimum: 0, maximum: 100, description: "Optional highest discount (percent) this person may give. Default 0. Clamped to 0..100 by the server."}
+    HandoverAccept:
+      description: "`handover_accept` payload."
+      type: object
+      properties:
+        shift_id: {type: string}
+        received_cash: {type: integer, format: int64}
+        accepted_by: {type: string}
+        accepted_at: {type: string}
+        source: {type: string, enum: [desktop, mobile]}
+    WriteoffRecord:
+      type: object
+      properties:
+        id: {type: string}
+        product_id: {type: string}
+        product_name: {type: string}
+        barcode: {type: string}
+        qty_base: {type: integer, format: int64}
+        unit_cost: {type: integer, format: int64}
+        total_loss: {type: integer, format: int64}
+        reason: {type: string}
+        created_by: {type: string}
+        created_at: {type: string}
+    InventoryAuditItem:
+      type: object
+      properties:
+        product_id: {type: string}
+        product_name: {type: string}
+        barcode: {type: string}
+        pack_qty: {type: integer, format: int64}
+        expected_qty: {type: integer, format: int64}
+        counted_qty: {type: integer, format: int64}
+        diff_qty: {type: integer, format: int64}
+        unit_cost: {type: integer, format: int64}
+        diff_value_uzs: {type: integer, format: int64}
+    InventoryAuditRecord:
+      type: object
+      properties:
+        id: {type: string}
+        title: {type: string}
+        auditor_name: {type: string}
+        total_products: {type: integer, format: int64}
+        counted_products: {type: integer, format: int64}
+        discrepancy_count: {type: integer, format: int64}
+        total_diff_value_uzs: {type: integer, format: int64}
+        notes: {type: string}
+        created_at: {type: string}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/InventoryAuditItem"}
+    WarehouseMovement:
+      type: object
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [kirim, spisaniye, inventar, tuzatish], description: "`tuzatish` is a stock_adjust."}
+        product_id: {type: string}
+        product_name: {type: string}
+        barcode: {type: string}
+        qty_delta: {type: integer, format: int64}
+        total_uzs: {type: integer, format: int64}
+        note: {type: string}
+        actor: {type: string}
+        created_at: {type: string}
+        is_weighed: {type: boolean}
+    TodaySummary:
+      type: object
+      properties:
+        revenue_uzs: {type: integer, format: int64}
+        profit_uzs: {type: integer, format: int64}
+        cash_uzs: {type: integer, format: int64}
+        card_uzs: {type: integer, format: int64}
+        debt_uzs: {type: integer, format: int64}
+        sales_count: {type: integer, format: int64}
+    DebtSummary:
+      type: object
+      properties:
+        supplier_debt_uzs: {type: integer, format: int64}
+        customer_debt_uzs: {type: integer, format: int64}
+    ServerStats:
+      type: object
+      properties:
+        engine: {type: string}
+        products_count: {type: integer, format: int64}
+        sales_count: {type: integer, format: int64}
+        synced_events_count: {type: integer, format: int64}
+    CrashReport:
+      type: object
+      properties:
+        id: {type: string}
+        device_id: {type: string}
+        store_name: {type: string}
+        app_version: {type: string}
+        os_info: {type: string}
+        level: {type: string, enum: [crash, error, warn]}
+        title: {type: string}
+        message: {type: string}
+        stack_trace: {type: string}
+        context: {type: string}
+        occurred_at: {type: string}
+        received_at: {type: string}
+    CrashBatchRequest:
+      type: object
+      required: [reports]
+      properties:
+        device_id: {type: string}
+        reports:
+          type: array
+          items: {$ref: "#/components/schemas/CrashReport"}
+    CrashBatchResponse:
+      type: object
+      properties:
+        accepted_ids: {type: array, items: {type: string}}
+        stored: {type: integer}
+    UpdateManifest:
+      type: object
+      properties:
+        version: {type: string}
+        download_url: {type: string}
+        sha256: {type: string}
+        changelog: {type: string}
+        mandatory: {type: boolean}
+        published_at: {type: string}
+    Fingerprint:
+      type: object
+      description: Hardware identifier hashes, lowercase hex SHA-256. At least 2 parts are required.
+      properties:
+        machine_guid: {type: string}
+        bios: {type: string}
+        cpu: {type: string}
+        disk: {type: string}
+        mac: {type: string}
+      additionalProperties: false
+    LicenseRequest:
+      type: object
+      properties:
+        key: {type: string, description: License key (activate/refresh).}
+        device_id: {type: string, description: Truncated to 80 chars.}
+        fingerprint: {$ref: "#/components/schemas/Fingerprint"}
+    LicenseResult:
+      type: object
+      properties:
+        status: {type: string, enum: [trial, trial_expired, licensed]}
+        token: {type: string, description: Ed25519-signed license token (omitted when none).}
+        server_time: {type: integer, format: int64}
+        valid_until: {type: integer, format: int64}
+        days_left: {type: integer}
+        customer: {type: string}
+        shop_id: {type: string, description: "Opaque tenant id (`lic-...` / `trial-...`); empty on a fuzzy trial match."}
+        sync_token: {type: string, description: Per-shop sync bearer token; empty on single-shop stores or trial_expired.}
+    FiscalProfile:
+      type: object
+      properties:
+        provider: {type: string, enum: ["off", mock]}
+        tin: {type: string, pattern: "^[A-Za-z0-9-]{0,40}$"}
+        cash_register_id: {type: string, pattern: "^[A-Za-z0-9-]{0,40}$"}
+    Profile:
+      type: object
+      properties:
+        fiscal: {$ref: "#/components/schemas/FiscalProfile"}
+        enforce_marking: {type: boolean, default: true}
+    Activation:
+      type: object
+      properties:
+        device_id: {type: string}
+        fingerprint: {$ref: "#/components/schemas/Fingerprint"}
+        ip: {type: string}
+        activated_at: {type: string, format: date-time}
+        last_seen: {type: string, format: date-time}
+    License:
+      type: object
+      properties:
+        key: {type: string}
+        customer: {type: string}
+        duration_days: {type: integer}
+        max_devices: {type: integer}
+        status: {type: string, enum: [active, revoked]}
+        created_at: {type: string, format: date-time}
+        valid_until: {type: string, format: date-time, description: Zero time until first activation.}
+        activations:
+          type: array
+          items: {$ref: "#/components/schemas/Activation"}
+        profile: {$ref: "#/components/schemas/Profile"}

@@ -1,0 +1,308 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "icons.slint";
+import { DevicesState } from "../devices.slint";
+
+export component QrPairingModal inherits Rectangle {
+    in property <image> qr-image;
+    in property <int> mode: 2; // 2 = aylanuvchi QR (asosiy), 0 = eski usul: Lokal Wi-Fi, 1 = eski bulut (UI da yo'q)
+    in property <string> address-label: "";
+    in property <string> status-text: "";
+    in property <bool> server-ready: false;
+
+    callback select-mode(int);
+    callback refresh-qr();
+    callback close-modal();
+
+    background: #000000C8;
+    TouchArea {
+        clicked => { root.close-modal(); }
+    }
+
+    Rectangle {
+        width: 476px;
+        height: 620px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 20px;
+        background: Theme.card-bg;
+        border-width: 2px;
+        border-color: Theme.ombor-accent;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            alignment: start;
+
+            // Header
+            HorizontalLayout {
+                height: 36px;
+                alignment: space-between;
+
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: "Mobil ilovani ulash (QR)";
+                        font-size: 17px;
+                        font-weight: 800;
+                        color: Theme.text-primary;
+                    }
+                    Text {
+                        text: "Telefonda mahsulot qo'shing — shu POS'da darhol ko'rinadi";
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                    }
+                }
+
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 10px;
+                    background: cls-ta.has-hover ? Theme.border : Theme.surface-subtle;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    cls-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-modal(); }
+                    }
+                    Icon {
+                        name: "close";
+                        size: 17px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: Theme.text-primary;
+                    }
+                }
+            }
+
+            // 2-Mode Switcher: Lokal Wi-Fi vs Bulut
+            HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: root.mode == 2 ? Theme.kassa-accent : Theme.surface-subtle;
+                    border-width: root.mode == 2 ? 0px : 1px;
+                    border-color: Theme.border;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-mode(2); }
+                    }
+                    Text {
+                        text: "Telefon (QR)";
+                        font-size: 12px;
+                        font-weight: 800;
+                        color: root.mode == 2 ? #FFFFFF : Theme.text-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: root.mode != 2 ? Theme.ombor-accent : Theme.surface-subtle;
+                    border-width: root.mode != 2 ? 0px : 1px;
+                    border-color: Theme.border;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-mode(0); }
+                    }
+                    Text {
+                        text: "Eski usul (faqat Wi-Fi)";
+                        font-size: 12px;
+                        font-weight: 800;
+                        color: root.mode != 2 ? #FFFFFF : Theme.text-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Crisp White QR Container
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 244px;
+                    height: 244px;
+                    border-radius: 18px;
+                    background: #FFFFFF;
+                    border-width: 1.5px;
+                    border-color: Theme.border;
+
+                    Image {
+                        x: 10px;
+                        y: 10px;
+                        width: 224px;
+                        height: 224px;
+                        source: root.mode == 2 ? DevicesState.offer-image : root.qr-image;
+                        opacity: root.mode == 2 && DevicesState.offer-expired ? 0.12 : 1.0;
+                        image-fit: contain;
+                        image-rendering: pixelated;
+                    }
+                    if root.mode == 2 && DevicesState.offer-expired: Text {
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        x: 10px;
+                        text: DevicesState.offer-code == "" ? "QR tayyorlanmoqda..." : "Muddati tugadi";
+                        color: #09090B;
+                        font-size: 15px;
+                        font-weight: 800;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Rotating pairing code: 8 characters in 2 groups + countdown bar
+            if root.mode == 2: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: DevicesState.offer-code == "" ? "----" : DevicesState.offer-code;
+                    font-size: 30px;
+                    font-weight: 900;
+                    letter-spacing: 3px;
+                    color: DevicesState.offer-expired ? Theme.text-muted : Theme.text-primary;
+                    horizontal-alignment: center;
+                    height: 38px;
+                }
+                Rectangle {
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.surface-subtle;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * Math.max(0.0, Math.min(1.0, DevicesState.offer-progress));
+                        height: parent.height;
+                        border-radius: 4px;
+                        background: DevicesState.offer-progress < 0.25 ? Theme.danger : Theme.kassa-accent;
+                    }
+                }
+                Text {
+                    text: DevicesState.offer-status;
+                    font-size: 11.5px;
+                    font-weight: 800;
+                    color: DevicesState.offer-offline ? Theme.danger : Theme.text-muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    height: 32px;
+                }
+            }
+
+            // Live Connection Status & Address Pill (old Wi-Fi method only)
+            if root.mode != 2: Rectangle {
+                height: 48px;
+                border-radius: 12px;
+                background: Theme.surface-subtle;
+                border-width: 1px;
+                border-color: root.server-ready ? Theme.kassa-accent : Theme.border;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: root.status-text;
+                            font-size: 11.5px;
+                            font-weight: 800;
+                            color: root.server-ready ? Theme.kassa-accent : Theme.ombor-accent;
+                        }
+                        Text {
+                            text: root.address-label;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 78px;
+                        height: 30px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 15px;
+                        background: Theme.card-bg;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.refresh-qr(); }
+                        }
+                        Text {
+                            text: "Yangilash";
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // 3 Clear Steps
+            VerticalLayout {
+                spacing: 4px;
+                if root.mode == 2: Text {
+                    text: "1. Telefonda Bari Biz! ilovasini oching va QR belgisini bosing.";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                if root.mode == 2: Text {
+                    text: "2. Ushbu QR-kodni skanerlang yoki kodni qo'lda kiriting. QR har 30 soniyada yangilanadi va bir marta ishlaydi.";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                if root.mode != 2: Text {
+                    text: "1. Telefon va kompyuter bitta Wi-Fi tarmog'ida ekanini tekshiring.";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                if root.mode != 2: Text {
+                    text: "2. Telefonda Bari Biz! ilovasini oching va tepada QR belgisini bosing.";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                if root.mode != 2: Text {
+                    text: "3. Ushbu QR-kodni skanerlang — telefon va POS avtomatik ulanadi!";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            Rectangle {
+                height: 42px;
+                border-radius: 21px;
+                background: ok-ta.pressed ? Theme.ombor-accent-hover : Theme.ombor-accent;
+                ok-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.close-modal(); }
+                }
+                Text {
+                    text: "YOPISH";
+                    color: #FFFFFF;
+                    font-size: 13px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

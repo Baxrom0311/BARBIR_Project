@@ -1,0 +1,81 @@
+import { Theme, ReceiptRow, ReceiptDetail, ClosedShiftRow, KvRow } from "../theme.slint";
+import { XReportView } from "x_report_view.slint";
+import { ReceiptsView } from "receipts_view.slint";
+
+// Cashier tabs 1 (X-Hisobot), 3 (Vozvrat) and 4 (Cheklar). Tab 2 (Z) is the full-screen z_close_screen.
+export component XZReportScreen inherits Rectangle {
+    // 1 = X-Report, 3 = Vozvrat, 4 = Cheklar
+    in property <int> mode: 1;
+    in property <string> shift-number: "#1";
+    in property <string> cashier-name: "Do'kon egasi";
+    in property <string> opened-at: "";
+    in property <int> sales-count: 0;
+    in property <string> cash-sales-text: "0 so'm";
+    in property <string> card-sales-text: "0 so'm";
+    in property <string> debt-sales-text: "0 so'm";
+    in property <string> refunds-text: "0 so'm";
+    in property <string> grand-total-text: "0 so'm";
+    in property <string> expected-cash-text: "0 so'm";
+    in-out property <string> actual-cash-input: "";
+    in property <[ReceiptRow]> recent-receipts: [];
+    in property <[ClosedShiftRow]> closed-shifts: [];
+    in property <[KvRow]> x-lines: [];
+    in property <ReceiptDetail> detail;
+    in-out property <string> search-query: "";
+    in-out property <int> filter-index: 0;
+    in-out property <int> date-index: 0;
+    in-out property <string> refund-result: "";
+
+    callback date-changed(int);
+    callback request-keyboard(bool);
+    callback print-x-report();
+    callback close-z-shift(string);
+    callback print-shift-report(string);
+    callback refund-receipt(string);
+    callback reprint-receipt(string);
+    callback filter-changed(string, int);
+    callback select-receipt(string);
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+
+        if root.mode == 1: XReportView {
+            vertical-stretch: 1;
+            shift-number: root.shift-number;
+            cashier-name: root.cashier-name;
+            opened-at: root.opened-at;
+            sales-count: root.sales-count;
+            cash-sales-text: root.cash-sales-text;
+            card-sales-text: root.card-sales-text;
+            debt-sales-text: root.debt-sales-text;
+            refunds-text: root.refunds-text;
+            grand-total-text: root.grand-total-text;
+            expected-cash-text: root.expected-cash-text;
+            x-lines: root.x-lines;
+            closed-shifts: root.closed-shifts;
+            print-x-report => { root.print-x-report(); }
+            print-shift-report(id) => { root.print-shift-report(id); }
+        }
+
+        if root.mode == 3 || root.mode == 4: ReceiptsView {
+            vertical-stretch: 1;
+            refund-mode: root.mode == 3;
+            receipts: root.recent-receipts;
+            detail: root.detail;
+            search-query <=> root.search-query;
+            filter-index <=> root.filter-index;
+            date-index <=> root.date-index;
+            refund-result <=> root.refund-result;
+            date-changed(d) => { root.date-changed(d); }
+            request-keyboard(n) => { root.request-keyboard(n); }
+            filter-changed(q, f) => { root.filter-changed(q, f); }
+            select-receipt(id) => { root.select-receipt(id); }
+            reprint-receipt(id) => { root.reprint-receipt(id); }
+            refund-receipt(id) => { root.refund-receipt(id); }
+        }
+    }
+}

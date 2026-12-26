@@ -1,0 +1,682 @@
+import { Theme, KeyboardCtl } from "../theme.slint";
+import { BariBizLogo, Icon } from "../components/icons.slint";
+import { UzPhoneInput } from "../components/uz_phone_input.slint";
+
+component AuthPinKey inherits Rectangle {
+    in property <string> label;
+    in property <bool> is-secondary: false;
+    in property <bool> is-back: false;
+    callback pressed-key();
+
+    height: 52px;
+    horizontal-stretch: 1;
+    border-radius: 14px;
+    background: ta.pressed
+        ? #10B981
+        : (ta.has-hover ? (root.is-secondary ? #E2E8F0 : #F1F5F9) : (root.is-secondary ? #F1F5F9 : #F8FAFC));
+    border-width: 1.5px;
+    border-color: ta.pressed ? #10B981 : #E2E8F0;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pressed-key(); }
+    }
+
+    if !root.is-back: Text {
+        text: root.label;
+        color: ta.pressed ? #FFFFFF : (root.is-secondary ? #475569 : #0F172A);
+        font-size: root.is-secondary ? 15px : 21px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.is-back: Icon {
+        name: "backspace";
+        size: 24px;
+        icon-color: ta.pressed ? #FFFFFF : #475569;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+export component LoginScreen inherits Rectangle {
+    // auth-stage:
+    //   0 = First-time shop activation (Ism + Telefon + Do'kon paroli)
+    //   1 = Create personal 4-digit Security PIN (used for BOTH app login & Ombor!)
+    //   2 = Quick 4-digit PIN Unlock (returning launches & after locking)
+    in property <int> auth-stage: 0;
+    in property <int> auth-pin-length: 0;
+    in property <bool> auth-pin-confirm-step: false;
+
+    in-out property <string> owner-name: "";
+    in-out property <string> phone-number: "";
+    in-out property <string> password: "";
+    in property <string> active-owner-display: "Do'kon egasi";
+    in property <string> app-version: "v1.0.12";
+    in property <string> error-text: "";
+    in property <bool> keyboard-open: false;
+    // First run only: the activation code, shown here once (empty = nothing to show)
+    in property <string> activation-code: "";
+
+    callback open-os-keyboard();
+    callback submit-login();
+    callback print-code();
+    callback auth-pin-digit(string);
+    callback auth-pin-backspace();
+    callback auth-pin-clear();
+    callback switch-to-login();
+
+    background: #F4F6F9;
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        spacing: 0px;
+
+        // =========================================================================
+        // LEFT PANEL: PREMIUM OBSIDIAN BUSINESS & MOTIVATION SHOWCASE (44% width)
+        // =========================================================================
+        Rectangle {
+            width: Math.max(360px, Math.min(parent.width * 0.44, 560px));
+            background: #0F172A;
+            clip: true;
+
+            // Decorative subtle emerald ambient circles
+            Rectangle {
+                x: -90px;
+                y: -90px;
+                width: 300px;
+                height: 300px;
+                border-radius: 150px;
+                background: #10B98117;
+            }
+            VerticalLayout {
+                padding: 36px;
+                spacing: 22px;
+                alignment: space-between;
+
+                // Top Brand Wordmark
+                VerticalLayout {
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 14px;
+                            background: #10B98122;
+                            border-width: 1.5px;
+                            border-color: #10B98166;
+
+                            BariBizLogo {
+                                size: 32px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                logo-color: #10D86B;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 0px;
+                                Text { text: "BARI BIZ"; color: #FFFFFF; font-size: 24px; font-weight: 900; }
+                                Text { text: "!"; color: #10D86B; font-size: 25px; font-weight: 900; }
+                            }
+                            Text {
+                                text: "SAVDO VA OMBOR EKOTIZIMI";
+                                color: #94A3B8;
+                                font-size: 10px;
+                                font-weight: 700;
+                            }
+                        }
+                    }
+
+                    // Dynamic Inspiring Business Headline
+                    Text {
+                        text: root.auth-stage == 0
+                            ? "Biznesingizni aniq raqamlar bilan boshqaring."
+                            : (root.auth-stage == 1
+                                ? "Xavfsiz kassa — barqaror daromad garovi."
+                                : "Yangi savdo kuniga omad va baraka tilaymiz!");
+                        color: #FFFFFF;
+                        font-size: 26px;
+                        font-weight: 900;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: root.auth-stage == 0
+                            ? "Tezkor shtrix-kod savdosi, avtomatik oflayn himoya va real vaqtdagi foyda nazorati — barchasi bitta ishonchli tizimda."
+                            : (root.auth-stage == 1
+                                ? "Yaratgan 4 raqamli PIN-kodingiz ham ilovaga kirish, ham Ombor va foyda bo'limini himoyalash uchun yagona kalit bo'lib xizmat qiladi."
+                                : "Har bir xarid aniq hisobda, omboringiz to'liq nazoratda. Tezkor PIN-kodingizni kiriting va ishni boshlang.");
+                        color: #94A3B8;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // 3 Crisp Business Value Cards
+                VerticalLayout {
+                    spacing: 10px;
+
+                    for feat in [
+                        {
+                            dot: #10D86B,
+                            title: "100% Oflayn va Avto-Sinxron",
+                            desc: "Internet o'chsa ham savdo to'xtamaydi: aloqa qaytishi bilan barcha ma'lumot serverga avtomatik uzatiladi."
+                        },
+                        {
+                            dot: #F59E0B,
+                            title: "Aniq Foyda va Ombor Nazorati",
+                            desc: "Har bir dona va qadoq qoldig'i, kelish narxi, sof foyda hamda ta'minotchi qarzlari bir ko'zda aniq."
+                        },
+                        {
+                            dot: #38BDF8,
+                            title: root.auth-stage == 2 ? "Har kassirga o'z PIN-kodi" : "Yagona Xavfsizlik PIN-Kodi",
+                            desc: root.auth-stage == 2
+                                ? "Har kimning PIN-kodi alohida: tizim kim kirganini o'zi taniydi va u faqat o'z smenasida ishlaydi."
+                                : "Kassa tezkorligi va Ombor sirlarini himoyalash uchun shaxsiy 4 raqamli tezkor kirish tizimi."
+                        },
+                    ]: Rectangle {
+                        border-radius: 14px;
+                        background: #FFFFFF0D;
+                        border-width: 1px;
+                        border-color: #FFFFFF14;
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 10px;
+                                height: 10px;
+                                y: 4px;
+                                border-radius: 5px;
+                                background: feat.dot;
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: feat.title;
+                                    color: #FFFFFF;
+                                    font-size: 14px;
+                                    font-weight: 800;
+                                }
+                                Text {
+                                    text: feat.desc;
+                                    color: #94A3B8;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Business Motto Footer
+                Rectangle {
+                    height: 52px;
+                    border-radius: 14px;
+                    background: #10B9811A;
+                    border-width: 1px;
+                    border-color: #10B98140;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: space-between;
+
+                        Text {
+                            text: "«Tartib bor joyda: baraka va o'sish bor.»";
+                            color: #6EE7B7;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.app-version;
+                            color: #94A3B8;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
+        // RIGHT PANEL: INTERACTIVE LOGIN / CREATE PIN / QUICK PIN UNLOCK CARD (56%)
+        // =========================================================================
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 460px;
+            background: #F4F6F9;
+            clip: true;
+
+            // Top-right Windows Keyboard button (Stage 0 only — pure fullscreen kiosk, no X button!)
+            if root.auth-stage == 0: Rectangle {
+                x: parent.width - 118px;
+                y: 16px;
+                width: 102px;
+                height: 34px;
+                border-radius: 17px;
+                background: win-kb-ta.has-hover ? #ECFDF5 : #FFFFFF;
+                border-width: 1px;
+                border-color: #10B981;
+
+                win-kb-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-os-keyboard(); }
+                }
+                Text {
+                    text: "Klaviatura";
+                    color: #059669;
+                    font-size: 11px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // STAGE 0: FIRST-TIME SHOP ACTIVATION CARD (NAME + PHONE + PASSWORD)
+            // Automatically compacts to ~292px & scrolls when built-in OR Windows Touch Keyboard is open,
+            // so ALL 3 inputs (Ism + Telefon + Parol) and DAVOM ETISH fit 100% ABOVE even a 50%-height OS keyboard!
+            if root.auth-stage == 0: Rectangle {
+                width: Math.min(440px, parent.width - 28px);
+                height: Math.min(root.keyboard-open ? 326px : Math.max(468px, login-form-col.preferred-height), parent.height - 16px);
+                x: (parent.width - self.width) / 2;
+                y: Math.max(8px, (parent.height - self.height) / 2);
+                border-radius: 20px;
+                background: #FFFFFF;
+                border-width: 1.5px;
+                border-color: #CBD5E1;
+                clip: true;
+
+                login-flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: login-form-col.preferred-height;
+
+                login-form-col := VerticalLayout {
+                    width: parent.width;
+                    padding: root.keyboard-open ? 14px : 26px;
+                    spacing: root.keyboard-open ? 7px : 13px;
+                    alignment: start;
+
+                    // Step Badge + Title (compact when keyboard is open!)
+                    VerticalLayout {
+                        spacing: root.keyboard-open ? 2px : 6px;
+
+                        if !root.keyboard-open: HorizontalLayout {
+                            alignment: start;
+                            Rectangle {
+                                height: 24px;
+                                border-radius: 12px;
+                                background: #ECFDF5;
+                                border-width: 1px;
+                                border-color: #A7F3D0;
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    Text {
+                                        text: "1-QADAM • DO'KONNI FAOLLASHTIRISH";
+                                        color: #059669;
+                                        font-size: 10px;
+                                        font-weight: 800;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Tizimga birinchi kirish";
+                            color: #0F172A;
+                            font-size: root.keyboard-open ? 17px : 22px;
+                            font-weight: 900;
+                        }
+                        if !root.keyboard-open: Text {
+                            text: "Ma'lumotlaringizni bir marta kiriting — keyingi safar faqat shaxsiy PIN-kod bilan kirasiz.";
+                            color: #64748B;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if !root.keyboard-open: Rectangle { height: 1px; background: #E2E8F0; }
+
+                    // The activation code of this installation: shown on the first run only, never after activation
+                    if root.activation-code != "": Rectangle {
+                        height: 64px;
+                        border-radius: 12px;
+                        background: #ECFDF5;
+                        border-width: 1.5px;
+                        border-color: #10B981;
+                        HorizontalLayout {
+                            padding-left: 12px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1; alignment: center;
+                                Text { text: "Sizning aktivatsiya kodingiz"; font-size: 10px; font-weight: 700; color: #047857; }
+                                Text { text: root.activation-code; font-size: 24px; font-weight: 900; color: #065F46; letter-spacing: 3px; overflow: elide; }
+                            }
+                            Rectangle {
+                                width: 78px; height: 44px; y: (parent.height - self.height) / 2; border-radius: 10px; background: #10B981;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.password = root.activation-code; } }
+                                Text { text: "Kiritish"; font-size: 13px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                width: 78px; height: 44px; y: (parent.height - self.height) / 2; border-radius: 10px; background: #FFFFFF; border-width: 1.5px; border-color: #10B981;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.print-code(); } }
+                                Text { text: "Chop etish"; font-size: 12px; font-weight: 800; color: #047857; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+
+                    // Field 1: Owner Name
+                    VerticalLayout {
+                        height: root.keyboard-open ? 52px : 62px;
+                        spacing: root.keyboard-open ? 3px : 5px;
+                        alignment: start;
+                        Text { text: "Do'kon egasi ismi:"; font-size: 11px; font-weight: 700; color: #475569; }
+                        Rectangle {
+                            height: root.keyboard-open ? 36px : 42px;
+                            border-radius: 10px;
+                            background: #F8FAFC;
+                            border-width: 1.5px;
+                            border-color: name-in.has-focus ? #10B981 : #CBD5E1;
+                            clip: true;
+
+                            TouchArea {
+                                clicked => {
+                                    name-in.focus();
+                                }
+                            }
+
+                            if root.owner-name == "": Text {
+                                x: 14px; width: parent.width - 28px; height: parent.height;
+                                text: "Ismingizni kiriting..."; color: #94A3B8; font-size: 13px; vertical-alignment: center;
+                            }
+
+                            name-in := TextInput {
+                                x: 14px; width: parent.width - 28px; height: parent.height;
+                                text <=> root.owner-name;
+                                color: #0F172A; font-size: 14px; font-weight: 700;
+                                vertical-alignment: center; single-line: true;
+                                changed has-focus => {
+                                    if (self.has-focus) { KeyboardCtl.numeric = false; KeyboardCtl.open = true; }
+                                    if (self.has-focus && root.keyboard-open) { login-flick.content-y = 0px; }
+                                }
+                            }
+                        }
+                    }
+
+                    // Field 2: Phone Number (fixed +998 badge + pure 9-digit numeric input — ZERO cursor jumps!)
+                    VerticalLayout {
+                        height: root.keyboard-open ? 52px : 62px;
+                        spacing: root.keyboard-open ? 3px : 5px;
+                        alignment: start;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: "Telefon raqami:"; font-size: 11px; font-weight: 700; color: #475569; }
+                            Text { text: "9 ta raqam (901234567)"; font-size: 10px; font-weight: 600; color: #94A3B8; }
+                        }
+                        UzPhoneInput {
+                            height: root.keyboard-open ? 36px : 42px;
+                            radius: 10px;
+                            bg-color: #F8FAFC;
+                            text-color: #0F172A;
+                            placeholder-color: #94A3B8;
+                            default-border-color: #CBD5E1;
+                            font-size: 14px;
+                            badge-width: 50px;
+                            badge-height: 26px;
+                            badge-font-size: 12.5px;
+                            text <=> root.phone-number;
+                        }
+                    }
+
+                    // Field 3: Shop Password
+                    VerticalLayout {
+                        height: root.keyboard-open ? 52px : 62px;
+                        spacing: root.keyboard-open ? 3px : 5px;
+                        alignment: start;
+                        Text { text: "Aktivatsiya kodi:"; font-size: 11px; font-weight: 700; color: #475569; }
+                        Rectangle {
+                            height: root.keyboard-open ? 36px : 42px;
+                            border-radius: 10px;
+                            background: #F8FAFC;
+                            border-width: 1.5px;
+                            border-color: pass-in.has-focus ? #10B981 : #CBD5E1;
+                            clip: true;
+
+                            TouchArea {
+                                clicked => {
+                                    pass-in.focus();
+                                }
+                            }
+
+                            if root.password == "": Text {
+                                x: 14px; width: parent.width - 28px; height: parent.height;
+                                text: "8 raqamli aktivatsiya kodi..."; color: #94A3B8; font-size: 13px; vertical-alignment: center;
+                            }
+
+                            pass-in := TextInput {
+                                x: 14px; width: parent.width - 28px; height: parent.height;
+                                text <=> root.password;
+                                input-type: InputType.password;
+                                color: #0F172A; font-size: 14px; font-weight: 700;
+                                vertical-alignment: center; single-line: true;
+                                changed has-focus => {
+                                    if (self.has-focus) { KeyboardCtl.numeric = true; KeyboardCtl.open = true; }
+                                    if (self.has-focus && root.keyboard-open) { login-flick.content-y = Math.min(0px, login-flick.height - login-form-col.preferred-height); }
+                                }
+                                accepted => { root.submit-login(); }
+                            }
+                        }
+                    }
+
+                    if root.error-text != "": Text {
+                        text: root.error-text;
+                        color: #EF4444;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        height: root.keyboard-open ? 40px : 48px;
+                        border-radius: 22px;
+                        background: go-ta.pressed ? #059669 : #10B981;
+
+                        go-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.submit-login(); }
+                        }
+
+                        Text {
+                            text: "DAVOM ETISH  ->";
+                            color: #FFFFFF;
+                            font-size: 13.5px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                }
+            }
+
+            // STAGE 1 (CREATE 4-DIGIT PIN) & STAGE 2 (QUICK PIN UNLOCK, board K6) CARD
+            if root.auth-stage == 1 || root.auth-stage == 2: Rectangle {
+                width: Math.min(470px, parent.width - 36px);
+                height: pin-col.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 28px;
+                background: #FFFFFF;
+                border-width: 1.5px;
+                border-color: #CBD5E1;
+
+                pin-col := VerticalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: 24px;
+                    padding-bottom: 24px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    // Header badge
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 26px;
+                            width: badge-text.preferred-width + 28px;
+                            border-radius: 14px;
+                            background: root.auth-stage == 1 ? #FFF7ED : #ECFDF5;
+                            border-width: 1px;
+                            border-color: root.auth-stage == 1 ? #FDBA74 : #6EE7B7;
+                            badge-text := Text {
+                                text: root.auth-stage == 1
+                                    ? (root.auth-pin-confirm-step ? "2-QADAM • PIN-KODNI TASDIQLANG" : "2-QADAM • XAVFSIZLIK PIN-KODI")
+                                    : "TEZKOR PIN-KOD ORQALI KIRISH";
+                                color: root.auth-stage == 1 ? #EA580C : #047857;
+                                font-size: 11px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.auth-stage == 1
+                            ? (root.auth-pin-confirm-step ? "PIN-kodni qayta kiriting" : "4 raqamli PIN-kod yarating")
+                            : "Xush kelibsiz!";
+                        color: #0F172A;
+                        font-size: 24px;
+                        font-weight: 900;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.auth-stage == 1
+                            ? "Bu PIN-kod ham tizimga kirish, ham Ombor bo'limini ochish uchun ishlatiladi."
+                            : "Ishni boshlash uchun 4 raqamli shaxsiy PIN-kodingizni tering.";
+                        color: #64748B;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    // 4 PIN boxes
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        height: 54px;
+
+                        for idx in [0, 1, 2, 3]: Rectangle {
+                            width: 46px;
+                            height: 46px;
+                            y: 4px;
+                            border-radius: 12px;
+                            background: idx < root.auth-pin-length
+                                ? (root.auth-stage == 1 ? #FFF7ED : #ECFDF5)
+                                : #F8FAFC;
+                            border-width: 2px;
+                            border-color: idx < root.auth-pin-length
+                                ? (root.auth-stage == 1 ? #F97316 : #10B981)
+                                : #CBD5E1;
+
+                            if idx < root.auth-pin-length: Rectangle {
+                                width: 14px;
+                                height: 14px;
+                                border-radius: 7px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                background: root.auth-stage == 1 ? #F97316 : #10B981;
+                            }
+                        }
+                    }
+
+                    // Error line (fixed slot: no layout jumps)
+                    Rectangle {
+                        height: 16px;
+                        background: transparent;
+                        if root.error-text != "": Text {
+                            width: parent.width;
+                            text: root.error-text;
+                            color: #EF4444;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Numpad
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AuthPinKey { label: "1"; pressed-key => { root.auth-pin-digit("1"); } }
+                            AuthPinKey { label: "2"; pressed-key => { root.auth-pin-digit("2"); } }
+                            AuthPinKey { label: "3"; pressed-key => { root.auth-pin-digit("3"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AuthPinKey { label: "4"; pressed-key => { root.auth-pin-digit("4"); } }
+                            AuthPinKey { label: "5"; pressed-key => { root.auth-pin-digit("5"); } }
+                            AuthPinKey { label: "6"; pressed-key => { root.auth-pin-digit("6"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AuthPinKey { label: "7"; pressed-key => { root.auth-pin-digit("7"); } }
+                            AuthPinKey { label: "8"; pressed-key => { root.auth-pin-digit("8"); } }
+                            AuthPinKey { label: "9"; pressed-key => { root.auth-pin-digit("9"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AuthPinKey { label: "C"; is-secondary: true; pressed-key => { root.auth-pin-clear(); } }
+                            AuthPinKey { label: "0"; pressed-key => { root.auth-pin-digit("0"); } }
+                            AuthPinKey { label: ""; is-secondary: true; is-back: true; pressed-key => { root.auth-pin-backspace(); } }
+                        }
+                    }
+
+                    // Forgotten PIN (stage 2): the board says "ask the owner"; the activation-code recovery stays behind the same line.
+                    if root.auth-stage == 2: Rectangle {
+                        height: 24px;
+                        background: transparent;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.switch-to-login(); }
+                        }
+                        Text {
+                            text: "PIN esdan chiqdimi? Do'kon egasiga murojaat qiling";
+                            color: #64748B;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

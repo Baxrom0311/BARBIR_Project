@@ -1,0 +1,29 @@
+import { Theme, ProductTax } from "../theme.slint";
+
+component TaxInput inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in-out property <string> value;
+    callback focused();
+    spacing: 5px;
+    alignment: start;
+    Text { text: root.label; font-size: 11px; font-weight: 700; color: Theme.text-muted; overflow: elide; }
+    Rectangle {
+        height: 44px; border-radius: 10px; background: Theme.surface-subtle; border-width: 1px; border-color: Theme.border; clip: true;
+        if root.value == "": Text { x: 10px; width: parent.width - 20px; height: parent.height; text: root.hint; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; text <=> root.value; input-type: InputType.number; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; single-line: true; changed has-focus => { if (self.has-focus) { root.focused(); } } }
+    }
+}
+
+// Soliq (fiskal) maydonlari: ixtiyoriy, faqat do'kon profilida fiskal yoqilgan bo'lsa ko'rinadi.
+export component TaxFields inherits VerticalLayout {
+    callback focused();
+    spacing: 6px;
+    Text { text: "Soliq ma'lumotlari (ixtiyoriy)"; font-size: 11.5px; font-weight: 800; color: Theme.text-primary; }
+    HorizontalLayout {
+        spacing: 8px;
+        TaxInput { horizontal-stretch: 3; label: "MXIK kodi (17 raqam):"; hint: "02202001001000000"; value <=> ProductTax.mxik; focused => { root.focused(); } }
+        TaxInput { horizontal-stretch: 1; label: "O'ram kodi:"; hint: "—"; value <=> ProductTax.package-code; focused => { root.focused(); } }
+        TaxInput { horizontal-stretch: 1; label: "QQS %:"; hint: "12"; value <=> ProductTax.vat; focused => { root.focused(); } }
+    }
+}

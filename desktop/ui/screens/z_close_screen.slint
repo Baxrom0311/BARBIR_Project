@@ -1,0 +1,218 @@
+import { Theme, DenomRow, KvRow } from "../theme.slint";
+import { ShiftBar, SwCard, SwTh, SwBtn, SwPill, SwKeypad, SwInput } from "../components/shift_widgets.slint";
+import { DenomRows } from "../components/shift_modal.slint";
+
+// K11: close the shift (Z report). The drawer is counted (typed or note by note), the difference needs a reason.
+export component ZCloseScreen inherits Rectangle {
+    in property <string> sub-text: "";
+    in property <[KvRow]> lines: [];
+    in property <string> expected-text: "0";
+    in property <string> card-text: "0";
+    in property <string> debt-text: "0";
+    in property <string> count-text: "0";
+    in property <string> warning-text: "";
+    in property <string> counted-text: "";
+    // 0 nothing typed yet, 1 matches, 2 shortage, 3 surplus
+    in property <int> diff-kind: 0;
+    in property <string> diff-text: "";
+    in-out property <string> reason: "";
+    in property <string> error-text: "";
+    in property <bool> keyboard-open: false;
+    in property <string> app-version: "v1.0.12";
+    in property <string> clock-text: "";
+    in property <string> back-text: "Kassaga qaytish";
+
+    in property <bool> denom-open: false;
+    in property <[DenomRow]> denoms: [];
+    in property <string> denom-total: "0";
+
+    callback key(string);
+    callback confirm();
+    callback back();
+    callback request-keyboard(bool);
+    callback open-denom();
+    callback denom-select(int);
+    callback denom-key(string);
+    callback denom-apply();
+    callback denom-cancel();
+
+    background: Theme.canvas-bg;
+    TouchArea {}
+
+    VerticalLayout {
+        ShiftBar {
+            app-version: root.app-version;
+            clock-text: root.clock-text;
+            back-text: root.back-text;
+            back => { root.back(); }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding: 16px;
+            spacing: 16px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 12px;
+                Text { text: "Smenani yopish (Z-hisobot)"; font-size: 24px; font-weight: 800; color: Theme.k-text; }
+                Text { text: root.sub-text; font-size: 14px; color: Theme.k-muted; overflow: elide; }
+                SwCard {
+                    clip: true;
+                    height: root.lines.length * 46px + 56px + 3px;
+                    VerticalLayout {
+                        alignment: start;
+                        for l in root.lines: Rectangle {
+                            height: 46px;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                Text { horizontal-stretch: 1; text: l.label; font-size: 14px; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                Text { text: l.value; font-size: 14px; font-weight: 700; color: l.kind == 1 ? #B91C1C : Theme.k-text; vertical-alignment: center; }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                        }
+                        Rectangle {
+                            height: 56px;
+                            background: Theme.k-field-bg;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                Text { horizontal-stretch: 1; text: "Tortmada bo'lishi kerak (kutilgan)"; font-size: 15px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                                Text { text: root.expected-text; font-size: 20px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    height: 66px;
+                    for c in [
+                        { t: "KARTA", v: root.card-text, red: false },
+                        { t: "NASIYA", v: root.debt-text, red: true },
+                        { t: "JAMI CHEK", v: root.count-text, red: false },
+                    ]: SwCard {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+                            SwTh { text: c.t; }
+                            Text { text: c.v; font-size: 20px; font-weight: 800; color: c.red ? #B91C1C : Theme.k-text; overflow: elide; }
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                if root.warning-text != "": Rectangle {
+                    height: 44px;
+                    border-radius: 12px;
+                    background: #FEF3C7;
+                    border-width: 1.5px;
+                    border-color: #F59E0B;
+                    Text { x: 14px; width: parent.width - 28px; text: root.warning-text; font-size: 13px; font-weight: 600; color: #92400E; vertical-alignment: center; wrap: word-wrap; }
+                }
+            }
+
+            VerticalLayout {
+                width: 340px;
+                spacing: 12px;
+                alignment: start;
+                SwCard {
+                    height: root.keyboard-open ? 108px : 136px;
+                    border-width: 2.5px;
+                    border-color: Theme.k-green;
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        SwTh { text: "SANALGAN NAQD"; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            Text { text: root.counted-text == "" ? "0" : root.counted-text; font-size: 36px; font-weight: 800; color: root.counted-text == "" ? Theme.k-muted : Theme.k-text; vertical-alignment: bottom; }
+                            Text { text: "so'm"; font-size: 14px; color: Theme.k-muted; vertical-alignment: bottom; }
+                        }
+                        if !root.keyboard-open: HorizontalLayout {
+                            alignment: start;
+                            padding-top: 6px;
+                            SwPill { label: "Pulni dona-dona sanash"; clicked => { root.open-denom(); } }
+                        }
+                    }
+                }
+                SwCard {
+                    height: root.diff-kind >= 2 ? 150px : 76px;
+                    background: root.diff-kind >= 2 ? (Theme.dark-mode ? #2A0F0F : #FEF2F2) : (root.diff-kind == 1 ? Theme.k-green-soft : Theme.card-bg);
+                    border-color: root.diff-kind >= 2 ? #FCA5A5 : (root.diff-kind == 1 ? #6EE7B7 : Theme.k-border-soft);
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        spacing: 2px;
+                        SwTh { text: "FARQ"; color: root.diff-kind >= 2 ? #B91C1C : Theme.k-muted; }
+                        Text {
+                            text: root.diff-kind == 0 ? "Sanab kiriting" : root.diff-text;
+                            font-size: root.diff-kind == 0 ? 16px : 28px;
+                            font-weight: 800;
+                            color: root.diff-kind >= 2 ? #B91C1C : (root.diff-kind == 1 ? #166534 : Theme.k-muted);
+                            overflow: elide;
+                        }
+                        if root.diff-kind >= 2: VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Sababni yozing (majburiy):"; font-size: 12px; color: Theme.k-muted; }
+                            SwInput {
+                                field-height: 44px;
+                                value <=> root.reason;
+                                placeholder: "Masalan: qaytim xato berilgan";
+                                wants-keyboard(n) => { root.request-keyboard(n); }
+                            }
+                        }
+                    }
+                }
+                if !root.keyboard-open: SwKeypad { key(k) => { root.key(k); } }
+                if root.error-text != "": Text { text: root.error-text; font-size: 12.5px; font-weight: 700; color: #B91C1C; wrap: word-wrap; }
+                Rectangle { vertical-stretch: 1; }
+                SwBtn { kind: 4; font-size: 16px; label: "SMENANI YOPISH VA CHOP ETISH"; clicked => { root.confirm(); } }
+            }
+        }
+    }
+
+    // ---- count the drawer note by note
+    if root.denom-open: Rectangle {
+        background: #0F172ACC;
+        TouchArea {}
+        Rectangle {
+            width: 700px;
+            height: 560px;
+            x: (parent.width - self.width) / 2;
+            y: max(8px, (parent.height - self.height) / 2);
+            border-radius: 24px;
+            background: Theme.canvas-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border-soft;
+            HorizontalLayout {
+                padding: 20px;
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 10px;
+                    Text { text: "Pulni dona-dona sanash"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                    DenomRows { vertical-stretch: 1; rows: root.denoms; select(i) => { root.denom-select(i); } }
+                }
+                VerticalLayout {
+                    width: 270px;
+                    spacing: 10px;
+                    SwCard {
+                        height: 92px;
+                        VerticalLayout {
+                            padding: 14px;
+                            SwTh { text: "SANALGAN JAMI"; }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 6px;
+                                Text { text: root.denom-total; font-size: 30px; font-weight: 800; color: Theme.k-text; vertical-alignment: bottom; }
+                                Text { text: "so'm"; font-size: 13px; color: Theme.k-muted; vertical-alignment: bottom; }
+                            }
+                        }
+                    }
+                    SwKeypad { compact: true; key(k) => { root.denom-key(k); } }
+                    Rectangle { vertical-stretch: 1; }
+                    SwBtn { height: 56px; font-size: 15px; label: "SHU SUMMANI QO'LLASH"; clicked => { root.denom-apply(); } }
+                    SwBtn { height: 46px; kind: 1; font-size: 14px; label: "Bekor qilish"; clicked => { root.denom-cancel(); } }
+                }
+            }
+        }
+    }
+}

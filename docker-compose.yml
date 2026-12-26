@@ -1,0 +1,52 @@
+# Bari Biz! Cloud Sync Server + PostgreSQL 16 (1-command VPS deploy: docker compose up -d --build)
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: baribiz-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: baribiz
+      POSTGRES_USER: baribiz
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD .env faylida majburiy}
+      TZ: Asia/Tashkent
+    volumes:
+      - baribiz_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U baribiz -d baribiz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  server:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: baribiz-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://pos.baribiz.uz}
+      UPDATES_DIR: /data/updates
+      DATABASE_URL: postgres://baribiz:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD .env faylida majburiy}@postgres:5432/baribiz?sslmode=disable
+      SYNC_TOKEN: ${SYNC_TOKEN:?SYNC_TOKEN .env faylida majburiy}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_OWNER_CHAT_ID: ${TELEGRAM_OWNER_CHAT_ID:-}
+      # The licence registry is a JSON file: it MUST live on a persistent volume, otherwise every
+      # container rebuild forgets all licences and trials.
+      LICENSE_STORE_PATH: /data/licenses/licenses.json
+      LICENSE_SIGNING_KEY: ${LICENSE_SIGNING_KEY:-}
+      LICENSE_ADMIN_TOKEN: ${LICENSE_ADMIN_TOKEN:-}
+      TZ: Asia/Tashkent
+    volumes:
+      - baribiz_updates:/data/updates
+      - baribiz_licenses:/data/licenses
+
+volumes:
+  baribiz_pgdata:
+  baribiz_updates:
+  baribiz_licenses:

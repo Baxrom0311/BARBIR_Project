@@ -1,0 +1,55 @@
+//! All UI callback registrations, grouped by feature.
+pub(crate) mod assistant;
+mod auth;
+mod cart;
+mod checkout;
+mod devices;
+mod keyboard;
+mod license;
+mod nasiya;
+pub(crate) mod shift;
+pub(crate) mod shift_screens;
+pub(crate) mod staffmgmt;
+#[cfg(test)]
+mod flow_tests;
+mod cashop;
+pub(crate) mod tags;
+#[cfg(test)]
+mod tags_tests;
+pub(crate) mod receipt_cfg;
+pub(crate) mod ombor;
+pub(crate) mod kirim;
+mod suppliers;
+mod system;
+mod updates;
+pub(crate) mod writeoff;
+
+use crate::*;
+
+/// Wires every Slint callback to its handler.
+pub(crate) fn register_all(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    auth::register(ui, state);
+    cart::register(ui, state);
+    checkout::register(ui, state);
+    devices::register(ui, state);
+    keyboard::register(ui, state);
+    license::register(ui, state);
+    nasiya::register(ui, state);
+    shift::register(ui, state);
+    shift_screens::register(ui, state);
+    staffmgmt::register(ui, state);
+    cashop::register(ui, state);
+    tags::register(ui, state);
+    tags::register_journal(ui, state);
+    tags::register_quick(ui, state);
+    assistant::register(ui, state);
+    receipt_cfg::register(ui, state);
+    ombor::register(ui, state);
+    kirim::register(ui, state);
+    suppliers::register(ui, state);
+    system::register(ui, state);
+    updates::register(ui, state);
+    writeoff::register(ui, state);
+}
+
+pub(crate) use license::refresh_ui as license_refresh_ui;

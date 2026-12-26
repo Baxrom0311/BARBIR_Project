@@ -1,0 +1,310 @@
+import { Theme, ReceiptRow, ReceiptDetail } from "../theme.slint";
+import { SwCard, SwTh, SwBtn, SwChip, SwInput, SwPill } from "../components/shift_widgets.slint";
+import { Badge } from "../components/board_widgets.slint";
+
+component RvLine inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> big: false;
+    height: root.big ? 34px : 24px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text { horizontal-stretch: 1; text: root.label; font-size: root.big ? 16px : 13px; font-weight: root.big ? 800 : 400; color: root.big ? Theme.k-text : Theme.k-muted; vertical-alignment: center; }
+        Text { text: root.value; font-size: root.big ? 20px : 14px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+    }
+}
+
+// Kassir tab 3 (Vozvrat) and tab 4 (Cheklar): the same receipt list + detail panel; `refund-mode` only changes the
+// wording and which button is the main one. The refund itself (owner PIN, split dialog) is the existing flow.
+export component ReceiptsView inherits Rectangle {
+    in property <bool> refund-mode: false;
+    in property <[ReceiptRow]> receipts: [];
+    in property <ReceiptDetail> detail;
+    in-out property <string> search-query: "";
+    in-out property <int> filter-index: 0;
+    in-out property <int> date-index: 0; // 0 Bugun, 1 Kecha, 2 Hafta
+    in-out property <string> refund-result: "";
+
+    callback date-changed(int);
+    callback request-keyboard(bool);
+    callback filter-changed(string, int);
+    callback select-receipt(string);
+    callback reprint-receipt(string);
+    callback refund-receipt(string);
+
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        HorizontalLayout {
+            height: 52px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: root.refund-mode ? "Vozvrat" : "Cheklar"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                Text {
+                    text: root.refund-mode ? "Sanani tanlang yoki chek raqamini yozing. Chek to'liq qaytariladi." : "Sanani tanlang yoki chek raqamini yozing (raqam bo'yicha hamma sanalardan qidiriladi).";
+                    font-size: 13px;
+                    color: Theme.k-muted;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    for dname[i] in ["Bugun", "Kecha", "Hafta"]: SwChip {
+                        label: dname;
+                        on: root.search-query == "" && root.date-index == i;
+                        on-color: Theme.k-green;
+                        clicked => {
+                            root.search-query = "";
+                            root.date-index = i;
+                            root.date-changed(i);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Result of the last refund
+        if root.refund-mode && root.refund-result != "": Rectangle {
+            height: 52px;
+            border-radius: 14px;
+            background: Theme.k-green-soft;
+            border-width: 1.5px;
+            border-color: Theme.k-green;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 12px;
+                spacing: 12px;
+                Text { horizontal-stretch: 1; text: root.refund-result; font-size: 15px; font-weight: 800; color: Theme.k-green; vertical-alignment: center; overflow: elide; }
+                VerticalLayout {
+                    alignment: center;
+                    SwPill { label: "Yopish"; clicked => { root.refund-result = ""; } }
+                }
+            }
+        }
+
+        // Search by number + payment filter chips
+        HorizontalLayout {
+            height: 44px;
+            spacing: 10px;
+            SwInput {
+                width: 250px;
+                field-height: 44px;
+                placeholder: "Chek raqami...";
+                value <=> root.search-query;
+                edited-text(t) => { root.filter-changed(t, root.filter-index); }
+                wants-keyboard(n) => { root.request-keyboard(n); }
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    for fname[i] in ["Hammasi", "Naqd", "Karta", "Nasiya", "Vozvrat"]: SwChip {
+                        label: fname;
+                        on: root.filter-index == i;
+                        on-color: Theme.k-green;
+                        clicked => {
+                            root.filter-index = i;
+                            root.filter-changed(root.search-query, i);
+                        }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // Receipt list
+            SwCard {
+                width: 424px;
+                clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.k-field-bg;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            SwTh { horizontal-stretch: 1; text: "CHEK"; vertical-alignment: center; }
+                            SwTh { text: root.receipts.length + " ta"; vertical-alignment: center; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.k-border-soft; }
+
+                    if root.receipts.length == 0: Rectangle {
+                        vertical-stretch: 1;
+                        Text { text: "Chek topilmadi"; font-size: 14px; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+
+                    if root.receipts.length > 0: Flickable {
+                        vertical-stretch: 1;
+                        viewport-height: rc-col.preferred-height;
+                        rc-col := VerticalLayout {
+                            width: parent.width;
+                            alignment: start;
+                            for rec in root.receipts: Rectangle {
+                                height: 60px;
+                                background: root.detail.id == rec.id ? Theme.k-green-soft : transparent;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.refund-result = ""; root.select-receipt(rec.id); } }
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: rec.receipt-number; font-size: 14px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                                        Text { text: rec.created-at + " · " + rec.payment-label; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: rec.total-text; font-size: 14px; font-weight: 800; color: rec.is-refund ? #B91C1C : Theme.k-text; horizontal-alignment: right; }
+                                        if rec.is-refund: Badge { text: "VOZVRAT"; tone: 0; }
+                                    }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Selected receipt
+            SwCard {
+                horizontal-stretch: 1;
+                clip: true;
+
+                if root.detail.id == "": Text {
+                    text: "Ro'yxatdan chekni tanlang";
+                    font-size: 14px;
+                    color: Theme.k-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                if root.detail.id != "": VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        height: 48px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: root.detail.number; font-size: 20px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                            Text { text: root.detail.time-text + " · " + root.detail.cashier; font-size: 13px; color: Theme.k-muted; overflow: elide; }
+                        }
+                        if root.detail.is-refund: VerticalLayout {
+                            alignment: center;
+                            Badge { text: "VOZVRAT"; tone: 0; }
+                        }
+                    }
+
+                    if root.detail.customer != "": Text { text: "Mijoz: " + root.detail.customer; font-size: 13px; font-weight: 700; color: Theme.k-text2; overflow: elide; }
+
+                    Rectangle {
+                        height: 36px;
+                        border-radius: 8px;
+                        background: Theme.k-field-bg;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            SwTh { horizontal-stretch: 1; text: "TOVAR"; vertical-alignment: center; }
+                            SwTh { text: "SUMMA"; vertical-alignment: center; }
+                        }
+                    }
+
+                    Flickable {
+                        vertical-stretch: 1;
+                        viewport-height: dl-col.preferred-height;
+                        dl-col := VerticalLayout {
+                            width: parent.width;
+                            alignment: start;
+                            for ln in root.detail.lines: Rectangle {
+                                height: 52px;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: ln.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                        Text { text: ln.qty-price-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                    }
+                                    Text { text: ln.total-text; font-size: 14px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.k-border-soft; }
+                    VerticalLayout {
+                        spacing: 2px;
+                        if root.detail.discount-text != "": RvLine { label: "Chegirma"; value: root.detail.discount-text; }
+                        if root.detail.cash-text != "": RvLine { label: "Naqd"; value: root.detail.cash-text; }
+                        if root.detail.card-text != "": RvLine { label: "Karta/QR"; value: root.detail.card-text; }
+                        if root.detail.debt-text != "": RvLine { label: "Nasiya"; value: root.detail.debt-text; }
+                        RvLine { label: "Jami"; value: root.detail.total-text; big: true; }
+                    }
+
+                    if root.refund-mode: Text {
+                        text: "Pulni qanday qaytarishni keyingi oynada tanlaysiz. Vozvrat uchun Ombor PIN-kodi kerak bo'lishi mumkin.";
+                        font-size: 12px;
+                        color: Theme.k-muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        height: 52px;
+                        spacing: 10px;
+                        if root.refund-mode: SwBtn {
+                            horizontal-stretch: 1;
+                            height: 52px;
+                            font-size: 16px;
+                            radius: 14px;
+                            kind: 2;
+                            label: "Chekni qaytarish";
+                            enabled: !root.detail.is-refund;
+                            clicked => { root.refund-receipt(root.detail.id); }
+                        }
+                        SwBtn {
+                            horizontal-stretch: 1;
+                            height: 52px;
+                            font-size: 16px;
+                            radius: 14px;
+                            kind: root.refund-mode ? 1 : 0;
+                            label: "Qayta chop etish";
+                            clicked => { root.reprint-receipt(root.detail.id); }
+                        }
+                        if !root.refund-mode: SwBtn {
+                            horizontal-stretch: 1;
+                            height: 52px;
+                            font-size: 16px;
+                            radius: 14px;
+                            kind: 2;
+                            label: "Vozvrat";
+                            enabled: !root.detail.is-refund;
+                            clicked => { root.refund-receipt(root.detail.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

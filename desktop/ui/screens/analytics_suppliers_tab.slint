@@ -1,0 +1,290 @@
+// O5: Ta'minotchi. Supplier list on the left; the chosen supplier's debt, actions and ledger on the right.
+import { Theme, SupplierRow, SupplierTxRow } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { UzPhoneInput } from "../components/uz_phone_input.slint";
+import { Chp, BoardBtn, Th, Badge, BoardField } from "../components/board_widgets.slint";
+
+export component SuppliersTab inherits Rectangle {
+    in property <bool> keyboard-open: false;
+    in property <[SupplierRow]> suppliers: [];
+    in property <[SupplierTxRow]> supplier-txs: [];
+    in-out property <string> search: "";
+    in property <string> header-text: "";
+    in property <string> selected-supplier-id: "";
+    in property <string> selected-supplier-name: "";
+    in property <string> selected-supplier-phone: "";
+    in property <string> selected-supplier-balance: "0 so'm";
+    in property <string> selected-supplier-debt-plain: "0";
+    in property <string> selected-supplier-balance-label: "Hisob nol";
+    in property <int> selected-supplier-balance-status: 0;
+    in-out property <string> selected-supplier-deadline: "";
+    in property <string> selected-supplier-deadline-label: "Belgilanmagan";
+    in property <int> selected-supplier-deadline-status: 0;
+    in-out property <string> new-supplier-deadline: "";
+    in-out property <string> new-supplier-name: "";
+    in-out property <string> new-supplier-phone: "";
+    in-out property <string> tx-amount-input: "";
+    in-out property <string> tx-note-input: "";
+    in-out property <int> tx-kind-mode: 0; // 0 = To'lov, 1 = Qarz/Yuk, 2 = Avans / Boshqa pul
+
+    callback search-edited();
+    callback add-supplier(string, string, string);
+    callback select-supplier(string);
+    // true = recorded (the dialog closes); false = refused (it stays open with what was typed)
+    callback record-supplier-tx(string, int, string, string, string) -> bool;
+    callback update-supplier-deadline(string, string);
+    callback set-deadline-days-preset(int);
+    callback open-date-picker(int); // 0 = new-supplier-deadline, 1 = selected-supplier-deadline
+    callback new-intake();
+
+    // 0 none, 1 new supplier, 2 payment / debt / advance, 3 edit (deadline)
+    property <int> dialog: 0;
+    property <color> accent-soft: Theme.dark-mode ? #271406 : #FFF7ED;
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 12px; padding-right: 12px; padding-bottom: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 48px; spacing: 12px;
+            BoardField {
+                text <=> root.search; placeholder: "Ta'minotchi qidirish…"; radius: 24px; pad: 18px;
+                edited => { root.search-edited(); }
+                accepted => { root.search-edited(); }
+            }
+            BoardBtn { label: "+ Yangi ta'minotchi"; height: 48px; pill: true; font: 14px; clicked => { root.dialog = 1; } }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1; spacing: 12px;
+
+            Rectangle {
+                width: 270px; border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft; clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: 41px;
+                        Th { x: 14px; width: parent.width - 28px; height: parent.height; text: root.header-text; vertical-alignment: center; overflow: elide; }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        viewport-height: root.suppliers.length * 64px;
+                        VerticalLayout {
+                            alignment: start;
+                            if root.suppliers.length == 0: Text {
+                                text: "Ta'minotchi topilmadi.\nYuqoridagi tugma bilan yangisini qo'shing."; font-size: 12.5px; color: Theme.k-muted;
+                                horizontal-alignment: center; vertical-alignment: center; height: 100px;
+                            }
+                            for sup in root.suppliers: Rectangle {
+                                height: 64px;
+                                background: root.selected-supplier-id == sup.id ? root.accent-soft : transparent;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.select-supplier(sup.id); } }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                if root.selected-supplier-id == sup.id: Rectangle { x: 0px; width: 4px; background: #C2410C; }
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 14px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1; alignment: center; spacing: 3px;
+                                        Text { text: sup.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            Badge {
+                                                text: sup.badge-text;
+                                                tone: sup.balance-status == 1 ? (sup.deadline-status == 3 ? 0 : 1) : (sup.balance-status == 2 ? 3 : 2);
+                                            }
+                                        }
+                                    }
+                                    Icon { icon-color: #8B97A8; size: 20px; name: "chevron_right"; y: (parent.height - self.height) / 2; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1; border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft; clip: true;
+                if root.selected-supplier-id == "": Text {
+                    text: "Chapdagi ro'yxatdan ta'minotchini tanlang."; font-size: 13px; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center;
+                }
+                if root.selected-supplier-id != "": VerticalLayout {
+                    padding: 16px; spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: start; spacing: 2px;
+                            Text { text: root.selected-supplier-name; font-size: 22px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                            Text {
+                                text: (root.selected-supplier-phone != "" ? root.selected-supplier-phone : "Telefon kiritilmagan")
+                                    + (root.selected-supplier-deadline-status != 0 ? " · Muddat: " + root.selected-supplier-deadline-label : "");
+                                font-size: 13px; color: Theme.k-muted; overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            Th { text: root.selected-supplier-balance-status == 2 ? "AVANS" : "HOZIRGI QARZ"; horizontal-alignment: right; }
+                            Text {
+                                text: root.selected-supplier-debt-plain; font-size: 30px; font-weight: 800; horizontal-alignment: right;
+                                color: root.selected-supplier-balance-status == 1 ? (root.selected-supplier-deadline-status == 3 ? #B91C1C : #92400E) : (root.selected-supplier-balance-status == 2 ? #1E40AF : #166534);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 52px; spacing: 10px;
+                        Rectangle { horizontal-stretch: 1; BoardBtn { width: parent.width; label: "To'lov qilish"; clicked => { root.tx-kind-mode = 0; root.dialog = 2; } } }
+                        Rectangle { horizontal-stretch: 1; BoardBtn { width: parent.width; label: "Yangi kirim"; kind: 1; clicked => { root.new-intake(); } } }
+                        BoardBtn { label: "Tahrirlash"; kind: 2; small: true; height: 52px; clicked => { root.dialog = 3; } }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1; border-radius: 12px; border-width: 1.5px; border-color: Theme.k-border-soft; clip: true;
+                        VerticalLayout {
+                            Rectangle {
+                                height: 34px; background: Theme.k-field-bg;
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 14px;
+                                    Th { text: "SANA"; width: 120px; vertical-alignment: center; }
+                                    Th { text: "HARAKAT"; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Th { text: "SUMMA"; width: 100px; horizontal-alignment: right; vertical-alignment: center; }
+                                    Th { text: "TO'LANDI"; width: 100px; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                            }
+                            Flickable {
+                                vertical-stretch: 1;
+                                viewport-height: root.supplier-txs.length * 52px;
+                                VerticalLayout {
+                                    alignment: start;
+                                    if root.supplier-txs.length == 0: Text { text: "Hali o'tkazmalar qayd etilmagan"; font-size: 12.5px; color: Theme.k-muted; horizontal-alignment: center; height: 80px; vertical-alignment: center; }
+                                    for tx in root.supplier-txs: Rectangle {
+                                        height: 52px;
+                                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                        HorizontalLayout {
+                                            padding-left: 14px; padding-right: 14px;
+                                            Text { text: tx.date-text; width: 120px; font-size: 13px; color: Theme.k-muted; vertical-alignment: center; }
+                                            Text { text: tx.action-text; horizontal-stretch: 1; font-size: 14px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                            Text { text: tx.sum-text; width: 100px; font-size: 13px; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                            Text { text: tx.paid-text; width: 100px; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dialogs
+    if root.dialog != 0: Rectangle {
+        background: #00000066;
+        TouchArea { clicked => { root.dialog = 0; } }
+        Rectangle {
+            width: 500px; height: root.dialog == 1 ? 320px : (root.dialog == 2 ? 400px : 300px);
+            border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Text {
+                    text: root.dialog == 1 ? "Yangi ta'minotchi" : (root.dialog == 2 ? "Hisob-kitob: " + root.selected-supplier-name : "Tahrirlash: " + root.selected-supplier-name);
+                    font-size: 18px; font-weight: 800; color: Theme.k-text; overflow: elide;
+                }
+
+                // 1: new supplier
+                if root.dialog == 1: VerticalLayout {
+                    spacing: 10px;
+                    BoardField { auto-kb: true; auto-focus: true; text <=> root.new-supplier-name; placeholder: "Ta'minotchi nomi"; }
+                    UzPhoneInput { height: 48px; text <=> root.new-supplier-phone; }
+                    Rectangle {
+                        height: 48px; border-radius: 12px; background: Theme.k-key-bg; border-width: 1.5px; border-color: root.new-supplier-deadline != "" ? #C2410C : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-date-picker(0); } }
+                        HorizontalLayout {
+                            padding-left: 14px; padding-right: 14px; spacing: 8px;
+                            Text {
+                                text: root.new-supplier-deadline != "" ? "Muddat: " + root.new-supplier-deadline : "Muddat tanlash (ixtiyoriy)";
+                                horizontal-stretch: 1; font-size: 14px; font-weight: root.new-supplier-deadline != "" ? 700 : 500; vertical-alignment: center;
+                                color: root.new-supplier-deadline != "" ? Theme.k-text : Theme.k-muted;
+                            }
+                            if root.new-supplier-deadline != "": Rectangle {
+                                width: 28px; height: 28px; y: (parent.height - self.height) / 2; border-radius: 8px; background: Theme.k-field-bg;
+                                TouchArea { x: -6px; y: -6px; width: parent.width + 12px; height: parent.height + 12px; mouse-cursor: pointer; clicked => { root.new-supplier-deadline = ""; } }
+                                Icon { icon-color: Theme.k-muted; size: 14px; name: "close"; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                            }
+                        }
+                    }
+                }
+
+                // 2: payment / debt / advance
+                if root.dialog == 2: VerticalLayout {
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        for m[mi] in ["To'lov berdik", "+ Qarz / Yuk", "Avans / Pul"]: Chp { label: m; on: root.tx-kind-mode == mi; clicked => { root.tx-kind-mode = mi; } }
+                    }
+                    // what is owed now, so the amount can be typed with the number in view
+                    Text {
+                        text: root.selected-supplier-balance-status == 1 ? "Hozirgi qarz: " + root.selected-supplier-debt-plain + " so'm"
+                            : (root.selected-supplier-balance-status == 2 ? "Avans: " + root.selected-supplier-debt-plain + " so'm" : "Hisob nol: qarz yo'q");
+                        font-size: 14px; font-weight: 800;
+                        color: root.selected-supplier-balance-status == 1 ? (Theme.dark-mode ? #FCD34D : #92400E) : Theme.k-text;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        BoardField { auto-kb: true; auto-focus: true; horizontal-stretch: 1; text <=> root.tx-amount-input; placeholder: "Summa (so'm), masalan 500000"; kind: InputType.number; }
+                        if root.tx-kind-mode == 0 && root.selected-supplier-balance-status == 1: Chp {
+                            label: "Hammasi"; height: 48px;
+                            clicked => { root.tx-amount-input = root.selected-supplier-debt-plain; }
+                        }
+                    }
+                    BoardField { auto-kb: true; text <=> root.tx-note-input; placeholder: "Izoh (naqd / karta…)"; }
+                }
+
+                // 3: edit (deadline)
+                if root.dialog == 3: VerticalLayout {
+                    spacing: 10px;
+                    Th { text: "TO'LOV MUDDATI (DEADLINE)"; }
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        for d in [7, 14, 30]: Chp { label: "+" + d + " kun"; clicked => { root.set-deadline-days-preset(d); } }
+                        Chp { label: "Tozalash"; clicked => { root.selected-supplier-deadline = ""; } }
+                    }
+                    Rectangle {
+                        height: 48px; border-radius: 12px; background: Theme.k-key-bg; border-width: 1.5px; border-color: root.selected-supplier-deadline != "" ? #C2410C : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-date-picker(1); } }
+                        Text {
+                            x: 14px; width: parent.width - 28px; height: parent.height;
+                            text: root.selected-supplier-deadline != "" ? root.selected-supplier-deadline : "Kalendardan sana tanlang…";
+                            font-size: 14px; font-weight: root.selected-supplier-deadline != "" ? 700 : 500; vertical-alignment: center;
+                            color: root.selected-supplier-deadline != "" ? Theme.k-text : Theme.k-muted;
+                        }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    height: 48px; spacing: 10px; alignment: end;
+                    BoardBtn { label: "Bekor qilish"; kind: 2; small: true; height: 48px; clicked => { root.dialog = 0; } }
+                    if root.dialog == 1: BoardBtn {
+                        label: "Qo'shish"; small: true; height: 48px;
+                        clicked => { root.add-supplier(root.new-supplier-name, root.new-supplier-phone, root.new-supplier-deadline); root.dialog = 0; }
+                    }
+                    if root.dialog == 2: BoardBtn {
+                        label: root.tx-kind-mode == 1 ? "Qarzni qayd etish" : (root.tx-kind-mode == 2 ? "Avansni saqlash" : "To'lovni saqlash"); small: true; height: 48px;
+                        kind: root.tx-kind-mode == 1 ? 3 : 0;
+                        clicked => {
+                            // closes only when the payment was recorded; a refused one keeps what was typed
+                            if (root.record-supplier-tx(root.selected-supplier-id, root.tx-kind-mode, root.tx-amount-input, root.selected-supplier-deadline, root.tx-note-input)) {
+                                root.dialog = 0;
+                            }
+                        }
+                    }
+                    if root.dialog == 3: BoardBtn {
+                        label: "Saqlash"; small: true; height: 48px;
+                        clicked => { root.update-supplier-deadline(root.selected-supplier-id, root.selected-supplier-deadline); root.dialog = 0; }
+                    }
+                }
+            }
+        }
+    }
+}

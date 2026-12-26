@@ -1,0 +1,821 @@
+import { Theme, Validation, CartItemRow, ProductRow, ReceiptLineRow, CustomerDebtRow, HeldCartRow, QuickGroupRow, QuickItemRow } from "../theme.slint";
+import { StatusBadge } from "../components/status_badge.slint";
+import { Icon } from "../components/icons.slint";
+
+
+
+export component KassaScreen inherits Rectangle {
+    in property <[CartItemRow]> cart-items: [];
+    in property <int> active-cart-slot: 0; // 0 = Chek #1, 1 = Chek #2
+    in property <[HeldCartRow]> held-carts: [];
+    callback new-cart();
+    callback select-quick-group(string);
+    in property <[QuickGroupRow]> quick-groups: [];
+    in property <[QuickItemRow]> quick-items: [];
+    in-out property <bool> quick-open: false;
+    callback print-basket();
+    in property <string> price-filter-text: "";
+    in property <bool> selected-weighed: false;
+    in property <string> selected-unit: "kg";
+    callback catalog-dismissed();
+    callback pay-cash-now();
+    callback pay-card-now();
+    callback toggle-no-receipt();
+    in property <bool> no-receipt: false;
+
+    in property <string> last-scanned-name: "Skaner kutmoqda...";
+    in property <string> last-scanned-price: "0 so'm";
+    // Split payment: three amounts typed on the keypad (digit strings); Rust formats the shown text.
+    in-out property <int> active-pay: 0; // 0=Naqd, 1=Karta/QR, 2=Nasiya
+    in-out property <string> cash-input: "";
+    in-out property <string> card-input: "";
+    in-out property <string> debt-input: "";
+    in property <string> cash-text: "";
+    in property <string> card-text: "";
+    in property <string> debt-text: "";
+    in property <bool> cash-auto: true;
+    in property <string> pay-error: "";
+    in-out property <string> customer-name: "";
+    in-out property <string> customer-phone: "";
+    in property <[CustomerDebtRow]> nasiya-customers: [];
+    in-out property <string> discount-input: "";
+    in property <string> change-text: "0 so'm";
+    in property <string> total-text: "0";
+
+    // Optional Catalog Modal for cashier (NO cost_price shown!)
+    in property <bool> keyboard-open: false;
+    in-out property <bool> catalog-open: false;
+    in property <[ProductRow]> catalog-items: [];
+
+    // Live Thermal Receipt Dock state (synced with Xprinter!)
+    in property <bool> printer-online: false;
+    in property <bool> receipt-has-data: false;
+    in property <int> receipt-print-state: 0;
+    in property <float> receipt-feed-progress: 1.0;
+    in property <string> receipt-store-name: "BARI BIZ!";
+    in property <string> receipt-store-phone: "";
+    in property <string> receipt-title: "SAVDO CHEKI";
+    in property <string> receipt-date: "";
+    in property <string> receipt-cashier: "Do'kon egasi";
+    in property <string> receipt-payment: "Naqd";
+    in property <string> receipt-customer: "";
+    in property <[ReceiptLineRow]> receipt-lines: [];
+    in property <string> receipt-subtotal: "0 so'm";
+    in property <string> receipt-discount: "";
+    in property <string> receipt-total: "0 so'm";
+    in property <string> receipt-paid: "0 so'm";
+    in property <string> receipt-change: "";
+    in property <bool> receipt-is-refund: false;
+
+    callback select-cart-slot(int);
+    callback clear-cart();
+    callback toggle-pack-mode(int);
+    callback inc-qty(int);
+    callback dec-qty(int);
+    callback edit-cart-weight(int);
+    callback remove-item(int);
+    callback quick-add-barcode(string);
+    callback select-pay(int);
+    callback pay-key(string);
+    callback pay-rest();
+    callback pay-reset();
+    callback discount-input-changed(string);
+    callback checkout-clicked();
+    callback add-from-catalog(string);
+    callback open-receipt-modal();
+    callback reprint-last-receipt();
+    callback open-calculator();
+    // Keypad beside the total (K1): digits are the quantity of the selected line unless SKU / SHTRIX / NARX is on.
+    callback entry-commit(int, string);
+    callback entry-key(string);
+    in property <length> window-width: 1024px;
+    callback select-line(int);
+    callback open-mixed();
+    callback open-keyboard();
+    in-out property <int> quick-cash: 0;
+    in property <string> done-title: "";
+    in property <string> done-amount: "";
+    in property <string> done-info: "";
+    in property <string> done-receipt: "";
+    in property <bool> done-print-failed: false;
+    callback reprint-done-receipt();
+    // Banknote buttons next to "Aniq": amounts and shown text, computed from the total (Rust).
+    in property <[int]> cash-chips: [];
+    in property <[string]> cash-chip-labels: [];
+    in property <string> total-count-text: "";
+    in property <string> selected-name: "";
+    in-out property <string> entry-text: "";
+    in-out property <int> entry-mode: 0; // 0 MIQDOR, 1 SKU, 2 SHTRIX, 3 NARX
+    in property <int> selected-index: 0;
+    in property <string> quick-active-name: "";
+    in property <string> quick-summary: "";
+
+
+    background: Theme.canvas-bg;
+
+    function entry-enter() {
+        root.entry-commit(root.entry-mode, root.entry-text);
+        root.entry-text = "";
+        root.entry-mode = 0;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 12px;
+
+        // A) cart + quick products
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 380px;
+            spacing: 10px;
+
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 16px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: Theme.k-border-soft;
+                clip: true;
+
+                VerticalLayout {
+                    // header
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.k-field-bg;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            Text { text: "TOVAR"; horizontal-stretch: 1; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                            Text { text: "NARX"; width: 70px; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "SONI"; width: 130px; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: "SUMMA"; width: 84px; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                    }
+
+                    // After a sale while another receipt is already open: the change stays in a strip above the lines.
+                    if root.cart-items.length != 0 && root.done-amount != "": Rectangle {
+                        height: 46px;
+                        background: Theme.k-green-soft;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 10px;
+                            Text { text: root.done-title; font-size: 13px; font-weight: 700; color: Theme.k-green-ink; vertical-alignment: center; }
+                            Text { text: root.done-amount + " so'm"; font-size: 24px; font-weight: 800; color: Theme.k-green-ink; vertical-alignment: center; }
+                            Text { text: root.done-print-failed ? "Chek chop etilmadi" : root.done-receipt; horizontal-stretch: 1; font-size: 12px; font-weight: root.done-print-failed ? 800 : 400; color: root.done-print-failed ? #B91C1C : Theme.k-text2; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+                            if root.done-print-failed: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 150px;
+                                    height: 34px;
+                                    border-radius: 10px;
+                                    background: #B91C1C;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.reprint-done-receipt(); } }
+                                    Text { text: "Qayta chop etish"; font-size: 13px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+
+                    // After a sale: the change stays big until the next product is scanned.
+                    if root.cart-items.length == 0 && root.done-amount != "": VerticalLayout {
+                        vertical-stretch: 1;
+                        padding: 16px;
+                        spacing: 12px;
+                        alignment: start;
+                        Rectangle {
+                            border-radius: 16px;
+                            background: Theme.k-green-soft;
+                            border-width: 2px;
+                            border-color: Theme.k-green;
+                            VerticalLayout {
+                                padding: 22px;
+                                padding-left: 24px;
+                                padding-right: 24px;
+                                spacing: 6px;
+                                Text { text: root.done-title; font-size: 13px; font-weight: 700; color: Theme.k-green-ink; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text { text: root.done-amount; font-size: 72px; font-weight: 800; color: Theme.k-green-ink; vertical-alignment: bottom; }
+                                    Text { text: "so'm"; font-size: 22px; font-weight: 600; color: Theme.k-green-ink; vertical-alignment: bottom; }
+                                }
+                                Text { text: root.done-info; font-size: 13px; color: Theme.k-text2; wrap: word-wrap; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Rectangle { width: 8px; height: 8px; y: 5px; border-radius: 4px; background: root.done-print-failed ? #DC2626 : #16A34A; }
+                            Text { text: root.done-receipt; font-size: 13px; color: Theme.k-text2; }
+                        }
+                        // The printer did not take the receipt: say so loudly and offer the retry
+                        if root.done-print-failed: Rectangle {
+                            height: 64px;
+                            border-radius: 14px;
+                            background: #FEE2E2;
+                            border-width: 2px;
+                            border-color: #DC2626;
+                            HorizontalLayout {
+                                padding-left: 18px;
+                                padding-right: 10px;
+                                spacing: 12px;
+                                Text { horizontal-stretch: 1; text: "Chek chop etilmadi"; font-size: 18px; font-weight: 800; color: #B91C1C; vertical-alignment: center; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 200px;
+                                        height: 48px;
+                                        border-radius: 12px;
+                                        background: #B91C1C;
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.reprint-done-receipt(); } }
+                                        Text { text: "Qayta chop etish"; font-size: 16px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                        }
+                        // Reprint (or, after "Chek kerak emas", print after all) in one tap
+                        if !root.done-print-failed: HorizontalLayout {
+                            alignment: start;
+                            Rectangle {
+                                width: 150px;
+                                height: 44px;
+                                border-radius: 12px;
+                                background: Theme.k-key-bg;
+                                border-width: 1.5px;
+                                border-color: Theme.k-border;
+                                TouchArea { mouse-cursor: pointer; clicked => { root.reprint-done-receipt(); } }
+                                Text { text: "Chop etish"; font-size: 14px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                        Text {
+                            text: "Keyingi mijoz: tovarni skanerlang. Bu yozuv shunda yo'qoladi.";
+                            font-size: 14px;
+                            color: Theme.k-muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.cart-items.length == 0 && root.done-amount == "": Rectangle {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Text { text: "Savat bo'sh"; font-size: 16px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; }
+                            Text {
+                                text: "Tovarni skanerlang yoki raqam / nom bilan qidiring";
+                                font-size: 12px;
+                                color: Theme.k-muted;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    // lines
+                    if root.cart-items.length > 0: Flickable {
+                        vertical-stretch: 1;
+                        viewport-height: root.cart-items.length * 60px + 4px;
+                        VerticalLayout {
+                            alignment: start;
+                            for item[idx] in root.cart-items: Rectangle {
+                                height: 60px;
+                                background: item.is-last-scanned ? Theme.k-green-soft : transparent;
+                                TouchArea { clicked => { root.select-line(idx); } }
+                                if item.is-last-scanned: Rectangle { x: 0px; width: 4px; background: Theme.k-green; }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 60px;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: item.name; font-size: 15px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            Text { text: item.barcode; font-size: 11px; color: Theme.k-muted; vertical-alignment: center; }
+                                            if item.has-marking: HorizontalLayout {
+                                                spacing: 3px;
+                                                Icon { name: "tick"; size: 12px; y: (parent.height - self.height) / 2; icon-color: Theme.k-green; }
+                                                Text { text: "Asl Belgisi"; font-size: 11px; font-weight: 700; color: Theme.k-green; vertical-alignment: center; }
+                                            }
+                                            if !item.has-marking && item.low-stock: Text { text: "Qoldiq: " + item.stock-text; font-size: 11px; font-weight: 700; color: #B45309; vertical-alignment: center; }
+                                            if !item.is-weighed && item.pack-qty > 1: Rectangle {
+                                                width: 86px;
+                                                height: 20px;
+                                                border-radius: 10px;
+                                                background: Theme.k-field-bg;
+                                                border-width: 1px;
+                                                border-color: Theme.k-border;
+                                                TouchArea { mouse-cursor: pointer; clicked => { root.toggle-pack-mode(idx); } }
+                                                HorizontalLayout {
+                                                    padding: 1px;
+                                                    Rectangle {
+                                                        border-radius: 9px;
+                                                        background: !item.sold-as-pack ? Theme.k-green : transparent;
+                                                        Text { text: "Dona"; font-size: 10px; font-weight: 700; color: !item.sold-as-pack ? #FFFFFF : Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                                    }
+                                                    Rectangle {
+                                                        border-radius: 9px;
+                                                        background: item.sold-as-pack ? Theme.k-green : transparent;
+                                                        Text { text: "Bl(" + item.pack-qty + ")"; font-size: 10px; font-weight: 700; color: item.sold-as-pack ? #FFFFFF : Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        width: 70px;
+                                        text: item.price-plain;
+                                        font-size: 13px;
+                                        color: Theme.k-text2;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                    // quantity
+                                    if !item.is-weighed: HorizontalLayout {
+                                        width: 130px;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Rectangle {
+                                            width: 38px; height: 38px; y: (parent.height - self.height) / 2; border-radius: 10px;
+                                            background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                                            TouchArea { mouse-cursor: pointer; clicked => { root.dec-qty(idx); } }
+                                            Rectangle { width: 12px; height: 2.5px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; border-radius: 1px; background: Theme.k-text; }
+                                        }
+                                        Text { width: 36px; text: item.qty; font-size: 16px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                                        Rectangle {
+                                            width: 38px; height: 38px; y: (parent.height - self.height) / 2; border-radius: 10px;
+                                            background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                                            TouchArea { mouse-cursor: pointer; clicked => { root.inc-qty(idx); } }
+                                            Text { text: "+"; font-size: 20px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                    }
+                                    if item.is-weighed: HorizontalLayout {
+                                        width: 130px;
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 110px; height: 38px; y: (parent.height - self.height) / 2; border-radius: 10px;
+                                            background: Theme.k-green-soft; border-width: 1.5px; border-color: Theme.k-green;
+                                            TouchArea { mouse-cursor: pointer; clicked => { root.edit-cart-weight(idx); } }
+                                            Text { text: item.qty-text; font-size: 14px; font-weight: 800; color: Theme.k-green-ink; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                    }
+                                    Text { width: 84px; text: item.line-total-text; font-size: 15px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+
+                    // selected line
+                    Rectangle {
+                        height: 56px;
+                        background: Theme.k-field-bg;
+                        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.k-border-soft; }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.selected-name != "" ? "Tanlangan: " + root.selected-name : "Qatorni tanlang";
+                                font-size: 12px;
+                                font-weight: root.selected-name != "" ? 700 : 500;
+                                color: root.selected-name != "" ? Theme.k-text : Theme.k-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                width: 110px; height: 36px; y: (parent.height - self.height) / 2; border-radius: 18px;
+                                opacity: root.selected-name != "" ? 1.0 : 0.45;
+                                background: Theme.k-key-bg; border-width: 1.5px; border-color: #FCA5A5;
+                                TouchArea { mouse-cursor: pointer; enabled: root.selected-name != ""; clicked => { root.remove-item(root.selected-index); } }
+                                Text { text: "O'chirish"; font-size: 13px; font-weight: 700; color: #B91C1C; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick products (K5): one bar. Closed it shows the sections; open it shows the sections on the left and the
+            // products of the chosen one. With no sections yet the bar stays closed and says who sets them up.
+            Rectangle {
+                height: root.quick-open && root.quick-groups.length > 0 ? 348px : 48px;
+                border-radius: 12px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: root.quick-open && root.quick-groups.length > 0 ? Theme.k-green : Theme.k-border;
+                clip: true;
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 12px;
+                    spacing: 0px;
+                    Rectangle {
+                        height: 48px;
+                        TouchArea { mouse-cursor: pointer; enabled: root.quick-groups.length > 0; clicked => { root.quick-open = !root.quick-open; } }
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: 6px;
+                            Text { text: "TEZKOR TOVARLAR"; font-size: 13px; font-weight: 800; color: root.quick-open && root.quick-groups.length > 0 ? Theme.k-green-ink : Theme.k-text; vertical-alignment: center; }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.quick-groups.length == 0 ? "Bo'limlar hali yo'q: omborchi Ombor > Tezkor tovarlar bo'limida sozlaydi" : (root.quick-open ? root.quick-active-name : root.quick-summary);
+                                font-size: 13px; color: Theme.k-muted; vertical-alignment: center; overflow: elide;
+                            }
+                            if root.quick-groups.length > 0: HorizontalLayout {
+                                spacing: 4px;
+                                if root.quick-open: Text { text: "Yopish"; font-size: 14px; color: Theme.k-text2; vertical-alignment: center; }
+                                Icon { name: root.quick-open ? "expand_more" : "arrow_up"; size: 18px; y: (parent.height - self.height) / 2; icon-color: Theme.k-text2; }
+                            }
+                        }
+                    }
+                    if root.quick-open && root.quick-groups.length > 0: VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            height: 258px;
+                            spacing: 12px;
+                            Flickable {
+                                width: 150px;
+                                viewport-height: root.quick-groups.length * 54px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    for g in root.quick-groups: Rectangle {
+                                        height: 48px;
+                                        border-radius: 10px;
+                                        background: g.active ? Theme.k-green : Theme.k-key-bg;
+                                        border-width: 1.5px;
+                                        border-color: g.active ? Theme.k-green : Theme.k-border;
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.select-quick-group(g.id); } }
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 8px;
+                                            Text { horizontal-stretch: 1; text: g.name; font-size: 13px; font-weight: 700; color: g.active ? #FFFFFF : Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                            Icon { name: "chevron_right"; size: 18px; y: (parent.height - self.height) / 2; icon-color: g.active ? #FFFFFF : Theme.k-muted; }
+                                        }
+                                    }
+                                }
+                            }
+                            Flickable {
+                                horizontal-stretch: 1;
+                                viewport-height: ceil(root.quick-items.length / 3.0) * 80px;
+                                if root.quick-items.length == 0: Text {
+                                    text: "Bu bo'limda hali tovar yo'q";
+                                    font-size: 13px; color: Theme.k-muted;
+                                }
+                                for it[i] in root.quick-items: Rectangle {
+                                    x: mod(i, 3) * ((parent.width - 16px) / 3 + 8px);
+                                    y: floor(i / 3) * 80px;
+                                    width: (parent.width - 16px) / 3;
+                                    height: 72px;
+                                    border-radius: 12px;
+                                    background: Theme.k-key-bg;
+                                    border-width: 1.5px;
+                                    border-color: Theme.k-border;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.quick-add-barcode(it.barcode); } }
+                                    VerticalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 8px;
+                                        alignment: center;
+                                        spacing: 3px;
+                                        Text { text: it.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                        Text { text: it.price-text; font-size: 12px; font-weight: 500; color: Theme.k-muted; overflow: elide; }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Avval bo'limni, keyin turini bosing: tovar savatga 1 dona qo'shiladi. Bo'limlarni omborchi sozlaydi.";
+                            font-size: 11px;
+                            color: Theme.k-muted;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // B) payment panel (300 px)
+        Rectangle {
+            width: 300px;
+            border-radius: 16px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border-soft;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    height: 40px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: end;
+                        Text { text: "JAMI"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
+                        Text { text: root.total-count-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: end;
+                        Text { text: root.total-text; font-size: 36px; font-weight: 800; color: root.cart-items.length == 0 ? #8B97A8 : Theme.k-text; vertical-alignment: bottom; }
+                        Text { text: "so'm"; font-size: 13px; font-weight: 600; color: Theme.k-muted; vertical-alignment: bottom; }
+                    }
+                }
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 17px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.print-basket(); } }
+                        HorizontalLayout {
+                            alignment: center; spacing: 6px;
+                            Icon { name: "receipt"; size: 15px; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                            Text { text: "Tovarlar ro'yxati"; font-size: 12px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 17px;
+                        background: root.no-receipt ? Theme.k-green-soft : Theme.k-key-bg;
+                        border-width: 1.5px; border-color: root.no-receipt ? Theme.k-green : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-no-receipt(); } }
+                        HorizontalLayout {
+                            alignment: center; spacing: 6px;
+                            Rectangle {
+                                width: 14px; height: 14px; y: (parent.height - self.height) / 2; border-radius: 7px;
+                                border-width: 1.5px; border-color: root.no-receipt ? Theme.k-green : Theme.k-muted;
+                                background: root.no-receipt ? Theme.k-green : transparent;
+                            }
+                            Text { text: "Chek kerak emas"; font-size: 12px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                        }
+                    }
+                }
+                // MIQDOR / SKU / SHTRIX / NARX display
+                Rectangle {
+                    height: 56px;
+                    border-radius: 12px;
+                    background: Theme.k-field-bg;
+                    border-width: 1.5px;
+                    border-color: Theme.k-border;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Rectangle {
+                            width: self-badge.preferred-width + 16px;
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            background: Theme.k-green-soft;
+                            self-badge := Text {
+                                text: root.entry-mode == 1 ? "SKU" : (root.entry-mode == 2 ? "SHTRIX" : (root.entry-mode == 3 ? "NARX" : "MIQDOR"));
+                                font-size: 11px; font-weight: 800; color: Theme.k-green; horizontal-alignment: center; vertical-alignment: center;
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            Text { text: root.entry-text == "" ? (root.entry-mode == 0 ? "1" : "") : root.entry-text; font-size: root.entry-text.character-count > 8 ? 20px : 28px; font-weight: 800; color: root.entry-text == "" ? Theme.k-muted : Theme.k-text; vertical-alignment: center; }
+                            Text { text: root.entry-mode == 0 ? (root.selected-weighed ? root.selected-unit : "dona") : (root.entry-mode == 3 ? "so'm" : ""); font-size: 14px; font-weight: 600; color: Theme.k-muted; vertical-alignment: center; }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 38px;
+                    spacing: 6px;
+                    for lbl[mi] in ["SKU", "SHTRIX", "NARX", "NOM"]: Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 19px;
+                        background: root.entry-mode == mi + 1 ? Theme.k-green : Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: root.entry-mode == mi + 1 ? Theme.k-green : Theme.k-border;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (mi == 3) {
+                                    root.open-keyboard();
+                                } else {
+                                    root.entry-mode = root.entry-mode == mi + 1 ? 0 : mi + 1;
+                                    root.entry-text = "";
+                                }
+                            }
+                        }
+                        Text { text: lbl; font-size: 12px; font-weight: 800; color: root.entry-mode == mi + 1 ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                // keypad
+                VerticalLayout {
+                    spacing: 6px;
+                    for row in [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], [",", "0", "back"]]: HorizontalLayout {
+                        spacing: 6px;
+                        for k in row: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 47px;
+                            border-radius: 12px;
+                            background: kk-ta.pressed ? Theme.k-green-soft : Theme.k-key-bg;
+                            border-width: 1.5px;
+                            border-color: Theme.k-border;
+                            kk-ta := TouchArea { mouse-cursor: pointer; clicked => { root.entry-key(k); } }
+                            if k != "back": Text { text: k; font-size: 21px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                            if k == "back": Icon { name: "backspace"; size: 24px; icon-color: Theme.k-text; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 44px;
+                    border-radius: 12px;
+                    background: Theme.dark-mode ? #FAFAFA : #131B26;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.entry-enter(); } }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        Icon { name: "enter"; size: 18px; y: (parent.height - self.height) / 2; icon-color: Theme.dark-mode ? #131B26 : #FFFFFF; }
+                        Text { text: "Qo'shish"; font-size: 15px; font-weight: 800; color: Theme.dark-mode ? #131B26 : #FFFFFF; vertical-alignment: center; }
+                    }
+                }
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 6px;
+                    opacity: root.cart-items.length > 0 ? 1.0 : 0.45;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 17px;
+                        background: root.quick-cash == 0 ? Theme.k-green-soft : Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: root.quick-cash == 0 ? Theme.k-green : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.quick-cash = 0; } }
+                        Text {
+                            text: "Aniq";
+                            font-size: 12px; font-weight: 700;
+                            color: root.quick-cash == 0 ? Theme.k-green-ink : Theme.k-text;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                    for amt[ai] in root.cash-chips: Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 17px;
+                        background: root.quick-cash == amt ? Theme.k-green-soft : Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: root.quick-cash == amt ? Theme.k-green : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.quick-cash = amt; } }
+                        Text {
+                            text: root.cash-chip-labels[ai];
+                            font-size: 12px; font-weight: 700;
+                            color: root.quick-cash == amt ? Theme.k-green-ink : Theme.k-text;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 62px;
+                    spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 16px;
+                        background: root.cart-items.length > 0 ? Theme.k-green : Theme.k-off-bg;
+                        TouchArea { mouse-cursor: pointer; enabled: root.cart-items.length > 0; clicked => { root.pay-cash-now(); } }
+                        Text { text: "NAQD"; font-size: 18px; font-weight: 800; color: root.cart-items.length > 0 ? #FFFFFF : Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; border-radius: 16px;
+                        background: root.cart-items.length > 0 ? #1D4ED8 : Theme.k-off-bg;
+                        TouchArea { mouse-cursor: pointer; enabled: root.cart-items.length > 0; clicked => { root.pay-card-now(); } }
+                        Text { text: "KARTA"; font-size: 18px; font-weight: 800; color: root.cart-items.length > 0 ? #FFFFFF : Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                HorizontalLayout {
+                    height: 42px;
+                    spacing: 6px;
+                    for name in ["Payme", "Click"]: Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        border-width: 1.5px;
+                        border-color: Theme.k-border-soft;
+                        Text { text: name; font-size: 14px; font-weight: 700; color: #8B97A8; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                Rectangle {
+                    height: 42px;
+                    border-radius: 12px;
+                    background: root.cart-items.length > 0 ? Theme.k-key-bg : Theme.k-field-bg;
+                    border-width: 1.5px;
+                    border-color: Theme.k-border;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.open-mixed(); } }
+                    Text { text: "Aralash / Nasiya"; font-size: 14px; font-weight: 700; color: root.cart-items.length > 0 ? Theme.k-text : #8B97A8; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+
+
+    // Catalog (search results / price lookup / menu "Katalog"): strictly no cost price or profit.
+    if root.catalog-open: Rectangle {
+        background: #131B268C;
+        TouchArea { clicked => { root.catalog-open = false; root.catalog-dismissed(); } }
+        Rectangle {
+            width: 640px;
+            height: Math.min(560px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 16px;
+            drop-shadow-color: #131B2659;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                HorizontalLayout {
+                    height: 64px;
+                    padding-left: 20px;
+                    padding-right: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: root.price-filter-text != "" ? "Narx bo'yicha" : "Katalog"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                        Text {
+                            text: root.price-filter-text != "" ? root.price-filter-text : "Tovarni bosing: savatga 1 dona qo'shiladi";
+                            font-size: 12px; color: Theme.k-muted;
+                        }
+                    }
+                    Rectangle {
+                        width: 44px; height: 44px; y: (parent.height - self.height) / 2; border-radius: 22px;
+                        background: Theme.k-field-bg;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.catalog-open = false; root.catalog-dismissed(); } }
+                        Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.k-border-soft; }
+                if root.catalog-items.length == 0: Rectangle {
+                    vertical-stretch: 1;
+                    Text { text: "Tovar topilmadi"; font-size: 15px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                if root.catalog-items.length > 0: Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: root.catalog-items.length * 62px + 12px;
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-top: 8px;
+                        spacing: 6px;
+                        alignment: start;
+                        for prod in root.catalog-items: Rectangle {
+                            height: 56px;
+                            border-radius: 12px;
+                            background: Theme.k-key-bg;
+                            border-width: 1.5px;
+                            border-color: Theme.k-border;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.add-from-catalog(prod.barcode);
+                                    root.catalog-open = false;
+                                    root.catalog-dismissed();
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 14px; padding-right: 14px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: prod.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                    Text {
+                                        text: prod.barcode + " · " + prod.stock-total-text;
+                                        font-size: 11px;
+                                        font-weight: prod.stock-status == 0 ? 500 : 700;
+                                        color: prod.stock-status == 2 ? Theme.danger : (prod.stock-status == 1 ? (Theme.dark-mode ? Theme.warning : #B45309) : Theme.k-muted);
+                                        overflow: elide;
+                                    }
+                                }
+                                if prod.sku != "": Rectangle {
+                                    width: Math.max(34px, sku-badge.preferred-width + 16px);
+                                    height: 24px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 12px;
+                                    background: Theme.k-green-soft;
+                                    border-width: 1px;
+                                    border-color: Theme.k-green;
+                                    sku-badge := Text { text: prod.sku; font-size: 12px; font-weight: 800; color: Theme.k-green; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                Text { text: prod.sale-unit-text; min-width: 96px; font-size: 14px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

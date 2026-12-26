@@ -1,0 +1,227 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "icons.slint";
+
+component PinKey inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-name: "";
+    in property <bool> muted: false;
+    callback pressed();
+
+    height: 54px;
+    border-radius: 8px;
+    background: ta.pressed ? Theme.ombor-accent : (ta.has-hover ? #27272A : #18181B);
+    border-width: 1px;
+    border-color: ta.pressed ? Theme.ombor-accent : #2E2E34;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pressed(); }
+    }
+
+    if root.icon-name != "": Icon {
+        name: root.icon-name;
+        size: 22px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon-color: ta.pressed ? #FFFFFF : #A1A1AA;
+    }
+
+    if root.icon-name == "": Text {
+        text: root.label;
+        color: ta.pressed ? #FFFFFF : (root.muted ? #A1A1AA : #FFFFFF);
+        font-size: root.muted ? 15px : 22px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component PinModal inherits Rectangle {
+    in property <int> pin-length: 0;
+    in property <string> error-message: "";
+
+    callback digit-pressed(string);
+    callback clear-pressed();
+    callback backspace-pressed();
+    callback submit-pressed();
+    callback cancel-pressed();
+
+    background: #000000D0;
+    TouchArea {}
+
+    Rectangle {
+        width: 420px;
+        height: 520px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: #141417;
+        border-width: 2px;
+        border-color: Theme.ombor-accent;
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            // Header
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        border-radius: 10px;
+                        background: #271406;
+                        border-width: 1px;
+                        border-color: #F9731699;
+                        Icon {
+                            name: "lock";
+                            size: 22px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: Theme.ombor-accent;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "Ombor bo'limiga kirish";
+                            color: #FFFFFF;
+                            font-size: 17px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Omborchi yoki Admin 4 raqamli PIN-kodini tering";
+                            color: #A1A1AA;
+                            font-size: 11px;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 8px;
+                    background: close-ta.has-hover ? #27272A : #1C1C21;
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cancel-pressed(); }
+                    }
+                    Icon {
+                        name: "close";
+                        size: 18px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: #A1A1AA;
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: #27272A; }
+
+            // 4 Glowing Orange PIN Dots
+            HorizontalLayout {
+                alignment: center;
+                spacing: 18px;
+                height: 36px;
+
+                for idx in [0, 1, 2, 3]: Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 10px;
+                    background: idx < root.pin-length ? Theme.ombor-accent : #18181B;
+                    border-width: 2px;
+                    border-color: idx < root.pin-length ? #FDBA74 : #3F3F46;
+                }
+            }
+
+            if root.error-message != "": Text {
+                text: root.error-message;
+                color: Theme.danger;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+
+            // 3x4 Touch Keypad
+            VerticalLayout {
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    PinKey { label: "1"; horizontal-stretch: 1; pressed => { root.digit-pressed("1"); } }
+                    PinKey { label: "2"; horizontal-stretch: 1; pressed => { root.digit-pressed("2"); } }
+                    PinKey { label: "3"; horizontal-stretch: 1; pressed => { root.digit-pressed("3"); } }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    PinKey { label: "4"; horizontal-stretch: 1; pressed => { root.digit-pressed("4"); } }
+                    PinKey { label: "5"; horizontal-stretch: 1; pressed => { root.digit-pressed("5"); } }
+                    PinKey { label: "6"; horizontal-stretch: 1; pressed => { root.digit-pressed("6"); } }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    PinKey { label: "7"; horizontal-stretch: 1; pressed => { root.digit-pressed("7"); } }
+                    PinKey { label: "8"; horizontal-stretch: 1; pressed => { root.digit-pressed("8"); } }
+                    PinKey { label: "9"; horizontal-stretch: 1; pressed => { root.digit-pressed("9"); } }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    PinKey { label: "C"; muted: true; horizontal-stretch: 1; pressed => { root.clear-pressed(); } }
+                    PinKey { label: "0"; horizontal-stretch: 1; pressed => { root.digit-pressed("0"); } }
+                    PinKey { icon-name: "backspace"; muted: true; horizontal-stretch: 1; pressed => { root.backspace-pressed(); } }
+                }
+            }
+
+            // Action Buttons
+            HorizontalLayout {
+                spacing: 12px;
+
+                Rectangle {
+                    height: 48px;
+                    horizontal-stretch: 1;
+                    border-radius: 8px;
+                    background: cancel-ta.has-hover ? #1F1F23 : transparent;
+                    border-width: 1px;
+                    border-color: #3F3F46;
+                    cancel-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cancel-pressed(); }
+                    }
+                    Text {
+                        text: "Bekor qilish";
+                        color: #D4D4D8;
+                        font-size: 13px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: 48px;
+                    horizontal-stretch: 1;
+                    border-radius: 8px;
+                    background: enter-ta.pressed ? Theme.ombor-accent-hover : Theme.ombor-accent;
+                    enter-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.submit-pressed(); }
+                    }
+                    Text {
+                        text: "KIRISH  ->";
+                        color: #FFFFFF;
+                        font-size: 14px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

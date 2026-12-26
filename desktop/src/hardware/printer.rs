@@ -1,0 +1,1136 @@
+use crate::db::{format_tashkent_time, format_uzs};
+use crate::db::sales::{SaleRecord, Shift};
+use super::receipt_config::ReceiptConfig;
+use super::text_enc::{self, EncGuard};
+use crate::fiscal::FiscalReceipt;
+use tracing::info;
+#[cfg(windows)]
+use tracing::warn;
+
+/// Result of a print operation. Never panics even if USB printer is disconnected.
+#[derive(Debug, Clone)]
+pub struct PrintOutcome {
+    pub sent_to_hardware: bool,
+    /// USB-direct mode failed and the bytes went to the Windows print queue instead: success is NOT certain.
+    pub fallback_used: bool,
+    pub message: String,
+}
+
+/// Windows spooler status bits that mean "this printer will not print right now".
+const SPOOLER_ERROR: u32 = 0x0000_0002;
+const SPOOLER_PAPER_JAM: u32 = 0x0000_0008;
+const SPOOLER_PAPER_OUT: u32 = 0x0000_0010;
+const SPOOLER_PAPER_PROBLEM: u32 = 0x0000_0040;
+const SPOOLER_OFFLINE: u32 = 0x0000_0080;
+const SPOOLER_NOT_AVAILABLE: u32 = 0x0000_1000;
+const SPOOLER_DOOR_OPEN: u32 = 0x0040_0000;
+const SPOOLER_FAULT_MASK: u32 = SPOOLER_ERROR
+    | SPOOLER_PAPER_JAM
+    | SPOOLER_PAPER_OUT
+    | SPOOLER_PAPER_PROBLEM
+    | SPOOLER_OFFLINE
+    | SPOOLER_NOT_AVAILABLE
+    | SPOOLER_DOOR_OPEN;
+
+/// `true` when a `PRINTER_INFO_6` status says the printer is off, out of paper, jammed or has its cover open.
+#[allow(dead_code)]
+pub fn spooler_status_is_fault(status: u32) -> bool {
+    status & SPOOLER_FAULT_MASK != 0
+}
+
+/// Builds raw ESC/POS bytes for a standard 80mm Uzbekistan retail thermal receipt (Xprinter).
+pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleRecord, cfg: &ReceiptConfig, fiscal: Option<&FiscalReceipt>) -> Vec<u8> {
+    let _enc = EncGuard::set(cfg.encoding);
+    let mut buf: Vec<u8> = Vec::with_capacity(1024);
+    let w = cfg.width_chars();
+    let dash = "-".repeat(w);
+
+    // Initialize printer (ESC @)
+    buf.extend_from_slice(&[0x1B, 0x40]);
+    buf.extend_from_slice(cfg.encoding.init_bytes());
+    // Center align (ESC a 1)
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01]);
+    // Bold ON (ESC E 1) + Double height/width (GS ! 0x11)
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x11]);
+    push_ascii_line(&mut buf, store_name);
+    // Normal size & bold OFF
+    buf.extend_from_slice(&[0x1D, 0x21, 0x00, 0x1B, 0x45, 0x00]);
+    if !store_phone.trim().is_empty() {
+        push_ascii_line(&mut buf, &format!("Tel: {}", store_phone.trim()));
+    }
+    if !cfg.address.is_empty() {
+        push_ascii_line(&mut buf, &cfg.address);
+    }
+    push_ascii_line(&mut buf, "BARI BIZ! - SAVDO TIZIMI");
+    push_ascii_line(&mut buf, &dash);
+
+    // Receipt title centered bold
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    let title = if sale.is_refund {
+        format!("VOZVRAT CHEKI {}", sale.display_number(cfg.kassa_no))
+    } else {
+        format!("SAVDO CHEKI {}", sale.display_number(cfg.kassa_no))
+    };
+    push_ascii_line(&mut buf, &title);
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+
+    // Left align (ESC a 0)
+    buf.extend_from_slice(&[0x1B, 0x61, 0x00]);
+    let date_clean = format_tashkent_time(&sale.created_at, false);
+    push_ascii_line(&mut buf, &pad_lr("Sana:", &date_clean, w));
+    push_ascii_line(&mut buf, &pad_lr("Kassir:", &sale.cashier_name, w));
+    push_ascii_line(&mut buf, &pad_lr("To'lov turi:", sale.payment_label(), w));
+    if sale.is_mixed() {
+        for (name, amount) in sale.split_lines() {
+            push_ascii_line(&mut buf, &pad_lr(&format!("  {name}:"), &format!("{} so'm", format_uzs(amount.abs())), w));
+        }
+    }
+    if !sale.customer_name.is_empty() {
+        push_ascii_line(&mut buf, &pad_lr("Mijoz:", &sale.customer_name, w));
+    }
+    push_ascii_line(&mut buf, &dash);
+
+    for (idx, item) in sale.items.iter().enumerate() {
+        push_ascii_line(&mut buf, &format!("{}. {}", idx + 1, item.product_name));
+        let left = format!("   {}", item.qty_price_label());
+        let right = format_uzs(item.line_total);
+        push_ascii_line(&mut buf, &pad_lr(&left, &right, w));
+        if let Some(code) = &item.marking_code {
+            let short: String = code.chars().take(24).collect();
+            push_ascii_line(&mut buf, &format!("   [Asl Belgisi: {short}]"));
+        }
+    }
+
+    push_ascii_line(&mut buf, &dash);
+    if sale.discount_uzs > 0 {
+        push_ascii_line(&mut buf, &pad_lr("Oraliq jami:", &format!("{} so'm", format_uzs(sale.subtotal_uzs)), w));
+        push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(sale.discount_uzs)), w));
+    }
+    // Bold ON + double height for JAMI TO'LOV
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
+    push_ascii_line(&mut buf, &pad_lr("JAMI TO'LOV:", &format!("{} so'm", format_uzs(sale.total_uzs)), w));
+    buf.extend_from_slice(&[0x1D, 0x21, 0x00, 0x1B, 0x45, 0x00]);
+    push_ascii_line(&mut buf, &pad_lr("Qabul qilindi:", &format!("{} so'm", format_uzs(sale.paid_uzs)), w));
+    if sale.change_uzs > 0 {
+        push_ascii_line(&mut buf, &pad_lr("Qaytim:", &format!("{} so'm", format_uzs(sale.change_uzs)), w));
+    }
+    push_ascii_line(&mut buf, &dash);
+
+    // Center footer
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01]);
+    if !cfg.footer.is_empty() {
+        push_ascii_line(&mut buf, &cfg.footer);
+    }
+    push_ascii_line(&mut buf, &format!("Chek ID: {}", sale.display_number(cfg.kassa_no)));
+    if let Some(f) = fiscal {
+        push_ascii_line(&mut buf, &format!("Fiskal belgi: {}", f.fiscal_sign));
+        push_qr(&mut buf, &f.qr_url);
+    }
+    buf.extend_from_slice(b"\n\n\n");
+    // Partial cut (GS V 66 0), optional
+    finish_receipt(&mut buf, cfg, true);
+
+    buf
+}
+
+/// Sample receipt used by the "Test chek" button (no sale needed).
+pub fn build_test_receipt_escpos(store_name: &str, store_phone: &str, cfg: &ReceiptConfig) -> Vec<u8> {
+    let _enc = EncGuard::set(cfg.encoding);
+    let w = cfg.width_chars();
+    let dash = "-".repeat(w);
+    let mut buf: Vec<u8> = vec![0x1B, 0x40];
+    buf.extend_from_slice(cfg.encoding.init_bytes());
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01, 0x1B, 0x45, 0x01]);
+    push_ascii_line(&mut buf, store_name);
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    if !store_phone.trim().is_empty() {
+        push_ascii_line(&mut buf, &format!("Tel: {}", store_phone.trim()));
+    }
+    if !cfg.address.is_empty() {
+        push_ascii_line(&mut buf, &cfg.address);
+    }
+    push_ascii_line(&mut buf, &dash);
+    push_ascii_line(&mut buf, "TEST CHEK");
+    buf.extend_from_slice(&[0x1B, 0x61, 0x00]);
+    push_ascii_line(&mut buf, &format!("Qog'oz: {} mm ({} belgi)", cfg.paper_mm, w));
+    push_ascii_line(&mut buf, &pad_lr("1. Namuna tovar", "12 000", w));
+    push_ascii_line(&mut buf, &pad_lr("JAMI TO'LOV:", "12 000 so'm", w));
+    push_ascii_line(&mut buf, &dash);
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01]);
+    if !cfg.footer.is_empty() {
+        push_ascii_line(&mut buf, &cfg.footer);
+    }
+    buf.extend_from_slice(b"\n\n\n");
+    finish_receipt(&mut buf, cfg, true);
+    buf
+}
+
+/// The picker has room for this many printers; the printer name can always be typed by hand.
+const MAX_LISTED_PRINTERS: usize = 8;
+
+/// Names of installed printers (Windows: `Get-Printer`; elsewhere: CUPS `lpstat -e`). Empty on failure.
+/// One line of the printed basket list.
+#[derive(Debug, Clone)]
+pub struct BasketSlipLine {
+    pub name: String,
+    /// `3 dona`, `2 bl(6)`, `1,250 kg` or `1,250 litr`
+    pub qty_label: String,
+    pub unit_price: i64,
+    pub line_total: i64,
+}
+
+/// "TOVARLAR RO'YXATI": the goods taken so far, printed before payment. It is NOT a receipt: nothing is saved.
+pub fn build_basket_slip_escpos(
+    store_name: &str,
+    lines: &[BasketSlipLine],
+    total: i64,
+    cashier: &str,
+    time: &str,
+    cfg: &ReceiptConfig,
+) -> Vec<u8> {
+    let _enc = EncGuard::set(cfg.encoding);
+    let mut buf: Vec<u8> = Vec::with_capacity(1024);
+    let w = cfg.width_chars();
+    let dash = "-".repeat(w);
+    buf.extend_from_slice(&[0x1B, 0x40]);
+    buf.extend_from_slice(cfg.encoding.init_bytes());
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01, 0x1B, 0x45, 0x01]);
+    push_ascii_line(&mut buf, store_name);
+    push_ascii_line(&mut buf, "TOVARLAR RO'YXATI");
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    push_ascii_line(&mut buf, "Bu chek emas: to'lov qilinmagan");
+    buf.extend_from_slice(&[0x1B, 0x61, 0x00]);
+    push_ascii_line(&mut buf, &dash);
+    push_ascii_line(&mut buf, &pad_lr("Sana:", time, w));
+    push_ascii_line(&mut buf, &pad_lr("Kassir:", cashier, w));
+    push_ascii_line(&mut buf, &dash);
+    for (idx, l) in lines.iter().enumerate() {
+        push_ascii_line(&mut buf, &format!("{}. {}", idx + 1, l.name));
+        let left = format!("   {} x {}", l.qty_label, format_uzs(l.unit_price));
+        push_ascii_line(&mut buf, &pad_lr(&left, &format_uzs(l.line_total), w));
+    }
+    push_ascii_line(&mut buf, &dash);
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
+    push_ascii_line(&mut buf, &pad_lr("JAMI:", &format!("{} so'm", format_uzs(total)), w));
+    buf.extend_from_slice(&[0x1D, 0x21, 0x00, 0x1B, 0x45, 0x00]);
+    push_ascii_line(&mut buf, &dash);
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01]);
+    push_ascii_line(&mut buf, "To'lov uchun kassaga murojaat qiling");
+    buf.extend_from_slice(b"\n\n\n");
+    // Never opens the till.
+    finish_receipt(&mut buf, cfg, false);
+    buf
+}
+
+pub fn list_printers() -> Vec<String> {
+    use std::process::Command;
+    #[cfg(windows)]
+    let out = {
+        use std::os::windows::process::CommandExt;
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Printer | Select-Object -ExpandProperty Name"])
+            .creation_flags(0x0800_0000)
+            .output()
+    };
+    #[cfg(not(windows))]
+    let out = Command::new("lpstat").arg("-e").output();
+    let Ok(o) = out else { return Vec::new() };
+    let mut names: Vec<String> = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|n| seen.insert(n.clone()));
+    names.truncate(MAX_LISTED_PRINTERS);
+    names
+}
+
+/// Paper cut and cash-drawer kick at the end of a receipt (both optional).
+fn finish_receipt(buf: &mut Vec<u8>, cfg: &ReceiptConfig, kick_drawer: bool) {
+    if cfg.cut {
+        buf.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]);
+    }
+    if cfg.drawer && kick_drawer {
+        buf.extend_from_slice(&DRAWER_KICK);
+    }
+}
+
+/// ESC p 0: pulse drawer pin 2.
+const DRAWER_KICK: [u8; 5] = [0x1B, 0x70, 0x00, 0x19, 0xFA];
+
+/// Repeats a receipt `copies` times (each copy ends with its own cut). The cash drawer is kicked only
+/// after the LAST copy, not once per copy.
+pub fn repeat_copies(bytes: Vec<u8>, copies: u32) -> Vec<u8> {
+    let n = copies.clamp(1, 3) as usize;
+    let without_kick: &[u8] = bytes.strip_suffix(&DRAWER_KICK).unwrap_or(&bytes);
+    let mut out = Vec::with_capacity(bytes.len() * n);
+    for i in 0..n {
+        out.extend_from_slice(if i + 1 == n { &bytes } else { without_kick });
+    }
+    out
+}
+
+/// Builds raw ESC/POS bytes for X-Report or Z-Report.
+pub fn build_shift_report_escpos(store_name: &str, shift: &Shift, is_z_report: bool, cfg: &ReceiptConfig) -> Vec<u8> {
+    let _enc = EncGuard::set(cfg.encoding);
+    let mut buf: Vec<u8> = Vec::with_capacity(1024);
+    let w = cfg.width_chars();
+    let dash = "-".repeat(w);
+    buf.extend_from_slice(&[0x1B, 0x40]);
+    buf.extend_from_slice(cfg.encoding.init_bytes());
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01, 0x1B, 0x45, 0x01]);
+    push_ascii_line(&mut buf, store_name);
+    push_ascii_line(
+        &mut buf,
+        if is_z_report {
+            "Z-HISOBOT (SMENA YOPILDI)"
+        } else {
+            "X-HISOBOT (JORIY SMENA)"
+        },
+    );
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00, 0x1B, 0x61, 0x00]);
+    push_ascii_line(&mut buf, &dash);
+    push_ascii_line(&mut buf, &format!("Smena: #{} | Kassir: {}", shift.shift_number, shift.cashier_name));
+    push_ascii_line(&mut buf, &format!("Ochildi: {}", format_tashkent_time(&shift.opened_at, false)));
+    if let Some(closed) = &shift.closed_at {
+        push_ascii_line(&mut buf, &format!("Yopildi: {}", format_tashkent_time(closed, false)));
+    }
+    push_ascii_line(&mut buf, &dash);
+    push_ascii_line(&mut buf, &pad_lr("Cheklar soni:", &shift.total_sales_count.to_string(), w));
+    push_ascii_line(&mut buf, &pad_lr("Naqd sotuv:", &format!("{} so'm", format_uzs(shift.total_cash_sales)), w));
+    push_ascii_line(&mut buf, &pad_lr("Karta/QR:", &format!("{} so'm", format_uzs(shift.total_card_sales)), w));
+    push_ascii_line(&mut buf, &pad_lr("Nasiya:", &format!("{} so'm", format_uzs(shift.total_debt_sales)), w));
+    push_ascii_line(&mut buf, &pad_lr("Vozvrat:", &format!("{} so'm", format_uzs(shift.total_refunds)), w));
+    push_ascii_line(&mut buf, &dash);
+    let grand_total = shift.totals().net_revenue;
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    push_ascii_line(&mut buf, &pad_lr("JAMI TUSHUM:", &format!("{} so'm", format_uzs(grand_total)), w));
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    push_ascii_line(&mut buf, &pad_lr("Boshlang'ich naqd:", &format!("{} so'm", format_uzs(shift.opening_cash)), w));
+    push_ascii_line(&mut buf, &pad_lr("Kutilgan naqd:", &format!("{} so'm", format_uzs(shift.expected_cash)), w));
+    if let Some(actual) = shift.actual_cash {
+        push_ascii_line(&mut buf, &pad_lr("Haqiqiy naqd:", &format!("{} so'm", format_uzs(actual)), w));
+    }
+    if let Some(diff) = shift.cash_diff {
+        push_ascii_line(&mut buf, &pad_lr("Farq:", &format!("{} so'm", format_uzs(diff)), w));
+    }
+    push_ascii_line(&mut buf, &dash);
+    buf.extend_from_slice(b"\n\n\n");
+    // X/Z reports never open the till.
+    finish_receipt(&mut buf, cfg, false);
+    buf
+}
+
+/// What follows the price on a shelf tag: a `bool` (true = per kg, as before) or a unit code
+/// (`"kg"` / `"litr"` / `"metr"` give `/kg`, `/litr`, `/metr`; `"dona"` gives nothing).
+pub trait PerUnit {
+    fn price_suffix(&self) -> String;
+}
+
+impl PerUnit for bool {
+    fn price_suffix(&self) -> String {
+        if *self { "/kg".to_string() } else { String::new() }
+    }
+}
+
+impl PerUnit for &str {
+    fn price_suffix(&self) -> String {
+        crate::weight::price_suffix(self)
+    }
+}
+
+/// Builds TSPL barcode label bytes for an Xprinter label printer (58x40mm).
+pub fn build_price_tag_tspl(product_name: &str, barcode: &str, sale_price: i64, per_kg: impl PerUnit) -> Vec<u8> {
+    build_price_tag_tspl_copies(product_name, barcode, sale_price, per_kg, 1)
+}
+
+/// Same label, printed `copies` times (1..=99).
+pub fn build_price_tag_tspl_copies(product_name: &str, barcode: &str, sale_price: i64, per_kg: impl PerUnit, copies: u32) -> Vec<u8> {
+    let copies = copies.clamp(1, 99);
+    let clean_name: String = tspl_text(product_name).chars().take(28).collect();
+    // Code128 payload: printable ASCII only, no quote/backslash that could break out of the TSPL string.
+    let barcode: String = barcode.chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\').collect();
+    let price_str = format!("{} so'm{}", format_uzs(sale_price), per_kg.price_suffix());
+    let tspl = format!(
+        "SIZE 58 mm, 40 mm\r\n\
+         GAP 2 mm, 0 mm\r\n\
+         DIRECTION 1\r\n\
+         CLS\r\n\
+         TEXT 20,20,\"3\",0,1,1,\"{clean_name}\"\r\n\
+         TEXT 20,65,\"4\",0,1,1,\"{price_str}\"\r\n\
+         BARCODE 20,120,\"128\",70,1,0,2,2,\"{barcode}\"\r\n\
+         PRINT {copies},1\r\n"
+    );
+    tspl.into_bytes()
+}
+
+/// What goes on a shelf tag and how big the label is (the Teglar screen).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagOptions {
+    pub width_mm: u32,
+    pub height_mm: u32,
+    pub show_barcode: bool,
+    pub show_block: bool,
+}
+
+impl TagOptions {
+    /// 0 = 30x20, 1 = 40x30, anything else = 58x40.
+    pub fn from_index(index: i32, show_barcode: bool, show_block: bool) -> Self {
+        let (width_mm, height_mm) = match index {
+            0 => (30, 20),
+            1 => (40, 30),
+            _ => (58, 40),
+        };
+        Self { width_mm, height_mm, show_barcode, show_block }
+    }
+}
+
+/// True when `code` is a 13-digit EAN-13 whose check digit is right.
+fn ean13_ok(code: &str) -> bool {
+    if code.len() != 13 || !code.bytes().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let d: Vec<u32> = code.bytes().map(|c| (c - b'0') as u32).collect();
+    let sum: u32 = d[..12].iter().enumerate().map(|(i, v)| if i % 2 == 0 { *v } else { v * 3 }).sum();
+    (10 - sum % 10) % 10 == d[12]
+}
+
+/// Which TSPL symbology to print a shelf-tag barcode in, and its width in modules (one module = one narrow bar).
+/// A valid EAN-13 prints as EAN-13 (95 modules, the shop scanner reads it everywhere); anything else is Code 128
+/// (11 modules per symbol, digit pairs packed two to a symbol).
+fn tag_barcode_kind(code: &str) -> (&'static str, i64) {
+    if ean13_ok(code) {
+        return ("EAN13", 95);
+    }
+    let n = code.chars().count() as i64;
+    let digits = code.bytes().all(|c| c.is_ascii_digit());
+    let symbols = if digits { n / 2 + n % 2 * 2 } else { n };
+    ("128", 11 * (symbols + 3) + 2)
+}
+
+/// Shelf tag with a selectable label size, optional barcode and an optional "Blok (N dona): X so'm" line.
+/// `pack` is `(pack_qty, price_of_one_pack)`; it is only printed when the product really has a pack.
+pub fn build_price_tag_tspl_sized(
+    product_name: &str,
+    barcode: &str,
+    sale_price: i64,
+    per_kg: impl PerUnit,
+    pack: Option<(i64, i64)>,
+    copies: u32,
+    opts: TagOptions,
+) -> Vec<u8> {
+    let copies = copies.clamp(1, 99);
+    let w = (opts.width_mm * 8) as i64; // 203 dpi: 8 dots per mm
+    let h = (opts.height_mm * 8) as i64;
+    let margin = 12;
+    let name_chars = ((w - 2 * margin) / 16).max(8) as usize;
+    let clean_name: String = tspl_text(product_name).chars().take(name_chars).collect();
+    let barcode: String = barcode.chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\').collect();
+    let price_str = format!("{} so'm{}", format_uzs(sale_price), per_kg.price_suffix());
+    // the biggest font whose line still fits the label (font 4 is 24 dots per character, 3 is 16, 2 is 12)
+    let usable = w - 2 * margin;
+    let chars = price_str.chars().count() as i64;
+    let (price_font, price_h) = if chars * 24 <= usable {
+        ("4", 42)
+    } else if chars * 16 <= usable {
+        ("3", 30)
+    } else {
+        ("2", 26)
+    };
+    let price_y = margin + 30;
+    let mut y = price_y + price_h;
+    let mut body = format!(
+        "TEXT {margin},{margin},\"3\",0,1,1,\"{clean_name}\"\r\nTEXT {margin},{price_y},\"{price_font}\",0,1,1,\"{price_str}\"\r\n"
+    );
+    if let (true, Some((qty, price))) = (opts.show_block, pack) {
+        if qty > 1 {
+            // font 2 is 12 dots per character; a narrow label gets the short form
+            let full = format!("Blok ({qty} dona): {} so'm", format_uzs(price));
+            let short = format!("Blok {qty}: {}", format_uzs(price));
+            let line = if full.chars().count() as i64 * 12 <= usable { full } else { short };
+            let line: String = tspl_text(&line).chars().take((usable / 12).max(1) as usize).collect();
+            body.push_str(&format!("TEXT {margin},{y},\"2\",0,1,1,\"{line}\"\r\n"));
+            y += 26;
+        }
+    }
+    if opts.show_barcode && !barcode.is_empty() {
+        let bar_h = ((h - y - 36).clamp(30, 90)) as i64;
+        let (symbology, modules) = tag_barcode_kind(&barcode);
+        let narrow = if modules * 2 <= usable { 2 } else { 1 };
+        // a code too long for the label even with the thinnest bars is left off: a cut-off barcode scans as nothing
+        if modules * narrow <= usable {
+            body.push_str(&format!("BARCODE {margin},{y},\"{symbology}\",{bar_h},1,0,{narrow},{narrow},\"{barcode}\"\r\n"));
+        }
+    }
+    format!(
+        "SIZE {} mm, {} mm\r\nGAP 2 mm, 0 mm\r\nDIRECTION 1\r\nCLS\r\n{body}PRINT {copies},1\r\n",
+        opts.width_mm, opts.height_mm
+    )
+    .into_bytes()
+}
+
+/// Sends raw bytes to the configured Windows USB printer via `winspool.drv`,
+/// never panicking if the printer is offline or not installed.
+/// Printer transport. Default: the Windows print queue named in the settings (works for most printers with their
+/// own driver). `usb`: write straight to the USB printer, for shops where the queue accepts jobs but nothing prints
+/// (setting `printer_transport` = `usb`, set per shop, never the default).
+static USB_DIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_usb_direct(on: bool) {
+    USB_DIRECT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Label printers that only speak TSPL (setting `printer_language` = `tspl`): receipts are converted before sending.
+static TSPL_RECEIPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_tspl_receipts(on: bool) {
+    TSPL_RECEIPTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn usb_direct_enabled() -> bool {
+    USB_DIRECT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn send_raw_to_printer(printer_name: &str, data: &[u8]) -> PrintOutcome {
+    send_raw_impl(printer_name, data, true)
+}
+
+/// Sends to a separate label printer through its own Windows queue: the USB-direct path belongs to the receipt
+/// printer and must never receive the labels.
+pub fn send_raw_to_queue_only(printer_name: &str, data: &[u8]) -> PrintOutcome {
+    send_raw_impl(printer_name, data, false)
+}
+
+fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> PrintOutcome {
+    let converted;
+    let data: &[u8] = if TSPL_RECEIPTS.load(std::sync::atomic::Ordering::Relaxed) && !super::tspl_receipt::is_tspl(data) {
+        converted = super::tspl_receipt::escpos_to_tspl(data);
+        &converted
+    } else {
+        data
+    };
+    #[cfg(target_os = "windows")]
+    {
+        // Opt-in per shop: straight to the USB printer, the Windows queue stays as the fallback.
+        let mut usb_failed = false;
+        if allow_usb_direct && usb_direct_enabled() {
+            match send_raw_usb_direct(data) {
+                Ok(written) => {
+                    info!(bytes = written, "Chek USB orqali to'g'ridan-to'g'ri yuborildi");
+                    return PrintOutcome {
+                        sent_to_hardware: true,
+                        fallback_used: false,
+                        message: format!("Xprinter (USB) ga yuborildi ({written} bayt)"),
+                    };
+                }
+                Err(err) => {
+                    usb_failed = true;
+                    warn!(error = %err, "USB to'g'ridan-to'g'ri yuborish ishlamadi, Windows navbatiga o'tildi");
+                }
+            }
+        }
+        match send_raw_windows(printer_name, data) {
+            Ok(written) => {
+                info!(printer = printer_name, bytes = written, usb_failed, "Chek printerga yuborildi");
+                PrintOutcome {
+                    sent_to_hardware: true,
+                    fallback_used: usb_failed,
+                    message: if usb_failed {
+                        format!("USB ishlamadi, Windows navbati ({printer_name}) ga yuborildi ({written} bayt): chiqmasligi mumkin")
+                    } else {
+                        format!("Xprinter ({printer_name}) ga yuborildi ({written} bayt)")
+                    },
+                }
+            }
+            Err(err) => {
+                warn!(printer = printer_name, error = %err, "Printer topilmadi, mock rejimda saqlandi");
+                PrintOutcome {
+                    sent_to_hardware: false,
+                    fallback_used: false,
+                    message: format!("Printer ulanmagan ({printer_name}): {err}"),
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = allow_usb_direct;
+        info!(printer = printer_name, bytes = data.len(), "Mock print (non-Windows)");
+        PrintOutcome {
+            sent_to_hardware: false,
+            fallback_used: false,
+            message: format!("Mock print: {} bayt ({})", data.len(), printer_name),
+        }
+    }
+}
+
+/// Checks whether the configured Windows printer exists AND is actually online
+/// (not marked `WORK_OFFLINE` / `PRINTER_STATUS_OFFLINE` / `ERROR` / `NOT_AVAILABLE`).
+pub fn check_printer_online(printer_name: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        // Only for shops that print straight to USB: the plugged-in USB printer is what receipts go through.
+        if usb_direct_enabled() && usb_printer_present() {
+            return true;
+        }
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Graphics::Printing::{ClosePrinter, OpenPrinterW};
+
+        const PRINTER_ATTRIBUTE_WORK_OFFLINE: u32 = 0x0000_0400;
+
+        #[repr(C)]
+        struct PrinterInfo5W {
+            printer_name: *mut u16,
+            port_name: *mut u16,
+            attributes: u32,
+            device_not_selected_timeout: u32,
+            transmission_retry_timeout: u32,
+        }
+
+        #[repr(C)]
+        struct PrinterInfo6 {
+            dw_status: u32,
+        }
+
+        #[link(name = "winspool")]
+        extern "system" {
+            fn GetPrinterW(
+                hprinter: HANDLE,
+                level: u32,
+                pprinter: *mut u8,
+                cbbuf: u32,
+                pcbneeded: *mut u32,
+            ) -> i32;
+        }
+
+        let wide: Vec<u16> = OsStr::new(printer_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut handle = HANDLE::default();
+        let opened = unsafe { OpenPrinterW(PCWSTR(wide.as_ptr()), &mut handle, None).is_ok() };
+        if !opened {
+            return false;
+        }
+
+        let mut online = true;
+
+        // Check Level 5 (Attributes -> PRINTER_ATTRIBUTE_WORK_OFFLINE when USB cable unplugged)
+        let mut needed5: u32 = 0;
+        unsafe {
+            GetPrinterW(handle, 5, std::ptr::null_mut(), 0, &mut needed5);
+        }
+        if needed5 as usize >= std::mem::size_of::<PrinterInfo5W>() && needed5 <= 65_536 {
+            let mut buf5 = vec![0u64; (needed5 as usize + 7) / 8];
+            let ok5 = unsafe {
+                GetPrinterW(
+                    handle,
+                    5,
+                    buf5.as_mut_ptr() as *mut u8,
+                    (buf5.len() * std::mem::size_of::<u64>()) as u32,
+                    &mut needed5,
+                ) != 0
+            };
+            if ok5 {
+                let info5 = unsafe { &*(buf5.as_ptr() as *const PrinterInfo5W) };
+                if (info5.attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE) != 0 {
+                    online = false;
+                }
+            }
+        }
+
+        // Check Level 6 (Live spooler status flags)
+        if online {
+            let mut info6 = PrinterInfo6 { dw_status: 0 };
+            let mut needed6: u32 = 0;
+            let ok6 = unsafe {
+                GetPrinterW(
+                    handle,
+                    6,
+                    (&mut info6 as *mut PrinterInfo6) as *mut u8,
+                    std::mem::size_of::<PrinterInfo6>() as u32,
+                    &mut needed6,
+                ) != 0
+            };
+            if ok6 && spooler_status_is_fault(info6.dw_status) {
+                online = false;
+            }
+        }
+
+        let _ = unsafe { ClosePrinter(handle) };
+        online
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = printer_name;
+        false
+    }
+}
+
+#[cfg(target_os = "windows")]
+/// Symbolic links of the USB printer-class devices Windows knows about (`\\?\usb#vid_...#{28d78fad-...}`).
+#[cfg(target_os = "windows")]
+fn usb_printer_device_paths() -> Vec<String> {
+    use windows::core::{w, PWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ};
+
+    let mut out = Vec::new();
+    unsafe {
+        let mut hkey = HKEY::default();
+        let opened = RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!("SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{28d78fad-5a12-11d1-ae5b-0000f803a8c2}"),
+            0,
+            KEY_READ,
+            &mut hkey,
+        );
+        if opened != ERROR_SUCCESS {
+            return out;
+        }
+        for index in 0..64u32 {
+            let mut name = [0u16; 512];
+            let mut len = name.len() as u32;
+            let rc = RegEnumKeyExW(hkey, index, PWSTR(name.as_mut_ptr()), &mut len, None, PWSTR::null(), None, None);
+            if rc != ERROR_SUCCESS {
+                break;
+            }
+            let key = String::from_utf16_lossy(&name[..(len as usize).min(name.len())]);
+            if let Some(rest) = key.strip_prefix("##?#") {
+                out.push(format!("\\\\?\\{rest}"));
+            }
+        }
+        let _ = RegCloseKey(hkey);
+    }
+    out
+}
+
+/// Opens the first USB printer that is really plugged in (stale registry entries fail to open and are skipped).
+#[cfg(target_os = "windows")]
+fn open_usb_printer() -> Result<windows::Win32::Foundation::HANDLE, String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    let paths = usb_printer_device_paths();
+    if paths.is_empty() {
+        return Err("USB printer topilmadi".into());
+    }
+    let mut last = String::from("USB printer ochilmadi");
+    for path in paths {
+        let wide: Vec<u16> = OsStr::new(&path).encode_wide().chain(std::iter::once(0)).collect();
+        let opened = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                HANDLE::default(),
+            )
+        };
+        match opened {
+            Ok(handle) => return Ok(handle),
+            Err(e) => last = format!("{path}: {e}"),
+        }
+    }
+    Err(last)
+}
+
+/// Writes the bytes straight to the USB printer, bypassing the Windows print queue.
+#[cfg(target_os = "windows")]
+fn send_raw_usb_direct(data: &[u8]) -> Result<u32, String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::WriteFile;
+
+    let handle = open_usb_printer()?;
+    let mut total: u32 = 0;
+    let mut result = Ok(());
+    for chunk in data.chunks(16 * 1024) {
+        let mut written: u32 = 0;
+        let ok = unsafe { WriteFile(handle, Some(chunk), Some(&mut written), None) };
+        match ok {
+            Ok(()) if written as usize == chunk.len() => total += written,
+            Ok(()) => {
+                result = Err(format!("USB: {written}/{} bayt yozildi", chunk.len()));
+                break;
+            }
+            Err(e) => {
+                result = Err(format!("USB WriteFile: {e}"));
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(handle) };
+    result.map(|()| total)
+}
+
+#[cfg(target_os = "windows")]
+fn usb_printer_present() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    match open_usb_printer() {
+        Ok(handle) => {
+            let _ = unsafe { CloseHandle(handle) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn send_raw_windows(printer_name: &str, data: &[u8]) -> Result<u32, String> {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Graphics::Printing::{
+        ClosePrinter, EndDocPrinter, EndPagePrinter, OpenPrinterW, StartDocPrinterW,
+        StartPagePrinter, WritePrinter, DOC_INFO_1W,
+    };
+
+    let printer_wide: Vec<u16> = OsStr::new(printer_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut doc_name: Vec<u16> = OsStr::new("Bari Biz! Receipt")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut data_type: Vec<u16> = OsStr::new("RAW")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut handle = HANDLE::default();
+    unsafe {
+        OpenPrinterW(PCWSTR(printer_wide.as_ptr()), &mut handle, None)
+            .map_err(|e| format!("OpenPrinterW: {e}"))?;
+    }
+
+    let mut doc_info = DOC_INFO_1W {
+        pDocName: PWSTR(doc_name.as_mut_ptr()),
+        pOutputFile: PWSTR::null(),
+        pDatatype: PWSTR(data_type.as_mut_ptr()),
+    };
+
+    let job_id = unsafe { StartDocPrinterW(handle, 1, &mut doc_info as *mut DOC_INFO_1W as *const _) };
+    if job_id == 0 {
+        let _ = unsafe { ClosePrinter(handle) };
+        return Err("StartDocPrinterW xatosi".into());
+    }
+
+    let page_ok = unsafe { StartPagePrinter(handle).as_bool() };
+    if !page_ok {
+        let _ = unsafe { EndDocPrinter(handle) };
+        let _ = unsafe { ClosePrinter(handle) };
+        return Err("StartPagePrinter xatosi".into());
+    }
+
+    let mut written: u32 = 0;
+    let write_ok = unsafe {
+        WritePrinter(
+            handle,
+            data.as_ptr() as *const c_void,
+            data.len() as u32,
+            &mut written,
+        )
+        .as_bool()
+    };
+
+    let _ = unsafe { EndPagePrinter(handle) };
+    let _ = unsafe { EndDocPrinter(handle) };
+    let _ = unsafe { ClosePrinter(handle) };
+
+    if !write_ok {
+        return Err("WritePrinter xatosi".into());
+    }
+    if written as usize != data.len() {
+        return Err(format!("WritePrinter: {written}/{} bayt yozildi", data.len()));
+    }
+    Ok(written)
+}
+
+/// Native ESC/POS QR code (GS ( k), centered by the caller. Skips URLs the printer cannot hold.
+fn push_qr(buf: &mut Vec<u8>, data: &str) {
+    let bytes = data.as_bytes();
+    if bytes.is_empty() || bytes.len() > 700 {
+        return;
+    }
+    let len = bytes.len() + 3;
+    buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]); // model 2
+    // Module size shrinks with the payload so the symbol stays within a 58 mm (384 dot) receipt.
+    let module = if bytes.len() <= 150 { 6 } else if bytes.len() <= 350 { 4 } else { 3 };
+    buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, module]);
+    buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]); // error correction M
+    buf.extend_from_slice(&[0x1D, 0x28, 0x6B, (len & 0xFF) as u8, (len >> 8) as u8, 0x31, 0x50, 0x30]);
+    buf.extend_from_slice(bytes);
+    buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]); // print
+    buf.push(b'\n');
+}
+
+fn push_ascii_line(buf: &mut Vec<u8>, line: &str) {
+    buf.extend_from_slice(&text_enc::encode(line));
+    buf.push(b'\n');
+}
+
+fn sanitize_ascii(s: &str) -> String {
+    text_enc::fold(s)
+}
+
+/// Text for a quoted TSPL string: folded to ASCII, with the characters that end or escape it removed.
+fn tspl_text(s: &str) -> String {
+    sanitize_ascii(s).chars().filter(|c| *c != '"' && *c != '\\').collect()
+}
+
+fn pad_lr(left: &str, right: &str, width: usize) -> String {
+    let l = text_enc::fold(left);
+    let r = text_enc::fold(right);
+    let total = l.chars().count() + r.chars().count();
+    if total >= width {
+        format!("{l} {r}")
+    } else {
+        format!("{l}{}{r}", " ".repeat(width - total))
+    }
+}
+
+#[cfg(test)]
+mod basket_slip_tests {
+    use super::*;
+    use crate::hardware::text_enc::TextEnc;
+
+    fn lines() -> Vec<BasketSlipLine> {
+        vec![
+            BasketSlipLine { name: "Coca-Cola 1.5L".into(), qty_label: "2 dona".into(), unit_price: 12_000, line_total: 24_000 },
+            BasketSlipLine { name: "Olma".into(), qty_label: "1,250 kg".into(), unit_price: 8_000, line_total: 10_000 },
+        ]
+    }
+
+    #[test]
+    fn slip_lists_goods_total_and_cuts() {
+        let cfg = ReceiptConfig { encoding: TextEnc::Translit, drawer: true, ..ReceiptConfig::default() };
+        let bytes = build_basket_slip_escpos("BARI BIZ!", &lines(), 34_000, "Dilnoza", "2026-12-20 14:32:00", &cfg);
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        for want in ["TOVARLAR RO'YXATI", "Bu chek emas", "Coca-Cola 1.5L", "2 dona x 12 000", "1,250 kg x 8 000", "34 000 so'm", "Dilnoza", "To'lov uchun kassaga murojaat qiling"] {
+            assert!(text.contains(want), "missing {want:?}");
+        }
+        assert!(bytes.ends_with(&[0x1D, 0x56, 0x42, 0x00]), "ends with the cut command");
+        assert!(!bytes.windows(2).any(|w| w == [0x1B, 0x70]), "never kicks the drawer");
+    }
+
+    #[test]
+    fn slip_honours_paper_width() {
+        let longest = |paper_mm: u32| {
+            let cfg = ReceiptConfig { paper_mm, encoding: TextEnc::Translit, ..ReceiptConfig::default() };
+            let b = build_basket_slip_escpos("S", &lines(), 34_000, "K", "t", &cfg);
+            String::from_utf8_lossy(&b).lines().filter(|l| l.starts_with("----")).map(|l| l.trim().len()).max().unwrap_or(0)
+        };
+        assert_eq!(longest(58), 32);
+        assert_eq!(longest(80), 42);
+    }
+}
+
+#[cfg(test)]
+mod fiscal_tests {
+    use super::*;
+
+    #[test]
+    fn qr_command_is_emitted_only_with_fiscal_receipt() {
+        let f = FiscalReceipt { sale_id: "s".into(), provider: "mock".into(), fiscal_sign: "ABC123".into(), qr_url: "https://x.invalid/q".into(), registered_at: String::new() };
+        let mut with = Vec::new();
+        push_qr(&mut with, &f.qr_url);
+        assert!(with.windows(3).any(|w| w == [0x1D, 0x28, 0x6B]));
+        let mut none = Vec::new();
+        push_qr(&mut none, "");
+        assert!(none.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::*;
+    use crate::hardware::text_enc::TextEnc;
+
+    fn cfg(enc: TextEnc, drawer: bool) -> ReceiptConfig {
+        ReceiptConfig { encoding: enc, drawer, ..ReceiptConfig::default() }
+    }
+
+    #[test]
+    fn test_receipt_modes_and_drawer() {
+        let ascii = build_test_receipt_escpos("Дўкон Қулай", "", &cfg(TextEnc::Translit, false));
+        assert!(ascii.iter().all(|b| b.is_ascii()));
+        assert!(!ascii.windows(3).any(|w| w == [0x1B, 0x74, 0x11]));
+        assert!(!ascii.windows(2).any(|w| w == [0x1B, 0x70]));
+
+        let ru = build_test_receipt_escpos("Дўкон", "", &cfg(TextEnc::Cp866, true));
+        assert!(ru.windows(3).any(|w| w == [0x1B, 0x74, 0x11]), "code page select");
+        assert!(ru.contains(&0x84), "Д in PC866");
+        assert!(ru.windows(5).any(|w| w == [0x1B, 0x70, 0x00, 0x19, 0xFA]), "drawer kick");
+        // after the builder returns, the thread falls back to the default mode
+        assert_eq!(text_enc::fold("я"), "ya");
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    use crate::hardware::text_enc::TextEnc;
+
+    #[test]
+    fn tspl_fields_cannot_break_out_of_their_quotes() {
+        let t = String::from_utf8(build_price_tag_tspl("Cola\"\r\nPRINT 9,9\\", "123\"\r\nCLS\r\n45", 1000, false)).unwrap();
+        // exactly the commands we wrote: one CRLF per template line, nothing injected
+        assert_eq!(t.matches("\r\n").count(), 8, "{t:?}");
+        assert!(t.contains("\"12345\"") || t.contains("\"123CLS45\""), "{t:?}");
+        assert!(!t.contains("PRINT 9,9\r\n"));
+    }
+
+    #[test]
+    fn drawer_kicks_once_for_multi_copy_sale_receipts_and_never_on_reports() {
+        let cfg = ReceiptConfig { drawer: true, encoding: TextEnc::Translit, ..ReceiptConfig::default() };
+        let one = build_test_receipt_escpos("S", "", &cfg);
+        let kicks = |b: &[u8]| b.windows(5).filter(|w| *w == DRAWER_KICK).count();
+        assert_eq!(kicks(&one), 1);
+        assert_eq!(kicks(&repeat_copies(one, 3)), 1, "one kick for 3 copies");
+        let shift = Shift { id: "s".into(), shift_number: 1, cashier_name: "k".into(), status: "open".into(), ..Default::default() };
+        assert_eq!(kicks(&build_shift_report_escpos("S", &shift, false, &cfg)), 0);
+    }
+
+    #[test]
+    fn price_tag_copies_are_clamped_and_one_by_default() {
+        let one = String::from_utf8(build_price_tag_tspl("Cola", "123", 1000, false)).unwrap();
+        assert!(one.contains("PRINT 1,1"));
+        let many = String::from_utf8(build_price_tag_tspl_copies("Cola", "123", 1000, false, 5)).unwrap();
+        assert!(many.contains("PRINT 5,1"));
+        assert!(String::from_utf8(build_price_tag_tspl_copies("Cola", "123", 1000, false, 0)).unwrap().contains("PRINT 1,1"));
+        assert!(String::from_utf8(build_price_tag_tspl_copies("Cola", "123", 1000, false, 500)).unwrap().contains("PRINT 99,1"));
+    }
+
+    #[test]
+    fn sized_price_tag_follows_size_and_options_and_cannot_be_injected() {
+        let full = TagOptions::from_index(1, true, true);
+        let t = String::from_utf8(build_price_tag_tspl_sized("Cola\"\r\nPRINT 9,9", "4780000000011", 12_000, false, Some((6, 72_000)), 3, full)).unwrap();
+        assert!(t.starts_with("SIZE 40 mm, 30 mm\r\n"), "{t:?}");
+        assert!(t.contains("Blok 6: 72 000"), "narrow 40 mm label uses the short block line: {t:?}");
+        assert!(t.contains("BARCODE") && t.contains("PRINT 3,1"));
+        assert!(!t.contains("\r\nPRINT 9,9"), "{t:?}");
+        let bare = String::from_utf8(build_price_tag_tspl_sized("Cola", "123", 1000, true, Some((6, 6000)), 1, TagOptions::from_index(0, false, false))).unwrap();
+        assert!(bare.starts_with("SIZE 30 mm, 20 mm\r\n"));
+        assert!(!bare.contains("BARCODE") && !bare.contains("Blok"));
+        assert!(bare.contains("so'm/kg"));
+        // a single-piece product never gets a block line
+        let single = String::from_utf8(build_price_tag_tspl_sized("Non", "1", 4000, false, Some((1, 4000)), 1, full)).unwrap();
+        assert!(!single.contains("Blok"));
+        assert!(TagOptions::from_index(9, true, true).width_mm == 58);
+    }
+
+    /// Right edge (in dots) of every TEXT and BARCODE line of a label, from the font and module widths.
+    fn right_edges(tspl: &str) -> Vec<i64> {
+        let mut out = Vec::new();
+        for line in tspl.split("\r\n") {
+            let q: Vec<&str> = line.split('"').collect();
+            if line.starts_with("TEXT ") && q.len() >= 4 {
+                let x: i64 = line["TEXT ".len()..].split(',').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let per_char = match q[1] {
+                    "4" => 24,
+                    "3" => 16,
+                    _ => 12,
+                };
+                out.push(x + per_char * q[3].chars().count() as i64);
+            } else if line.starts_with("BARCODE ") && q.len() >= 4 {
+                let x: i64 = line["BARCODE ".len()..].split(',').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let narrow: i64 = q[2].split(',').nth(4).and_then(|v| v.parse().ok()).unwrap_or(2);
+                let modules = if q[1] == "EAN13" {
+                    95
+                } else {
+                    let n = q[3].len() as i64;
+                    let sym = if q[3].bytes().all(|c| c.is_ascii_digit()) { n / 2 + n % 2 * 2 } else { n };
+                    11 * (sym + 3) + 2
+                };
+                out.push(x + modules * narrow);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_tag_size_keeps_long_prices_blocks_and_barcodes_inside_the_label() {
+        for index in 0..3 {
+            let opts = TagOptions::from_index(index, true, true);
+            let width = (opts.width_mm * 8) as i64;
+            for (price, per_kg) in [(900, false), (12_000, false), (1_250_000, false), (125_000_000, true)] {
+                for barcode in ["4780000000011", "4006381333931", "12345678", "SKU-00042-LONG-CODE", "47800000000111234"] {
+                    let t = String::from_utf8(build_price_tag_tspl_sized(
+                        "Coca-Cola 1.5L juda uzun nomli tovar",
+                        barcode,
+                        price,
+                        per_kg,
+                        Some((24, price * 24)),
+                        1,
+                        opts,
+                    ))
+                    .unwrap();
+                    for edge in right_edges(&t) {
+                        assert!(edge <= width, "size {index}, price {price}, code {barcode}: {edge} > {width}\n{t}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_valid_ean13_prints_as_ean13_and_an_invalid_one_as_code128() {
+        assert!(ean13_ok("4006381333931"));
+        assert!(!ean13_ok("4006381333932"));
+        assert!(!ean13_ok("400638133393"));
+        let ok = String::from_utf8(build_price_tag_tspl_sized("Cola", "4006381333931", 1000, false, None, 1, TagOptions::from_index(0, true, false))).unwrap();
+        assert!(ok.contains("\"EAN13\""), "{ok}");
+        // the printer would recompute the check digit of a wrong EAN13 and print another number: use Code 128
+        let bad = String::from_utf8(build_price_tag_tspl_sized("Cola", "4780000000012", 1000, false, None, 1, TagOptions::from_index(0, true, false))).unwrap();
+        assert!(bad.contains("\"128\"") && bad.contains("\"4780000000012\""), "{bad}");
+    }
+
+    #[test]
+    fn the_biggest_price_font_that_fits_is_used() {
+        let t = |price, idx| String::from_utf8(build_price_tag_tspl_sized("Non", "1", price, false, None, 1, TagOptions::from_index(idx, false, false))).unwrap();
+        assert!(t(12_000, 1).contains("\"4\",0,1,1,\"12 000 so'm\""));
+        assert!(t(1_250_000, 1).contains("\"3\",0,1,1,\"1 250 000 so'm\""));
+        assert!(t(12_000, 0).contains("\"3\",0,1,1,\"12 000 so'm\""));
+    }
+
+    #[test]
+    fn qr_stays_narrow_for_long_urls() {
+        let mut b = Vec::new();
+        push_qr(&mut b, &"x".repeat(300));
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 4]));
+    }
+}
+
+#[cfg(test)]
+mod spooler_status_tests {
+    use super::spooler_status_is_fault;
+
+    #[test]
+    fn paper_out_jam_door_open_and_offline_are_faults() {
+        assert!(!spooler_status_is_fault(0));
+        assert!(spooler_status_is_fault(0x10), "paper out");
+        assert!(spooler_status_is_fault(0x8), "paper jam");
+        assert!(spooler_status_is_fault(0x40), "paper problem");
+        assert!(spooler_status_is_fault(0x40_0000), "door open");
+        assert!(spooler_status_is_fault(0x80), "offline");
+        assert!(spooler_status_is_fault(0x2), "error");
+        assert!(spooler_status_is_fault(0x1000), "not available");
+        // printing / busy / waiting are normal states
+        assert!(!spooler_status_is_fault(0x400), "printing");
+        assert!(!spooler_status_is_fault(0x200), "busy");
+    }
+}

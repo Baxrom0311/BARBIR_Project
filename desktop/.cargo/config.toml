@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-msvc]
+# Statically link Visual C++ Runtime so BariBiz.exe runs on any clean Windows 8 / 10 / 11 PC
+# with ZERO missing vcruntime140.dll errors!
+rustflags = ["-C", "target-feature=+crt-static"]

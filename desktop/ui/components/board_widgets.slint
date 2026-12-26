@@ -1,0 +1,123 @@
+// Small widgets shared by the Ombor boards (O1, O5, O6, O7, O12): chips, buttons, table header text, badges, toggle.
+import { Theme, KeyboardCtl } from "../theme.slint";
+
+// Board `.chp`: 40px pill chip, orange when on.
+export component Chp inherits Rectangle {
+    in property <string> label;
+    in property <bool> on: false;
+    callback clicked();
+    height: 40px;
+    preferred-width: chp-text.preferred-width + 32px;
+    border-radius: 20px;
+    background: root.on ? #C2410C : Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: root.on ? #C2410C : Theme.k-border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    chp-text := Text { text: root.label; font-size: 13px; font-weight: 700; color: root.on ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// Board `.btn`: kind 0 orange, 1 orange outline, 2 grey outline, 3 red, 4 grey with red text (delete). `small` is board `.sm`.
+export component BoardBtn inherits Rectangle {
+    in property <string> label;
+    in property <int> kind: 0;
+    in property <bool> small: false;
+    in property <bool> enabled: true;
+    in property <length> font: root.small ? 13px : 16px;
+    in property <bool> pill: false;
+    in property <bool> full: false;
+    callback clicked();
+    height: root.small ? 40px : 52px;
+    preferred-width: btn-text.preferred-width + (root.small ? 28px : 44px);
+    border-radius: root.pill ? root.height / 2 : (root.small ? 12px : 14px);
+    background: !root.enabled ? Theme.k-border : (root.kind == 0 ? #C2410C : (root.kind == 3 ? #B91C1C : Theme.k-key-bg));
+    border-width: (root.kind == 1 || root.kind == 2 || root.kind == 4) ? 1.5px : 0px;
+    border-color: root.kind == 1 ? #FDBA74 : (root.kind == 4 ? #FCA5A5 : Theme.k-border);
+    TouchArea { mouse-cursor: pointer; clicked => { if root.enabled { root.clicked(); } } }
+    btn-text := Text {
+        text: root.label; font-size: root.font; font-weight: root.small ? 700 : 800;
+        color: root.kind == 1 ? #C2410C : ((root.kind == 2) ? Theme.k-text : (root.kind == 4 ? #B91C1C : #FFFFFF));
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+// Board `.th`: 11px bold muted column heading.
+export component Th inherits Text {
+    font-size: 11px;
+    font-weight: 700;
+    color: Theme.k-muted;
+    letter-spacing: 0.4px;
+}
+
+// Board `.bd`: small status badge. tone 0 red, 1 amber, 2 green, 3 blue.
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <int> tone: 1;
+    in property <length> fixed-width: 0px;
+    height: 20px;
+    width: root.fixed-width > 0px ? root.fixed-width : bd-text.preferred-width + 16px;
+    border-radius: 6px;
+    background: root.tone == 0 ? #FEE2E2 : (root.tone == 1 ? #FEF3C7 : (root.tone == 2 ? #DCFCE7 : #DBEAFE));
+    bd-text := Text {
+        text: root.text; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
+        color: root.tone == 0 ? #B91C1C : (root.tone == 1 ? #92400E : (root.tone == 2 ? #166534 : #1E40AF));
+    }
+}
+
+// 48x28 on/off switch of the boards.
+export component BoardSwitch inherits Rectangle {
+    in-out property <bool> on: true;
+    callback toggled(bool);
+    width: 48px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.on ? #047857 : Theme.k-border;
+    TouchArea { x: -6px; y: -6px; width: parent.width + 12px; height: parent.height + 12px; mouse-cursor: pointer; clicked => { root.on = !root.on; root.toggled(root.on); } }
+    Rectangle {
+        width: 22px; height: 22px; border-radius: 11px; background: #FFFFFF; y: 3px;
+        x: root.on ? parent.width - self.width - 3px : 3px;
+    }
+}
+
+// Pill text field of the boards: 48px, placeholder, optional accent border while focused.
+export component BoardField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <length> radius: 12px;
+    in property <length> pad: 14px;
+    in property <length> font: 15px;
+    in property <InputType> kind: InputType.text;
+    // Typing fields open the on-screen keyboard on focus; scanner / search fields leave this off.
+    in property <bool> auto-kb: false;
+    in property <bool> auto-focus: false;
+    callback edited();
+    callback accepted();
+    init => { if (root.auto-focus) { fld.focus(); } }
+    height: 48px;
+    border-radius: root.radius;
+    background: Theme.k-key-bg;
+    border-width: fld.has-focus ? 2.5px : 1.5px;
+    border-color: fld.has-focus ? #C2410C : Theme.k-border;
+    TouchArea { clicked => { fld.focus(); } }
+    if root.text == "": Text { x: root.pad; width: parent.width - 2 * root.pad; height: parent.height; text: root.placeholder; font-size: root.font; font-weight: 500; color: Theme.k-muted; vertical-alignment: center; overflow: elide; }
+    fld := TextInput {
+        x: root.pad; width: parent.width - 2 * root.pad; height: parent.height;
+        text <=> root.text; input-type: root.kind; font-size: root.font; font-weight: 600; color: Theme.k-text; vertical-alignment: center; single-line: true;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+        changed has-focus => {
+            if (self.has-focus && root.auto-kb) {
+                KeyboardCtl.numeric = root.kind == InputType.number;
+                KeyboardCtl.open = true;
+            }
+        }
+    }
+}
+
+// Dashed rounded-ish outline (Slint has no dashed borders): used by the "+ Tovar qo'shish" tile.
+export component DashedBox inherits Rectangle {
+    in property <color> stroke: #C2410C;
+    for i in 40: Rectangle { x: 10px + i * 10px; y: 0px; width: 6px; height: 1.5px; background: root.stroke; visible: self.x + 6px <= root.width - 10px; }
+    for i in 40: Rectangle { x: 10px + i * 10px; y: root.height - 1.5px; width: 6px; height: 1.5px; background: root.stroke; visible: self.x + 6px <= root.width - 10px; }
+    for i in 20: Rectangle { y: 10px + i * 10px; x: 0px; width: 1.5px; height: 6px; background: root.stroke; visible: self.y + 6px <= root.height - 10px; }
+    for i in 20: Rectangle { y: 10px + i * 10px; x: root.width - 1.5px; width: 1.5px; height: 6px; background: root.stroke; visible: self.y + 6px <= root.height - 10px; }
+}
