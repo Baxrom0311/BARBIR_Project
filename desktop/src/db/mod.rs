@@ -489,6 +489,11 @@ pub fn format_stock_packs(stock_qty: i64, pack_qty: i64) -> String {
     }
 }
 
+/// Ombor text of a stock below zero (a sale the owner approved): `Minus: -3 dona`; `None` when stock is not negative.
+pub fn negative_stock_text(stock_qty: i64) -> Option<String> {
+    (stock_qty < 0).then(|| format!("Minus: {stock_qty} dona"))
+}
+
 #[cfg(test)]
 mod tests;
 

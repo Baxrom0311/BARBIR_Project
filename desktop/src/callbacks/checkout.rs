@@ -19,6 +19,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 }
                 // The owner's PIN approval is valid for exactly this one checkout.
                 let oversell_approved = std::mem::take(&mut st.oversell_approved);
+                let pin_approver = st.oversell_approver.take();
                 if !license::sales_allowed() {
                     ui.set_license_modal_open(true);
                     set_toast(&ui, &mut st, "Litsenziya kerak — savdo vaqtincha bloklangan", true);
@@ -146,7 +147,14 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 let sale_result = if oversold.is_empty() {
                     st.db.complete_sale(checkout_input)
                 } else {
-                    st.db.complete_sale_oversell_approved(checkout_input)
+                    // The approving owner (PIN), or the owner himself when he is the one selling.
+                    let approver = pin_approver.or_else(|| {
+                        st.current_staff
+                            .as_ref()
+                            .filter(|s| s.role == crate::db::staff::ROLE_OWNER)
+                            .map(|s| s.full_name.clone())
+                    });
+                    st.db.complete_sale_oversell_approved(checkout_input, approver.as_deref())
                 };
                 match sale_result {
                     Ok(sale) => {

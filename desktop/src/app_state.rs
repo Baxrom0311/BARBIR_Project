@@ -109,6 +109,8 @@ pub(crate) struct AppState {
     pub(crate) pending_oversell: bool,
     /// The owner approved the sale that is being re-submitted (used by exactly one checkout).
     pub(crate) oversell_approved: bool,
+    /// Name of the owner who approved that sale (recorded with it).
+    pub(crate) oversell_approver: Option<String>,
     /// The owner PIN was asked for a cash operation above the limit.
     pub(crate) pending_cashop_owner: bool,
     /// Name of the owner who approved the cash operation being re-submitted (used by exactly one confirm).
