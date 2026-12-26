@@ -226,3 +226,37 @@ func TestLocalShopFeaturesLastWriterWinsByUpdatedAt(t *testing.T) {
 		t.Fatalf("unstamped profile from an older client is accepted: %s", f.Features)
 	}
 }
+
+func TestLocalCafeConfigStopListLastWriterWins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stop.json")
+	st, err := OpenLocal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		cafeConfigEv("s1", "stop", "p1", "2026-12-26T10:00:00Z", `{"product_id":"p1","stop_day":"2026-12-26"}`),
+		cafeConfigEv("s2", "stop", "p1", "2026-12-26T11:00:00Z", `null`),                                        // resumed
+		cafeConfigEv("s3", "stop", "p1", "2026-12-26T10:30:00Z", `{"product_id":"p1","stop_day":"2026-12-26"}`), // stale
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eff.AcceptedIDs) != 3 || len(eff.RejectedIDs) != 0 {
+		t.Fatalf("accepted=%v rejected=%v", eff.AcceptedIDs, eff.RejectedIDs)
+	}
+	if s := st.data.CafeConfig[cafeConfigKey("stop", "p1")]; !s.Deleted() {
+		t.Fatalf("stop = %+v, want resumed (tombstone)", s)
+	}
+	pull, err := st.PullEvents(ctx, "k2", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range pull.Events {
+		ids = append(ids, e.EventID)
+	}
+	if strings.Join(ids, ",") != "s1,s2" {
+		t.Fatalf("relayed = %v (the stale stop must not be relayed)", ids)
+	}
+}

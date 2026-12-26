@@ -291,6 +291,8 @@ const (
 	CafeConfigDishModifiers = "dish_modifiers"
 	CafeConfigRecipe        = "recipe"
 	CafeConfigTable         = "table"
+	// CafeConfigStop is a dish's stop-list entry ("tugadi"): key = product id, data null = not stopped.
+	CafeConfigStop = "stop"
 )
 
 // Limits of one cafe_config entity.
@@ -317,7 +319,8 @@ func (c CafeConfig) Deleted() bool {
 // IsCafeConfigKind reports whether kind is one of the known cafe_config kinds.
 func IsCafeConfigKind(kind string) bool {
 	switch kind {
-	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable:
+	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable,
+		CafeConfigStop:
 		return true
 	}
 	return false
