@@ -179,12 +179,16 @@ impl Database {
             let mut stmt = tx.prepare(
                 "SELECT product_id, product_name, barcode, sold_as_pack, pack_qty,
                         input_qty, base_qty, unit_price, unit_cost, line_total, line_profit, marking_code, is_weighed,
-                        COALESCE((SELECT p.unit FROM products p WHERE p.id = sale_items.product_id), '')
+                        COALESCE((SELECT p.unit FROM products p WHERE p.id = sale_items.product_id), ''),
+                        stock_moved
                  FROM sale_items WHERE sale_id = ?1",
             )?;
-            let orig_items: Vec<SaleItemRecord> = stmt
+            // `orig_moved[i]`: the sale moved stock for line i (`sale_items.stock_moved`). The refund gives stock back
+            // exactly for those lines, so sold -5 / refunded +5 always nets to zero, whatever `track_stock` or the
+            // cafe features are now.
+            let (orig_items, orig_moved): (Vec<SaleItemRecord>, Vec<bool>) = stmt
                 .query_map(params![original_sale_id], |r| {
-                    Ok(SaleItemRecord {
+                    let item = SaleItemRecord {
                         id: new_id(),
                         sale_id: refund_id.clone(),
                         product_id: r.get(0)?,
@@ -201,9 +205,12 @@ impl Database {
                         marking_code: r.get(11)?,
                         is_weighed: r.get::<_, i64>(12)? != 0,
                         unit: r.get(13)?,
-                    })
+                    };
+                    Ok((item, r.get::<_, i64>(14)? != 0))
                 })?
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .unzip();
             drop(stmt);
 
             let receipt_number: i64 = tx.query_row(
@@ -239,13 +246,13 @@ impl Database {
                 ],
             )?;
 
-            for item in &orig_items {
+            for (item, &moved) in orig_items.iter().zip(orig_moved.iter()) {
                 tx.execute(
                     "INSERT INTO sale_items (
                         id, sale_id, product_id, product_name, barcode, sold_as_pack,
                         pack_qty, input_qty, base_qty, unit_price, unit_cost,
-                        line_total, line_profit, marking_code, is_weighed
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        line_total, line_profit, marking_code, is_weighed, stock_moved
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         item.id,
                         item.sale_id,
@@ -262,12 +269,15 @@ impl Database {
                         item.line_profit,
                         item.marking_code,
                         i64::from(item.is_weighed),
+                        i64::from(moved),
                     ],
                 )?;
-                tx.execute(
-                    "UPDATE products SET stock_qty = stock_qty + ?1 WHERE id = ?2 AND track_stock = 1",
-                    params![item.base_qty, item.product_id],
-                )?;
+                if moved {
+                    tx.execute(
+                        "UPDATE products SET stock_qty = stock_qty + ?1 WHERE id = ?2",
+                        params![item.base_qty, item.product_id],
+                    )?;
+                }
                 if let Some(code) = &item.marking_code {
                     tx.execute(
                         "DELETE FROM sold_markings WHERE marking_code = ?1",

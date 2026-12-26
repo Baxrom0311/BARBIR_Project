@@ -47,6 +47,39 @@ pub(crate) fn tracks_stock(conn: &Connection, product_id: &str) -> rusqlite::Res
     Ok(v.map_or(true, |t| t != 0))
 }
 
+/// THE stock rule of sales (checkout, refund fallback, pulled sales, recipes): true when the stored features are a
+/// fast-food / cafe with "Qoldiqsiz taomlar" (`sell_without_stock`) on. Reads the `cafe_features` settings row
+/// directly (we are usually inside a transaction holding the connection): call it ONCE per transaction and pass
+/// the result to [`stockless_with`]. A missing / broken document, or an unknown business type, means "shop": false.
+/// Same rule as the kassa screen's `callbacks::cafe::stockless`.
+pub(crate) fn cafe_stockless_enabled(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        params![super::features::KEY_CAFE_FEATURES],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str::<super::CafeFeatures>(&raw).ok())
+    .map_or(false, |f| matches!(f.business_type.as_str(), "fastfood" | "cafe") && f.sell_without_stock)
+}
+
+/// A sale of `product_id` moves no stock: the stockless rule is on (`cafe_stockless_enabled`, pre-loaded once per
+/// transaction) AND the product is a stockless dish (`track_stock = 0`). Unknown products count as tracked.
+/// In a shop (or with the module off) every product moves stock, whatever its `track_stock`.
+pub(crate) fn stockless_with(conn: &Connection, product_id: &str, cafe_stockless_enabled: bool) -> rusqlite::Result<bool> {
+    if !cafe_stockless_enabled {
+        return Ok(false);
+    }
+    Ok(!tracks_stock(conn, product_id)?)
+}
+
+/// [`stockless_with`] reading the features itself (one-off callers; a checkout reads them once instead).
+pub(crate) fn stockless_tx(conn: &Connection, product_id: &str) -> rusqlite::Result<bool> {
+    stockless_with(conn, product_id, cafe_stockless_enabled(conn))
+}
+
 /// Pulled `product_upsert`: stores `track_stock` when the payload carries it as a bool (absent = keep the local value).
 pub(crate) fn apply_remote_track_stock(conn: &Connection, payload: &serde_json::Value, product_id: &str) -> rusqlite::Result<()> {
     if let Some(track) = payload.get("track_stock").and_then(serde_json::Value::as_bool) {
@@ -128,10 +161,24 @@ impl Database {
 
     /// `false` = a dish sold without stock (no check, no decrement). Queues a `product_upsert` carrying
     /// `track_stock` in the same transaction so the cloud stops decrementing it too.
+    /// `true` is refused while the dish has a texnik karta: its ingredients are deducted per portion, so tracking
+    /// the dish's own stock too would lose stock twice.
     pub fn set_track_stock(&self, product_id: &str, track: bool) -> DbResult<()> {
         let now = now_iso();
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
+            if track {
+                let has_recipe: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM cafe_recipes WHERE product_id = ?1)",
+                    params![product_id],
+                    |r| r.get(0),
+                )?;
+                if has_recipe {
+                    return Err(DbError::Validation(
+                        "Texnik kartasi bor taom qoldiqli bo'la olmaydi: qoldig'i xomashyodan ayiriladi. Avval texnik kartani o'chiring".into(),
+                    ));
+                }
+            }
             let n = tx.execute(
                 "UPDATE products SET track_stock = ?1, updated_at = ?2 WHERE id = ?3",
                 params![i64::from(track), now, product_id],

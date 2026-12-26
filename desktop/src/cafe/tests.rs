@@ -51,6 +51,11 @@ fn meta(order_type: &str, service: i64) -> CafeOrderMeta {
     CafeOrderMeta { order_type: order_type.into(), service_charge_uzs: service, ..CafeOrderMeta::default() }
 }
 
+/// A fast-food with "Qoldiqsiz taomlar" on: only then a `track_stock = 0` dish is sold without stock.
+fn enable_stockless(db: &Database) {
+    CafeFeatures::preset("fastfood").save(db).expect("features");
+}
+
 fn stock_of(db: &Database, pid: &str) -> i64 {
     db.get_product_by_id(pid).expect("product").stock_qty
 }
@@ -186,6 +191,7 @@ fn migrate_twice_is_idempotent_and_shop_products_track_stock() {
 #[test]
 fn stockless_dish_sells_with_zero_stock_and_stock_is_unchanged() {
     let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
     let lavash = product(&db, "Lavash katta", "4780000000202", 28_000, 12_000, 0);
     db.set_track_stock(&lavash, false).unwrap();
     let sale = sell(&db, vec![item(&lavash, 2)], 0, Some(meta("takeaway", 0))).expect("dish sells without stock");
@@ -233,6 +239,7 @@ fn order_day_is_the_tashkent_calendar_day() {
 #[test]
 fn daily_order_number_increments_and_restarts_on_a_new_day() {
     let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
     let dish = product(&db, "Hot-dog", "4780000000404", 15_000, 5_000, 0);
     db.set_track_stock(&dish, false).unwrap();
     let a = sell(&db, vec![item(&dish, 1)], 0, Some(meta("dine_in", 0))).unwrap();
@@ -263,6 +270,7 @@ fn daily_order_number_increments_and_restarts_on_a_new_day() {
 #[test]
 fn notes_and_kitchen_flags_follow_the_menu() {
     let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
     let lavash = product(&db, "Lavash", "4780000000505", 28_000, 12_000, 0);
     db.set_track_stock(&lavash, false).unwrap();
     let cola = product(&db, "Cola", "4780000000512", 10_000, 7_000, 10);
@@ -297,6 +305,7 @@ fn notes_and_kitchen_flags_follow_the_menu() {
 #[test]
 fn service_charge_is_validated_and_added_to_every_total() {
     let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
     let dish = product(&db, "Osh", "4780000000606", 20_000, 8_000, 0);
     db.set_track_stock(&dish, false).unwrap();
 
@@ -352,6 +361,7 @@ fn shop_sale_payload_has_no_cafe_key() {
 #[test]
 fn shop_receipt_is_unchanged_and_cafe_receipt_shows_order_and_service() {
     let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
     let dish = product(&db, "Osh", "4780000000808", 20_000, 8_000, 0);
     db.set_track_stock(&dish, false).unwrap();
     let sale = sell(&db, vec![item(&dish, 1)], 0, Some(meta("takeaway", 2_000))).unwrap();
@@ -432,6 +442,7 @@ fn drink_only_order_or_missing_printer_is_skipped() {
     assert_eq!(db.cafe_order_by_sale(&sale.id).unwrap().unwrap().kitchen_status, "skipped");
 
     // a dish but no printer name
+    enable_stockless(&db);
     let dish = product(&db, "Lavash", "4780000000916", 28_000, 12_000, 0);
     db.set_track_stock(&dish, false).unwrap();
     let sale2 = sell(&db, vec![item(&dish, 1)], 0, Some(meta("dine_in", 0))).unwrap();
@@ -557,6 +568,7 @@ fn features_save_is_queued_and_a_pulled_document_is_applied_without_requeue() {
 #[test]
 fn pulled_product_track_stock_and_dish_sales_from_other_kassas() {
     let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
     let dish = product(&db, "Lavash", "4780000001005", 28_000, 12_000, 0);
     let cola = product(&db, "Cola", "4780000001012", 10_000, 7_000, 10);
 
@@ -643,4 +655,132 @@ fn menu_item_getter_move_and_stockless_ids() {
     assert_eq!((s.sort_order, s.tile_color.as_str(), s.send_to_kitchen, s.is_visible), (0, "#3B82F6", false, true));
     assert_eq!(db.cafe_menu_item(&burger).unwrap().expect("row").sort_order, 10);
     assert_eq!(db.cafe_menu_item(&lavash).unwrap().expect("row").sort_order, 5, "hidden tile untouched");
+}
+
+// ---- one stock rule for checkout, refund and pulled sales (track_stock alone means nothing in a shop) ----
+
+fn stock_moved_flags(db: &Database, sale_id: &str) -> Vec<i64> {
+    db.with_conn(|c| {
+        let mut st = c.prepare("SELECT stock_moved FROM sale_items WHERE sale_id = ?1 ORDER BY rowid")?;
+        let v = st.query_map([sale_id], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(v)
+    })
+    .unwrap()
+}
+
+#[test]
+fn track_stock_zero_still_moves_stock_in_a_shop_and_the_refund_is_symmetric() {
+    let db = Database::open_in_memory().unwrap();
+    let somsa = product(&db, "Somsa", "4780000003001", 8_000, 3_000, 10);
+    db.set_track_stock(&somsa, false).unwrap();
+    // shop: the stock is checked and decremented
+    assert!(matches!(sell(&db, vec![item(&somsa, 11)], 0, None), Err(DbError::Validation(_))));
+    let sale = sell(&db, vec![item(&somsa, 5)], 0, None).unwrap();
+    assert_eq!(stock_of(&db, &somsa), 5);
+    assert_eq!(stock_moved_flags(&db, &sale.id), vec![1]);
+    // the rule changes before the refund: the refund still mirrors the sale (+5)
+    enable_stockless(&db);
+    let refund = db.refund_sale(&sale.id, "Ali").unwrap();
+    assert_eq!(stock_of(&db, &somsa), 10);
+    assert_eq!(stock_moved_flags(&db, &refund.id), vec![1]);
+    // the sync payload carries no new field
+    let payload = sale_payload(&db, &sale.id);
+    assert!(payload["items"][0].get("stock_moved").is_none(), "{payload}");
+}
+
+#[test]
+fn stockless_sale_refund_moves_nothing_even_after_the_module_is_switched_off() {
+    let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
+    let lavash = product(&db, "Lavash", "4780000003002", 28_000, 12_000, 3);
+    db.set_track_stock(&lavash, false).unwrap();
+    let cola = product(&db, "Cola", "4780000003003", 10_000, 7_000, 4);
+    let sale = sell(&db, vec![item(&lavash, 2), item(&cola, 1)], 0, None).unwrap();
+    assert_eq!((stock_of(&db, &lavash), stock_of(&db, &cola)), (3, 3));
+    assert_eq!(stock_moved_flags(&db, &sale.id), vec![0, 1]);
+    // "Qoldiqsiz taomlar" off: new sales of the dish need stock again ...
+    let mut f = CafeFeatures::preset("fastfood");
+    f.sell_without_stock = false;
+    f.save(&db).unwrap();
+    sell(&db, vec![item(&lavash, 1)], 0, None).unwrap();
+    assert_eq!(stock_of(&db, &lavash), 2);
+    // ... but the refund of the old receipt does not invent stock for the dish
+    db.refund_sale(&sale.id, "Ali").unwrap();
+    assert_eq!((stock_of(&db, &lavash), stock_of(&db, &cola)), (2, 4));
+}
+
+#[test]
+fn stock_moved_column_is_back_filled_from_track_stock_once() {
+    let db = Database::open_in_memory().unwrap();
+    let dish = product(&db, "Osh", "4780000003004", 20_000, 8_000, 5);
+    let cola = product(&db, "Cola", "4780000003005", 10_000, 7_000, 5);
+    let sale = sell(&db, vec![item(&dish, 1), item(&cola, 1)], 0, None).unwrap();
+    db.with_conn(|c| {
+        // an old database: no column yet, and the dish is stockless (old rule: no stock moved)
+        c.execute_batch("ALTER TABLE sale_items DROP COLUMN stock_moved")?;
+        c.execute("UPDATE products SET track_stock = 0 WHERE id = ?1", [&dish])?;
+        super::schema::migrate(c)?;
+        super::schema::migrate(c)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(stock_moved_flags(&db, &sale.id), vec![0, 1]);
+}
+
+#[test]
+fn order_notes_fit_the_server_byte_limit() {
+    let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
+    let dish = product(&db, "Lavash", "4780000003006", 28_000, 12_000, 0);
+    db.set_track_stock(&dish, false).unwrap();
+    let emoji = "\u{1F600}".repeat(200); // 200 characters, 800 bytes
+    let m = CafeOrderMeta {
+        order_type: "dine_in".into(),
+        note: emoji.clone(),
+        lines: vec![CafeLineMeta { product_id: dish.clone(), qty: 1, note: "ш".repeat(300), kitchen_sent_qty: 0 }],
+        ..CafeOrderMeta::default()
+    };
+    let o = sell(&db, vec![item(&dish, 1)], 0, Some(m)).unwrap().cafe.expect("order");
+    assert!(o.note.len() <= 500 && o.note.chars().count() == 125, "{}", o.note.len());
+    assert_eq!(o.lines[0].note.chars().count(), 200, "200 Cyrillic chars = 400 bytes: the character limit wins");
+    assert!(o.lines[0].note.len() <= 500);
+}
+
+#[test]
+fn phone_track_stock_toggle_alone_is_applied_and_forwarded() {
+    let db = Database::open_in_memory().unwrap();
+    let dish = product(&db, "Lavash", "4780000003007", 28_000, 12_000, 0);
+    let bread = product(&db, "Non", "4780000003008", 3_000, 2_000, 50);
+    let prod = db.get_product_by_id(&dish).unwrap();
+    let apply = |ev: &str, track: Option<bool>| {
+        db.with_conn(|c| {
+            let tx = c.transaction()?;
+            let r = Database::merge_phone_product_edit_in(&tx, &prod, ev, track)?;
+            tx.commit()?;
+            Ok(r)
+        })
+        .unwrap()
+    };
+    let queued = |ev: &str| db.fetch_pending_outbox(500).unwrap().into_iter().find(|e| e.id == ev);
+
+    // nothing else changed, only "Qoldiqsiz taom": applied locally and forwarded under the phone's event id
+    let (n, warnings) = apply("ph-1", Some(false));
+    assert_eq!((n, warnings.len()), (1, 0));
+    assert!(!db.product_tracks_stock(&dish).unwrap());
+    let ev = queued("ph-1").expect("forwarded");
+    assert_eq!(ev.event_type, "product_upsert");
+    assert_eq!(ev.payload["track_stock"], false);
+    assert_eq!(ev.payload["stock_qty"], 0);
+    // the same value again, or no flag at all: nothing to do
+    assert_eq!(apply("ph-2", Some(false)).0, 0);
+    assert!(queued("ph-2").is_none());
+    assert_eq!(apply("ph-3", None).0, 0);
+    assert!(queued("ph-3").is_none());
+
+    // a recipe dish is never switched to stock tracking from the phone either
+    db.cafe_set_recipe(&dish, &[super::recipes::RecipeLineInput { ingredient_id: bread.clone(), qty_base: 1 }]).unwrap();
+    let (n, warnings) = apply("ph-4", Some(true));
+    assert_eq!((n, warnings.len()), (0, 1));
+    assert!(!db.product_tracks_stock(&dish).unwrap());
+    assert!(queued("ph-4").is_none());
 }

@@ -71,8 +71,20 @@ pub enum WaiterAppendOutcome {
     Repeated { order_id: String, kitchen: String },
 }
 
+/// Most UTF-8 bytes of one cafe text field: the server's limit (backend `models.maxCafeText`). 200 Cyrillic
+/// characters are ~400 bytes, emoji up to 800, so the character limit alone is not enough.
+const MAX_TEXT_BYTES: usize = 500;
+
+/// Trimmed, at most `max` characters AND at most [`MAX_TEXT_BYTES`] bytes (cut at a character boundary).
 fn clip(s: &str, max: usize) -> String {
-    s.trim().chars().take(max).collect()
+    let mut out = String::new();
+    for ch in s.trim().chars().take(max) {
+        if out.len() + ch.len_utf8() > MAX_TEXT_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 impl Database {
@@ -185,5 +197,21 @@ impl Database {
             )?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn clip_keeps_characters_and_the_server_byte_limit() {
+        assert_eq!(clip("  piyozsiz  ", MAX_NOTE_CHARS), "piyozsiz");
+        assert_eq!(clip(&"a".repeat(300), MAX_NOTE_CHARS).len(), 200);
+        // 200 Cyrillic letters = 400 bytes: the character limit decides
+        assert_eq!(clip(&"ш".repeat(300), MAX_NOTE_CHARS).chars().count(), 200);
+        // 4-byte emoji: cut at 500 bytes, on a character boundary
+        let e = clip(&"\u{1F600}".repeat(200), MAX_NOTE_CHARS);
+        assert_eq!((e.len(), e.chars().count()), (500, 125));
     }
 }

@@ -100,8 +100,12 @@ impl Database {
             let mut sale_items: Vec<SaleItemRecord> = Vec::with_capacity(input.items.len());
             let mut seen_markings: HashSet<String> = HashSet::new();
             let mut stock_demand: HashMap<String, (String, i64, i64)> = HashMap::new();
+            // Stock rule (read once): a `track_stock = 0` dish moves no stock only in a cafe with "Qoldiqsiz taomlar"
+            // on; in a shop every product moves stock. `stock_moved[i]` = the decision for `sale_items[i]`.
+            let cafe_stockless = crate::cafe::menu::cafe_stockless_enabled(&tx);
+            let mut stock_moved: Vec<bool> = Vec::with_capacity(input.items.len());
             // Cafe texnik karta (empty unless the `recipes` module is on): portion cost + ingredient deduction.
-            let recipes = crate::cafe::recipes::RecipeBook::load_tx(&tx);
+            let recipes = crate::cafe::recipes::RecipeBook::load_tx(&tx, cafe_stockless);
 
             for item in &input.items {
                 if item.input_qty <= 0 {
@@ -163,15 +167,16 @@ impl Database {
                     .entry(item.product_id.clone())
                     .or_insert_with(|| (name.clone(), stock_qty, 0));
                 entry.2 = entry.2.saturating_add(base_qty);
-                // Cafe dishes (`track_stock = 0`) are sold without stock: no check here, no decrement below.
-                if track_stock && entry.1 <= 0 {
+                // Stockless cafe dishes are sold without stock: no check here, no decrement below.
+                let moves_stock = !(cafe_stockless && !track_stock);
+                if moves_stock && entry.1 <= 0 {
                     return Err(DbError::Validation(format!(
                         "Omborda qoldiq qolmagan: {} (0 {})",
                         entry.0,
                         unit_code
                     )));
                 }
-                if track_stock && entry.2 > entry.1 {
+                if moves_stock && entry.2 > entry.1 {
                     return Err(DbError::Validation(format!(
                         "Omborda yetarli qoldiq yo'q: {} (omborda: {}, so'raldi: {})",
                         entry.0,
@@ -197,7 +202,12 @@ impl Database {
                         "Summa 0 so'm bo'lib qoldi: {name} — vazn juda kichik yoki narx noto'g'ri"
                     )));
                 }
-                let cost_price = recipes.unit_cost(&item.product_id, is_weighed).unwrap_or(cost_price);
+                // A stock-tracked dish is not made from its recipe here (its own stock moves), so its own cost applies.
+                let cost_price = if moves_stock {
+                    cost_price
+                } else {
+                    recipes.unit_cost(&item.product_id, is_weighed).unwrap_or(cost_price)
+                };
                 let line_cost = crate::weight::line_amount(is_weighed, cost_price, base_qty)
                     .ok_or_else(|| DbError::Validation(format!("Tannarx juda katta: {name}")))?;
                 let line_profit = line_total - line_cost;
@@ -234,6 +244,7 @@ impl Database {
 
                 subtotal_uzs = subtotal_uzs.saturating_add(line_total);
                 total_cost_uzs = total_cost_uzs.saturating_add(line_cost);
+                stock_moved.push(moves_stock);
 
                 sale_items.push(SaleItemRecord {
                     id: new_id(),
@@ -332,13 +343,13 @@ impl Database {
                 ],
             )?;
 
-            for si in &sale_items {
+            for (si, &moved) in sale_items.iter().zip(stock_moved.iter()) {
                 tx.execute(
                     "INSERT INTO sale_items (
                         id, sale_id, product_id, product_name, barcode, sold_as_pack,
                         pack_qty, input_qty, base_qty, unit_price, unit_cost,
-                        line_total, line_profit, marking_code, is_weighed
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        line_total, line_profit, marking_code, is_weighed, stock_moved
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         si.id,
                         si.sale_id,
@@ -355,13 +366,16 @@ impl Database {
                         si.line_profit,
                         si.marking_code,
                         i64::from(si.is_weighed),
+                        i64::from(moved),
                     ],
                 )?;
 
-                tx.execute(
-                    "UPDATE products SET stock_qty = stock_qty - ?1 WHERE id = ?2 AND track_stock = 1",
-                    params![si.base_qty, si.product_id],
-                )?;
+                if moved {
+                    tx.execute(
+                        "UPDATE products SET stock_qty = stock_qty - ?1 WHERE id = ?2",
+                        params![si.base_qty, si.product_id],
+                    )?;
+                }
 
                 if let Some(code) = &si.marking_code {
                     tx.execute(
@@ -372,7 +386,8 @@ impl Database {
                 }
             }
 
-            recipes.deduct_tx(&tx, &sale_id, &sale_items, &input.cashier_name, &now);
+            // Only stockless dish lines are made from their recipe: a stock-tracked dish already lost its own stock.
+            recipes.deduct_tx(&tx, &sale_id, &sale_items, &stock_moved, &input.cashier_name, &now);
 
             let (cash_add, card_add, debt_add) = (pay.cash, pay.card, pay.debt);
 

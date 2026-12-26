@@ -169,15 +169,18 @@ struct BookLine {
 #[derive(Debug, Default)]
 pub(crate) struct RecipeBook {
     dishes: HashMap<String, Vec<BookLine>>,
+    /// The checkout's stock rule ([`super::menu::cafe_stockless_enabled`]), read once by the caller.
+    cafe_stockless: bool,
 }
 
 impl RecipeBook {
-    /// Never fails: a read error is logged and the sale goes on without recipes.
-    pub(crate) fn load_tx(conn: &Connection) -> Self {
+    /// Never fails: a read error is logged and the sale goes on without recipes. `cafe_stockless` = the
+    /// checkout's pre-loaded [`super::menu::cafe_stockless_enabled`].
+    pub(crate) fn load_tx(conn: &Connection, cafe_stockless: bool) -> Self {
         if !recipes_enabled(conn) {
             return Self::default();
         }
-        match Self::load_all(conn) {
+        match Self::load_all(conn).map(|book| Self { cafe_stockless, ..book }) {
             Ok(book) => book,
             Err(err) => {
                 tracing::warn!(error = %err, "texnik kartalarni o'qib bo'lmadi: sotuv retseptsiz o'tadi");
@@ -211,7 +214,7 @@ impl RecipeBook {
         for (dish, line) in rows {
             dishes.entry(dish).or_default().push(line);
         }
-        Ok(Self { dishes })
+        Ok(Self { dishes, cafe_stockless: false })
     }
 
     /// Portion cost of a recipe dish (the sale line's `unit_cost`); `None` = not a recipe dish (keep the product's
@@ -226,24 +229,46 @@ impl RecipeBook {
 
     /// Deducts the ingredients of every recipe dish in `items` (portions = `base_qty` of the dona line). Never fails
     /// the sale: a short ingredient is clamped at 0 (warning logged); a database error rolls back only this step.
-    pub(crate) fn deduct_tx(&self, conn: &Connection, sale_id: &str, items: &[SaleItemRecord], actor: &str, now: &str) {
+    /// `stock_moved[i]` = the checkout already moved the dish's OWN stock for `items[i]`: such a (stock-tracked)
+    /// dish is not made from its recipe, so its ingredients are not deducted (no double stock loss). A missing entry
+    /// counts as "moved" (nothing deducted).
+    pub(crate) fn deduct_tx(
+        &self,
+        conn: &Connection,
+        sale_id: &str,
+        items: &[SaleItemRecord],
+        stock_moved: &[bool],
+        actor: &str,
+        now: &str,
+    ) {
         if self.dishes.is_empty() {
             return;
         }
-        guarded(conn, "sotuv", || self.deduct_inner(conn, sale_id, items, actor, now));
+        guarded(conn, "sotuv", || self.deduct_inner(conn, sale_id, items, stock_moved, actor, now));
     }
 
-    fn deduct_inner(&self, conn: &Connection, sale_id: &str, items: &[SaleItemRecord], actor: &str, now: &str) -> DbResult<()> {
+    fn deduct_inner(
+        &self,
+        conn: &Connection,
+        sale_id: &str,
+        items: &[SaleItemRecord],
+        stock_moved: &[bool],
+        actor: &str,
+        now: &str,
+    ) -> DbResult<()> {
         // Total need per ingredient over the whole receipt (one stock change and one event per ingredient).
         let mut demand: BTreeMap<&str, (&BookLine, i64)> = BTreeMap::new();
-        for si in items {
+        for (i, si) in items.iter().enumerate() {
             if si.is_weighed || si.base_qty <= 0 {
+                continue;
+            }
+            if stock_moved.get(i).copied().unwrap_or(true) {
                 continue;
             }
             let Some(lines) = self.dishes.get(&si.product_id) else { continue };
             for line in lines {
-                // An untracked ingredient (a stockless dish) has no stock to move.
-                if !line.track_stock {
+                // A stockless ingredient (a stockless dish under the same rule as checkout) has no stock to move.
+                if self.cafe_stockless && !line.track_stock {
                     continue;
                 }
                 let entry = demand.entry(line.ingredient_id.as_str()).or_insert((line, 0));
@@ -532,6 +557,10 @@ mod tests {
     }
 
     fn sell(db: &Database, items: Vec<(&str, i64)>, cafe: Option<CafeOrderMeta>) -> SaleRecord {
+        try_sell(db, items, cafe).expect("sale")
+    }
+
+    fn try_sell(db: &Database, items: Vec<(&str, i64)>, cafe: Option<CafeOrderMeta>) -> DbResult<SaleRecord> {
         let shift = db.ensure_open_shift("Ali", 0).expect("shift");
         db.complete_sale(CheckoutInput {
             split: None,
@@ -553,7 +582,6 @@ mod tests {
                 .collect(),
             cafe,
         })
-        .expect("sale")
     }
 
     fn stock(db: &Database, pid: &str) -> i64 {
@@ -717,16 +745,49 @@ mod tests {
     fn module_off_or_shop_changes_nothing() {
         let db = Database::open_in_memory().unwrap();
         let (lavash, meat, _, _) = lavash_setup(&db);
-        // shop (no features stored): the recipe is ignored, the product's own cost is used
+        // shop (no features stored): `track_stock = 0` means nothing, the dish (0 in stock) needs stock
+        assert!(matches!(try_sell(&db, vec![(&lavash, 1)], None), Err(DbError::Validation(_))));
+        let mut i = input("Lavash", "4780000100048", 5, 5_000, 28_000);
+        i.id = Some(lavash.clone());
+        db.upsert_product_with_unit(i, ProductExtras::default(), "dona").expect("stock");
+        // ... and with stock the recipe is ignored, the product's own cost is used
         let s = sell(&db, vec![(&lavash, 1)], None);
         assert_eq!(s.items[0].unit_cost, 5_000);
         assert_eq!(stock(&db, &meat), 10_000);
+        assert_eq!(stock(&db, &lavash), 4, "the dish's own stock moved");
         // cafe with the module off: same
         enable(&db, false);
         let s = sell(&db, vec![(&lavash, 1)], None);
         assert_eq!(s.items[0].unit_cost, 5_000);
         assert_eq!(stock(&db, &meat), 10_000);
         assert!(adjusts(&db).is_empty());
+    }
+
+    #[test]
+    fn stock_tracked_recipe_dish_loses_only_its_own_stock() {
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, true);
+        let (_, meat, bread, _) = lavash_setup(&db);
+        // a dish bought ready (stock tracked, 4 in stock) that still has a texnik karta (e.g. from another kassa)
+        let burger = product(&db, "Burger", "4780000100093", "dona", 4, 9_000, 30_000);
+        db.cafe_set_recipe(&burger, &[line(&meat, 100), line(&bread, 1)]).unwrap();
+        let sale = sell(&db, vec![(&burger, 2)], None);
+        assert_eq!(stock(&db, &burger), 2, "own stock moved once");
+        assert_eq!((stock(&db, &meat), stock(&db, &bread)), (10_000, 50), "no second deduction from the recipe");
+        assert_eq!(sale.items[0].unit_cost, 9_000, "its own cost, not the recipe's");
+        assert!(adjusts(&db).is_empty());
+        db.refund_sale(&sale.id, "Ali").unwrap();
+        assert_eq!((stock(&db, &burger), stock(&db, &meat), stock(&db, &bread)), (4, 10_000, 50));
+
+        // a dish with a recipe cannot be switched to stock tracking
+        let hotdog = dish(&db, "Hot-dog", "4780000100109", 0, 20_000);
+        db.cafe_set_recipe(&hotdog, &[line(&bread, 1)]).unwrap();
+        let err = db.set_track_stock(&hotdog, true).unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(!db.product_tracks_stock(&hotdog).unwrap(), "stays stockless");
+        db.set_track_stock(&hotdog, false).expect("re-saving stockless is fine");
+        db.cafe_set_recipe(&hotdog, &[]).unwrap();
+        db.set_track_stock(&hotdog, true).expect("without a recipe it may track stock");
     }
 
     #[test]
