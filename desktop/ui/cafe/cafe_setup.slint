@@ -117,6 +117,11 @@ component SmallButton inherits Rectangle {
 
 export component CafeSetup inherits Rectangle {
     callback request-keyboard();
+    // Ekran klaviaturasi ochiqmi (main.slint beradi): pastdagi MXIK maydoni klaviatura ostida qolmasin.
+    in property <bool> keyboard-open: false;
+    // MXIK maydoniga yozilyapti (oxirgi bosilgan maydon) -> oyna yuqoriga suriladi.
+    property <bool> mxik-typing: false;
+    property <length> mxik-lift: root.keyboard-open && root.mxik-typing && CafeState.service-pct > 0 && CafeState.business-type != "shop" ? 190px : 0px;
 
     background: #131B26A6;
     TouchArea { }
@@ -125,7 +130,7 @@ export component CafeSetup inherits Rectangle {
         width: Math.min(920px, parent.width - 24px);
         height: Math.min(700px, parent.height - 16px);
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - self.height) / 2 - root.mxik-lift;
         border-radius: 18px;
         background: Theme.k-key-bg;
         border-width: 1.5px;
@@ -251,147 +256,193 @@ export component CafeSetup inherits Rectangle {
                     }
                 }
 
-                // oshxona printeri + xizmat haqi
-                VerticalLayout {
+                // oshxona printeri + xizmat haqi (balandlikka sig'masa aylantiriladi)
+                side-flick := Flickable {
                     width: 340px;
-                    spacing: 8px;
-                    Text { text: "OSHXONA PRINTERI (WINDOWS NOMI)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
-                    Rectangle {
-                        height: 48px;
-                        border-radius: 12px;
-                        background: Theme.k-field-bg;
-                        border-width: 1.5px;
-                        border-color: kp-in.has-focus ? Theme.k-green : Theme.k-border;
-                        TouchArea { clicked => { kp-in.focus(); root.request-keyboard(); } }
-                        if CafeState.kitchen-printer == "": Text {
-                            x: 14px;
-                            height: parent.height;
-                            text: "Masalan: XP-80C (oshxona)";
-                            font-size: 14px;
-                            color: Theme.k-muted;
-                            vertical-alignment: center;
+                    viewport-height: side-col.preferred-height;
+                    side-col := VerticalLayout {
+                        width: parent.width;
+                        spacing: 8px;
+                        alignment: start;
+                        Text { text: "OSHXONA PRINTERI (WINDOWS NOMI)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
+                        Rectangle {
+                            height: 48px;
+                            border-radius: 12px;
+                            background: Theme.k-field-bg;
+                            border-width: 1.5px;
+                            border-color: kp-in.has-focus ? Theme.k-green : Theme.k-border;
+                            TouchArea { clicked => { root.mxik-typing = false; kp-in.focus(); root.request-keyboard(); } }
+                            if CafeState.kitchen-printer == "": Text {
+                                x: 14px;
+                                height: parent.height;
+                                text: "Masalan: XP-80C (oshxona)";
+                                font-size: 14px;
+                                color: Theme.k-muted;
+                                vertical-alignment: center;
+                            }
+                            kp-in := TextInput {
+                                x: 14px;
+                                width: parent.width - 28px;
+                                height: parent.height;
+                                text <=> CafeState.kitchen-printer;
+                                font-size: 15px;
+                                color: Theme.k-text;
+                                vertical-alignment: center;
+                                single-line: true;
+                            }
                         }
-                        kp-in := TextInput {
-                            x: 14px;
-                            width: parent.width - 28px;
-                            height: parent.height;
-                            text <=> CafeState.kitchen-printer;
-                            font-size: 15px;
-                            color: Theme.k-text;
-                            vertical-alignment: center;
-                            single-line: true;
-                        }
-                    }
-                    // Windows'dagi printerlar (mavjud ro'yxat: "Printerlarni qidirish")
-                    Rectangle {
-                        height: 56px;
-                        border-radius: 12px;
-                        background: Theme.k-field-bg;
-                        clip: true;
-                        if ReceiptCfg.printers.length == 0: Text {
-                            x: 12px;
-                            width: parent.width - 24px;
-                            height: parent.height;
-                            text: "Printerlar ro'yxati bo'sh. \"Printerlarni qidirish\" ni bosing.";
-                            font-size: 12px;
-                            color: Theme.k-muted;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
-                        }
-                        if ReceiptCfg.printers.length > 0: Flickable {
-                            viewport-height: ReceiptCfg.printers.length * 46px + 6px;
-                            VerticalLayout {
-                                padding: 4px;
-                                spacing: 2px;
-                                alignment: start;
-                                for name in ReceiptCfg.printers: Rectangle {
-                                    height: 44px;
-                                    border-radius: 10px;
-                                    background: CafeState.kitchen-printer == name ? Theme.k-green : Theme.k-key-bg;
-                                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.kitchen-printer = name; } }
-                                    Text {
-                                        x: 12px;
-                                        width: parent.width - 24px;
-                                        height: parent.height;
-                                        text: name;
-                                        font-size: 13px;
-                                        font-weight: 700;
-                                        color: CafeState.kitchen-printer == name ? #FFFFFF : Theme.k-text;
-                                        vertical-alignment: center;
-                                        overflow: elide;
+                        // Windows'dagi printerlar (mavjud ro'yxat: "Printerlarni qidirish")
+                        Rectangle {
+                            height: 56px;
+                            border-radius: 12px;
+                            background: Theme.k-field-bg;
+                            clip: true;
+                            if ReceiptCfg.printers.length == 0: Text {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                height: parent.height;
+                                text: "Printerlar ro'yxati bo'sh. \"Printerlarni qidirish\" ni bosing.";
+                                font-size: 12px;
+                                color: Theme.k-muted;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            if ReceiptCfg.printers.length > 0: Flickable {
+                                viewport-height: ReceiptCfg.printers.length * 46px + 6px;
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    alignment: start;
+                                    for name in ReceiptCfg.printers: Rectangle {
+                                        height: 44px;
+                                        border-radius: 10px;
+                                        background: CafeState.kitchen-printer == name ? Theme.k-green : Theme.k-key-bg;
+                                        TouchArea { mouse-cursor: pointer; clicked => { CafeState.kitchen-printer = name; } }
+                                        Text {
+                                            x: 12px;
+                                            width: parent.width - 24px;
+                                            height: parent.height;
+                                            text: name;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: CafeState.kitchen-printer == name ? #FFFFFF : Theme.k-text;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    // Oshxona printeri tili (mijoz cheki printerining tilidan alohida).
-                    HorizontalLayout {
-                        spacing: 8px;
-                        height: 40px;
-                        Text { width: 96px; text: "PRINTER TILI"; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
-                        SmallButton {
-                            horizontal-stretch: 1;
+                        // Oshxona printeri tili (mijoz cheki printerining tilidan alohida).
+                        HorizontalLayout {
+                            spacing: 8px;
                             height: 40px;
-                            label: "ESC/POS";
-                            primary: CafeState.kitchen-printer-language != "tspl";
-                            clicked => { CafeState.kitchen-printer-language = ""; }
+                            Text { width: 96px; text: "PRINTER TILI"; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                            SmallButton {
+                                horizontal-stretch: 1;
+                                height: 40px;
+                                label: "ESC/POS";
+                                primary: CafeState.kitchen-printer-language != "tspl";
+                                clicked => { CafeState.kitchen-printer-language = ""; }
+                            }
+                            SmallButton {
+                                horizontal-stretch: 1;
+                                height: 40px;
+                                label: "TSPL";
+                                primary: CafeState.kitchen-printer-language == "tspl";
+                                clicked => { CafeState.kitchen-printer-language = "tspl"; }
+                            }
                         }
-                        SmallButton {
-                            horizontal-stretch: 1;
-                            height: 40px;
-                            label: "TSPL";
-                            primary: CafeState.kitchen-printer-language == "tspl";
-                            clicked => { CafeState.kitchen-printer-language = "tspl"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SmallButton { horizontal-stretch: 1; label: "Printerlarni qidirish"; clicked => { ReceiptCfg.refresh-printers(); } }
+                            SmallButton { horizontal-stretch: 1; label: "Test chek (oshxona)"; clicked => { CafeState.test-kitchen(); } }
                         }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        SmallButton { horizontal-stretch: 1; label: "Printerlarni qidirish"; clicked => { ReceiptCfg.refresh-printers(); } }
-                        SmallButton { horizontal-stretch: 1; label: "Test chek (oshxona)"; clicked => { CafeState.test-kitchen(); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Stepper {
-                            horizontal-stretch: 1;
-                            label: "OSHXONA NUSXASI";
-                            value: CafeState.kitchen-copies;
-                            minus => { CafeState.kitchen-copies = Math.max(1, CafeState.kitchen-copies - 1); }
-                            plus => { CafeState.kitchen-copies = Math.min(3, CafeState.kitchen-copies + 1); }
-                        }
-                        Stepper {
-                            horizontal-stretch: 1;
-                            label: "XIZMAT HAQI, %";
-                            value: CafeState.service-pct == 0 ? "o'chiq" : CafeState.service-pct + "%";
-                            minus => { CafeState.service-pct = Math.max(0, CafeState.service-pct - 1); }
-                            plus => { CafeState.service-pct = Math.min(30, CafeState.service-pct + 1); }
-                        }
-                    }
-                    Rectangle {
-                        height: 48px;
-                        opacity: CafeState.service-pct > 0 ? 1.0 : 0.5;
                         HorizontalLayout {
                             spacing: 10px;
-                            Text {
+                            Stepper {
                                 horizontal-stretch: 1;
-                                text: "Xizmat haqi faqat \"Shu yerda\" buyurtmaga";
-                                font-size: 13px;
-                                font-weight: 700;
-                                color: Theme.k-text;
-                                vertical-alignment: center;
-                                wrap: word-wrap;
+                                label: "OSHXONA NUSXASI";
+                                value: CafeState.kitchen-copies;
+                                minus => { CafeState.kitchen-copies = Math.max(1, CafeState.kitchen-copies - 1); }
+                                plus => { CafeState.kitchen-copies = Math.min(3, CafeState.kitchen-copies + 1); }
                             }
-                            Toggle {
-                                y: (parent.height - self.height) / 2;
-                                on: CafeState.service-dine-in-only;
-                                clicked => { CafeState.service-dine-in-only = !CafeState.service-dine-in-only; }
+                            Stepper {
+                                horizontal-stretch: 1;
+                                label: "XIZMAT HAQI, %";
+                                value: CafeState.service-pct == 0 ? "o'chiq" : CafeState.service-pct + "%";
+                                minus => { CafeState.service-pct = Math.max(0, CafeState.service-pct - 1); }
+                                plus => { CafeState.service-pct = Math.min(30, CafeState.service-pct + 1); }
                             }
                         }
-                    }
-                    if ReceiptCfg.status != "": Text {
-                        text: ReceiptCfg.status;
-                        font-size: 11px;
-                        color: Theme.k-muted;
-                        overflow: elide;
+                        Rectangle {
+                            height: 48px;
+                            opacity: CafeState.service-pct > 0 ? 1.0 : 0.5;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Xizmat haqi faqat \"Shu yerda\" buyurtmaga";
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.k-text;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                Toggle {
+                                    y: (parent.height - self.height) / 2;
+                                    on: CafeState.service-dine-in-only;
+                                    clicked => { CafeState.service-dine-in-only = !CafeState.service-dine-in-only; }
+                                }
+                            }
+                        }
+                        // Fiskal chekdagi "Xizmat haqi" qatorining MXIK kodi (faqat xizmat haqi yoqilganda). Standart kod yo'q.
+                        if CafeState.service-pct > 0 && CafeState.business-type != "shop": VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Xizmat haqi MXIK kodi"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
+                            Rectangle {
+                                height: 48px;
+                                border-radius: 12px;
+                                background: Theme.k-field-bg;
+                                border-width: 1.5px;
+                                border-color: mxik-in.has-focus ? Theme.k-green : Theme.k-border;
+                                if CafeState.service-mxik == "": Text {
+                                    x: 14px;
+                                    height: parent.height;
+                                    text: "17 ta raqam";
+                                    font-size: 14px;
+                                    color: Theme.k-muted;
+                                    vertical-alignment: center;
+                                }
+                                mxik-in := TextInput {
+                                    x: 14px;
+                                    width: parent.width - 28px;
+                                    height: parent.height;
+                                    text <=> CafeState.service-mxik;
+                                    font-size: 15px;
+                                    color: Theme.k-text;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                }
+                                // TextInput ustida: har bosishda klaviatura ochiladi va ro'yxat pastga suriladi.
+                                TouchArea {
+                                    mouse-cursor: text;
+                                    clicked => {
+                                        root.mxik-typing = true;
+                                        side-flick.viewport-y = Math.min(0px, side-flick.height - side-flick.viewport-height);
+                                        mxik-in.focus();
+                                        root.request-keyboard();
+                                    }
+                                }
+                            }
+                            Text { text: "Soliq idorasi tasnifidan oling"; font-size: 11px; color: Theme.k-muted; wrap: word-wrap; }
+                        }
+                        if ReceiptCfg.status != "": Text {
+                            text: ReceiptCfg.status;
+                            font-size: 11px;
+                            color: Theme.k-muted;
+                            overflow: elide;
+                        }
                     }
                 }
             }

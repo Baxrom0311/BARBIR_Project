@@ -118,9 +118,10 @@ impl Database {
 const MISSING_MXIK: &str = "MXIK kodi kiritilmagan";
 
 /// Setting holding the MXIK code of the cafe "Xizmat haqi" fiscal line (see [`service_charge_line`]).
-/// TODO(fiscal): confirm the real MXIK classifier code for a restaurant service charge with the provider /
-/// tasnif.soliq.uz and pre-fill it (or add a field in Sozlamalar > Fiskal). Until it is set, providers that
-/// require MXIK keep such cafe receipts queued with the visible reason "MXIK kodi kiritilmagan: Xizmat haqi".
+/// The owner types it in "Biznes turi va modullar" ("Xizmat haqi MXIK kodi", shown while the service charge is on;
+/// validated like a product MXIK). No default code is pre-filled: it must come from the tax classifier
+/// (tasnif.soliq.uz). Until it is set, providers that require MXIK keep such cafe receipts queued with the visible
+/// reason "MXIK kodi kiritilmagan: Xizmat haqi".
 const SERVICE_MXIK_KEY: &str = "cafe_service_mxik";
 const SERVICE_LINE_NAME: &str = "Xizmat haqi";
 
