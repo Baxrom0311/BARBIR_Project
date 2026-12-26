@@ -368,7 +368,8 @@ pub(crate) fn after_sale(ui: &MainWindow, st: &AppState, sale: &SaleRecord) {
             .into(),
         );
     }
-    if !f.kitchen_printer {
+    // Oshxona bo'limlari oddiy oshxona printerisiz ham chop etadi.
+    if !f.kitchen_printer && !crate::cafe::kitchen::stations_on(&st.db, &f) {
         return;
     }
     spawn_kitchen_print(ui, st.db.clone(), f, order, st.actor_name(), false);
@@ -592,7 +593,7 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
         g.set_service_text("".into());
         g.set_line_notes(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
     }
-    if !cafe || !f.kitchen_printer {
+    if !cafe || (!f.kitchen_printer && !f.kitchen_stations) {
         g.set_kitchen_error("".into());
     }
     crate::callbacks::cafe_tables::apply_features(ui, f);
@@ -977,7 +978,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     on!(on_reprint_kitchen, |ui, st, sale_id| {
         let f = features(&st.db);
-        if !f.kitchen_printer || f.kitchen_printer_name.trim().is_empty() {
+        if !crate::cafe::kitchen::printing_configured(&st.db, &f) {
             set_toast(&ui, &mut st, "Oshxona printeri sozlanmagan (Ombor > Sozlamalar > Biznes turi)", true);
             return;
         }
