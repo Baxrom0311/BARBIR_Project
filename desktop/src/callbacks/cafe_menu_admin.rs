@@ -241,8 +241,19 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 status("Avval kategoriyani tanlang", true);
                 return;
             }
-            if let Err(err) = st.db.cafe_set_category_mxik(&category, &code) {
-                status(&err.to_string(), true);
+            let saved = match st.db.cafe_set_category_mxik(&category, &code) {
+                Ok(saved) => saved,
+                Err(err) => {
+                    status(&err.to_string(), true);
+                    return;
+                }
+            };
+            if saved.is_empty() {
+                // Bo'sh kod = standart kod o'chirildi; taomlarga qo'yadigan narsa yo'q (xato emas).
+                match load_mxik_rows(&ui, &st.db) {
+                    Ok(()) => status("Standart kod o'chirildi", false),
+                    Err(err) => status(&format!("Standart kod o'chirildi, lekin ro'yxatni o'qib bo'lmadi: {err}"), true),
+                }
                 return;
             }
             let updated = match st.db.cafe_apply_category_mxik(&category, &code) {

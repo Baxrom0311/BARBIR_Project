@@ -218,6 +218,17 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_default_returns_an_empty_code_so_the_screen_skips_apply() {
+        // "Qo'llash" with an empty field: the callback sees the empty saved code and only says
+        // "Standart kod o'chirildi"; applying an empty code would be refused.
+        let db = Database::open_in_memory().expect("db");
+        db.cafe_set_category_mxik("Taomlar", CODE).expect("save");
+        assert_eq!(db.cafe_set_category_mxik("Taomlar", "  ").expect("clear"), "");
+        assert!(db.cafe_category_mxik_defaults().is_empty());
+        assert!(db.cafe_apply_category_mxik("Taomlar", "").is_err(), "apply needs a code");
+    }
+
+    #[test]
     fn apply_fills_only_menu_dishes_without_a_code() {
         let db = Database::open_in_memory().expect("db");
         let lavash = product(&db, "Lavash", "4780000401001", "Taomlar");
