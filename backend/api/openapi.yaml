@@ -570,7 +570,9 @@ paths:
       summary: Cafe / fast-food analytics of a date range
       description: |
         Cafe orders whose `order_day` (Asia/Tashkent) is in `from..to`, both days included, at most 92 days.
-        Missing `to` = today, missing `from` = `to`. Refund sales are not counted. A plain shop gets zeros.
+        Missing `to` = today, missing `from` = `to`. A refund sale is never an order; refunds linked by `refund_of_sale_id`
+        are netted out (an order refunded in full is left out, a partly refunded one counts net of the refund; refunds from
+        kassas that do not send the link cannot be matched). A plain shop gets zeros.
         Money is whole so'm. `hourly` always has 24 entries (orders per local hour); `top_dishes` keeps the 10 most sold.
       parameters:
         - {name: from, in: query, required: false, schema: {type: string, format: date}, example: "2026-12-20"}
@@ -2336,9 +2338,10 @@ components:
         - `stock_adjust`: StockAdjustRecord, a signed correction `stock += delta_base`.
         - `customer_debt_tx`, `supplier_tx`: accepted and logged for pull, no server-side effect.
         - `cafe_config`: {kind: menu_item|modifier_group|dish_modifiers|recipe|table, key (1..100 chars), data: object (<= 64 KiB) | null (deleted), updated_at: RFC 3339}. Last writer wins per (shop, kind, key); a stale entity is accepted but not relayed.
+        - `cafe_kitchen_status`: {order_id, sale_id (optional), kitchen_status: pending|printed|failed|skipped, updated_at: RFC 3339}. The kitchen ticket result of a cafe order, sent after its sale. Last writer wins per order; an unknown order or a stale status is accepted but changes nothing and is not relayed.
 
         Stock only moves through events and is never clamped (may go negative).
-      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config]
+      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config, cafe_kitchen_status]
     OutboxEvent:
       type: object
       required: [id, event_type, payload]
@@ -2512,6 +2515,7 @@ components:
         total_cost_uzs: {type: integer, format: int64}
         net_profit_uzs: {type: integer, format: int64}
         is_refund: {type: boolean}
+        refund_of_sale_id: {type: string, description: "Refunds only, optional: the sale this refund reverses. Ignored on a non-refund sale."}
         created_at: {type: string}
         items:
           type: array
@@ -2557,7 +2561,7 @@ components:
         from: {type: string, format: date}
         to: {type: string, format: date}
         orders: {type: integer, format: int64}
-        revenue_uzs: {type: integer, format: int64, description: "Sum of the order sales' totals (service charge included)."}
+        revenue_uzs: {type: integer, format: int64, description: "Sum of the order sales' totals (service charge included), net of linked refunds."}
         avg_check_uzs: {type: integer, format: int64}
         service_charge_uzs: {type: integer, format: int64}
         profit_uzs: {type: integer, format: int64}
@@ -2566,7 +2570,7 @@ components:
         delivery: {type: integer, format: int64}
         items_qty: {type: integer, format: int64}
         avg_items_per_order: {type: number, description: "items_qty / orders, one decimal."}
-        kitchen_failed: {type: integer, format: int64, description: "Orders whose kitchen ticket failed to print (status as synced with the sale)."}
+        kitchen_failed: {type: integer, format: int64, description: "Orders whose kitchen ticket failed to print: the latest status from the sale or a later cafe_kitchen_status event (a successful reprint clears it). Kassas older than that event only ever send pending, so their failures are not seen."}
         hourly: {type: array, items: {type: integer, format: int64}, minItems: 24, maxItems: 24}
         top_dishes: {type: array, items: {$ref: "#/components/schemas/CafeTopDish"}}
     ShopFeatures:

@@ -64,10 +64,25 @@ pub(crate) fn enqueue_sale_approved(
     record: &crate::db::sales::SaleRecord,
     approved_by: Option<&str>,
 ) -> DbResult<()> {
+    enqueue_refund_linked(tx, record, approved_by, None)
+}
+
+/// Same as [`enqueue_sale_approved`]; a refund of a CAFE sale also carries the optional `refund_of_sale_id` (the sale
+/// it reverses) so the server can net refunded orders out of the cafe analytics. `None` / empty = key absent, so shop
+/// refunds and sales look exactly as before.
+pub(crate) fn enqueue_refund_linked(
+    tx: &rusqlite::Connection,
+    record: &crate::db::sales::SaleRecord,
+    approved_by: Option<&str>,
+    refund_of_sale_id: Option<&str>,
+) -> DbResult<()> {
     let mut payload = serde_json::to_value(record)?;
     if let Some(obj) = payload.as_object_mut() {
         if let Some(name) = approved_by.map(str::trim).filter(|n| !n.is_empty()) {
             obj.insert("approved_by".into(), Value::from(name));
+        }
+        if let Some(orig) = refund_of_sale_id.map(str::trim).filter(|id| !id.is_empty() && record.is_refund) {
+            obj.insert("refund_of_sale_id".into(), Value::from(orig));
         }
         // The number the receipt was issued under (changing the setting later must not relabel it).
         let k = if record.kassa_no > 0 { record.kassa_no } else { kassa_no_conn(tx) };

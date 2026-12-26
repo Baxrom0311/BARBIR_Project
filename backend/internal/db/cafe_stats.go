@@ -9,12 +9,35 @@ import (
 )
 
 // Cafe analytics for GET /api/v1/cafe/stats (phase 3 spec "Kafe analitikasi"). The window is a range of
-// cafe_orders.order_day values (YYYY-MM-DD, Asia/Tashkent, inclusive). Refund sales are left out; the server
-// has no link from a refund to the sale it reverses, so a refunded order itself still counts here.
+// cafe_orders.order_day values (YYYY-MM-DD, Asia/Tashkent, inclusive). Same rules as the kassa
+// (desktop/src/cafe/analytics.rs):
+//   - a refund sale is never an order itself;
+//   - refunds are linked to their sale by sales.refund_of_sale_id (the optional refund_of_sale_id of the refund
+//     payload, migration 019). An order whose refunds cover its total is left out entirely; a partly refunded
+//     order counts with the refunded money, profit and dish quantities subtracted. Refund rows carry positive
+//     base_qty and negative line_total / line_profit (as the kassa sends them), so only the quantity sign flips.
+//   - refunds from kassas older than the link (refund_of_sale_id '') cannot be matched: their order still counts.
 
-const cafeRangeWhere = `
-	FROM cafe_orders o JOIN sales s ON s.shop_id = o.shop_id AND s.id = o.sale_id
-	WHERE o.shop_id = $1 AND NOT s.is_refund AND o.order_day >= $2 AND o.order_day <= $3`
+// cafeKeptOrders lists the window's orders net of their refunds: $1 shop, $2 from, $3 to.
+const cafeKeptOrders = `
+	WITH refunds AS (
+		SELECT x.refund_of_sale_id AS sid, SUM(x.total_uzs) AS total, SUM(x.net_profit_uzs) AS profit
+		FROM sales x
+		JOIN cafe_orders o2 ON o2.shop_id = x.shop_id AND o2.sale_id = x.refund_of_sale_id
+		WHERE x.shop_id = $1 AND x.is_refund AND x.refund_of_sale_id <> ''
+			AND o2.order_day >= $2 AND o2.order_day <= $3
+		GROUP BY x.refund_of_sale_id
+	),
+	kept AS (
+		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at,
+			s.total_uzs + COALESCE(r.total, 0) AS net_total,
+			s.net_profit_uzs + COALESCE(r.profit, 0) AS net_profit
+		FROM cafe_orders o
+		JOIN sales s ON s.shop_id = o.shop_id AND s.id = o.sale_id AND NOT s.is_refund
+		LEFT JOIN refunds r ON r.sid = s.id
+		WHERE o.shop_id = $1 AND o.order_day >= $2 AND o.order_day <= $3
+			AND NOT (r.sid IS NOT NULL AND s.total_uzs + r.total <= 0)
+	)`
 
 // CafeStatsRange implements CafeStore.
 func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.CafePeriodStats, error) {
@@ -22,15 +45,16 @@ func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.Caf
 	st := models.NewCafePeriodStats(from, to)
 
 	var dineIn, takeaway, delivery int64
-	if err := s.pool.QueryRow(ctx, `
+	if err := s.pool.QueryRow(ctx, cafeKeptOrders+`
 		SELECT COUNT(*),
-			COUNT(*) FILTER (WHERE o.order_type = 'dine_in'),
-			COUNT(*) FILTER (WHERE o.order_type = 'takeaway'),
-			COUNT(*) FILTER (WHERE o.order_type = 'delivery'),
-			COALESCE(SUM(o.service_charge_uzs), 0)::bigint,
-			COALESCE(SUM(s.total_uzs), 0)::bigint,
-			COALESCE(SUM(s.net_profit_uzs), 0)::bigint,
-			COUNT(*) FILTER (WHERE o.kitchen_status = 'failed')`+cafeRangeWhere,
+			COUNT(*) FILTER (WHERE order_type = 'dine_in'),
+			COUNT(*) FILTER (WHERE order_type = 'takeaway'),
+			COUNT(*) FILTER (WHERE order_type = 'delivery'),
+			COALESCE(SUM(service_charge_uzs), 0)::bigint,
+			COALESCE(SUM(net_total), 0)::bigint,
+			COALESCE(SUM(net_profit), 0)::bigint,
+			COUNT(*) FILTER (WHERE kitchen_status = 'failed')
+		FROM kept`,
 		shop, from, to,
 	).Scan(&st.Orders, &dineIn, &takeaway, &delivery, &st.ServiceChargeUZS, &st.RevenueUZS, &st.ProfitUZS, &st.KitchenFailed); err != nil {
 		return st, err
@@ -41,9 +65,9 @@ func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.Caf
 		return st, nil
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT EXTRACT(HOUR FROM (baribiz_safe_ts(o.created_at) AT TIME ZONE 'Asia/Tashkent'))::int AS h, COUNT(*)`+
-		cafeRangeWhere+` GROUP BY 1`, shop, from, to)
+	rows, err := s.pool.Query(ctx, cafeKeptOrders+`
+		SELECT EXTRACT(HOUR FROM (baribiz_safe_ts(created_at) AT TIME ZONE 'Asia/Tashkent'))::int AS h, COUNT(*)
+		FROM kept GROUP BY 1`, shop, from, to)
 	if err != nil {
 		return st, err
 	}
@@ -63,13 +87,16 @@ func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.Caf
 		return st, err
 	}
 
-	rows, err = s.pool.Query(ctx, `
+	// Dishes: the kept orders' lines plus the lines of their refunds (quantity negated, money already negative).
+	rows, err = s.pool.Query(ctx, cafeKeptOrders+`
 		SELECT si.product_id, MAX(si.product_name),
-			COALESCE(SUM(si.base_qty), 0)::bigint, COALESCE(SUM(si.line_total), 0)::bigint, COALESCE(SUM(si.line_profit), 0)::bigint
-		FROM cafe_orders o
-		JOIN sales s ON s.shop_id = o.shop_id AND s.id = o.sale_id
-		JOIN sale_items si ON si.shop_id = s.shop_id AND si.sale_id = s.id
-		WHERE o.shop_id = $1 AND NOT s.is_refund AND o.order_day >= $2 AND o.order_day <= $3
+			COALESCE(SUM(CASE WHEN x.is_refund AND si.base_qty > 0 THEN -si.base_qty ELSE si.base_qty END), 0)::bigint,
+			COALESCE(SUM(si.line_total), 0)::bigint, COALESCE(SUM(si.line_profit), 0)::bigint
+		FROM sale_items si
+		JOIN sales x ON x.shop_id = si.shop_id AND x.id = si.sale_id
+		WHERE si.shop_id = $1 AND (
+			(NOT x.is_refund AND x.id IN (SELECT sale_id FROM kept))
+			OR (x.is_refund AND x.refund_of_sale_id IN (SELECT sale_id FROM kept)))
 		GROUP BY si.product_id`, shop, from, to)
 	if err != nil {
 		return st, err
@@ -102,23 +129,34 @@ func cafeLocalHour(ts string) int {
 	return -1
 }
 
-// CafeStatsRange implements CafeStore.
+// CafeStatsRange implements CafeStore (same rules as the PostgreSQL query above).
 func (l *LocalStore) CafeStatsRange(_ context.Context, from, to string) (models.CafePeriodStats, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	st := models.NewCafePeriodStats(from, to)
-	byProduct := map[string]int{}
-	var dishes []models.CafeTopDish
+
+	type refundSum struct {
+		total, profit int64
+		sales         []models.SaleRecord
+	}
+	refunds := map[string]*refundSum{}
 	for _, sale := range l.data.Sales {
-		c := sale.Cafe
-		if c == nil || sale.IsRefund || c.OrderDay < from || c.OrderDay > to {
+		if !sale.IsRefund || sale.RefundOfSaleID == "" {
 			continue
 		}
-		created := c.CreatedAt
-		if strings.TrimSpace(created) == "" {
-			created = sale.CreatedAt
+		r := refunds[sale.RefundOfSaleID]
+		if r == nil {
+			r = &refundSum{}
+			refunds[sale.RefundOfSaleID] = r
 		}
-		st.AddOrder(c.OrderType, c.ServiceChargeUZS, sale.TotalUZS, sale.NetProfitUZS, c.KitchenStatus, cafeLocalHour(created))
+		r.total += sale.TotalUZS
+		r.profit += sale.NetProfitUZS
+		r.sales = append(r.sales, sale)
+	}
+
+	byProduct := map[string]int{}
+	var dishes []models.CafeTopDish
+	addItems := func(sale models.SaleRecord) {
 		for _, it := range sale.Items {
 			i, ok := byProduct[it.ProductID]
 			if !ok {
@@ -129,9 +167,39 @@ func (l *LocalStore) CafeStatsRange(_ context.Context, from, to string) (models.
 			if dishes[i].Name < it.ProductName {
 				dishes[i].Name = it.ProductName // same pick as MAX(product_name) in PostgreSQL
 			}
-			dishes[i].Qty += it.BaseQty
+			qty := it.BaseQty
+			if sale.IsRefund && qty > 0 {
+				qty = -qty
+			}
+			dishes[i].Qty += qty
 			dishes[i].RevenueUZS += it.LineTotal
 			dishes[i].ProfitUZS += it.LineProfit
+		}
+	}
+	for _, sale := range l.data.Sales {
+		c := sale.Cafe
+		if c == nil || sale.IsRefund || c.OrderDay < from || c.OrderDay > to {
+			continue
+		}
+		total, profit := sale.TotalUZS, sale.NetProfitUZS
+		r := refunds[sale.ID]
+		if r != nil {
+			total += r.total
+			profit += r.profit
+			if total <= 0 {
+				continue // fully refunded: not an order any more
+			}
+		}
+		created := c.CreatedAt
+		if strings.TrimSpace(created) == "" {
+			created = sale.CreatedAt
+		}
+		st.AddOrder(c.OrderType, c.ServiceChargeUZS, total, profit, c.KitchenStatus, cafeLocalHour(created))
+		addItems(sale)
+		if r != nil {
+			for _, rs := range r.sales {
+				addItems(rs)
+			}
 		}
 	}
 	st.Finish(dishes)

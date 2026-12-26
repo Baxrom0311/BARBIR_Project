@@ -70,6 +70,9 @@ var cafeSQL string
 //go:embed migrations/018_cafe_config.sql
 var cafeConfigSQL string
 
+//go:embed migrations/019_cafe_stats_links.sql
+var cafeStatsLinksSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -435,22 +438,23 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 				return reject("%v", err)
 			}
 		}
+		sale.NormalizeRefundLink()
 		saleCash, saleCard, saleDebt := sale.Split()
 		saleTag, err := tx.Exec(ctx, `
 			INSERT INTO sales (
 				id, device_id, receipt_number, shift_id, cashier_name, payment_method,
 				customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
 				change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, shop_id, kassa_no,
-				cash_uzs, card_uzs, debt_uzs
+				cash_uzs, card_uzs, debt_uzs, refund_of_sale_id
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
 	COALESCE(NULLIF($18::int, 0), (SELECT kassa_no FROM devices WHERE shop_id = $17 AND device_id = $2), 0),
-	$19, $20, $21)
+	$19, $20, $21, $22)
 ON CONFLICT (shop_id, id) DO NOTHING
 		`, sale.ID, deviceID, sale.ReceiptNumber, sale.ShiftID, sale.CashierName,
 			sale.PaymentMethod, sale.CustomerName, sale.SubtotalUZS, sale.DiscountUZS,
 			sale.TotalUZS, sale.PaidUZS, sale.ChangeUZS, sale.TotalCostUZS,
 			sale.NetProfitUZS, sale.IsRefund, sale.CreatedAt, shop, sale.KassaNo,
-			saleCash, saleCard, saleDebt)
+			saleCash, saleCard, saleDebt, sale.RefundOfSaleID)
 		if err != nil {
 			return err
 		}
@@ -864,6 +868,22 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			return reject("malformed payload: %v", err)
 		}
 		won, err := putCafeConfig(ctx, tx, shop, cfg)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
+	case "cafe_kitchen_status":
+		// The kitchen ticket result of a cafe order (printed after its sale was queued; reprints send it again).
+		// Last writer wins per order by updated_at. An order this server does not have (its sale was rejected, or
+		// lives in another shop) changes nothing; the event is still accepted so the kassa stops resending it.
+		ks, err := models.ParseCafeKitchenStatus(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, err := setCafeKitchenStatus(ctx, tx, shop, ks)
 		if err != nil {
 			return err
 		}

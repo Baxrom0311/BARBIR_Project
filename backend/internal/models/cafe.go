@@ -46,6 +46,9 @@ type CafeOrder struct {
 	KitchenStatus    string          `json:"kitchen_status"`
 	CreatedAt        string          `json:"created_at"`
 	Lines            []CafeOrderLine `json:"lines"`
+	// KitchenStatusAt is when KitchenStatus was last changed by a cafe_kitchen_status event (RFC 3339, UTC).
+	// Server side only (the JSON store keeps it here); kassas never send it.
+	KitchenStatusAt string `json:"kitchen_status_at,omitempty"`
 }
 
 // Limits of the free-text fields of a cafe order (PostgreSQL TEXT is unbounded; these keep a payload sane).
@@ -368,5 +371,52 @@ func ParseCafeConfig(raw []byte) (CafeConfig, error) {
 		return CafeConfig{}, err
 	}
 	out.Data = compact
+	return out, nil
+}
+
+// Kitchen ticket statuses of a cafe order (desktop KITCHEN_STATUSES).
+var cafeKitchenStatuses = map[string]bool{"pending": true, "printed": true, "failed": true, "skipped": true}
+
+// CafeKitchenStatus is the payload of the cafe_kitchen_status event: the kassa prints the kitchen ticket AFTER the
+// sale (and its "cafe" object, kitchen_status "pending") is already queued, so the print result follows as its
+// own event. Later reprints send it again. Last writer wins per order by UpdatedAt.
+type CafeKitchenStatus struct {
+	OrderID       string    `json:"order_id"`
+	SaleID        string    `json:"sale_id"`
+	KitchenStatus string    `json:"kitchen_status"`
+	UpdatedAt     time.Time `json:"-"`
+}
+
+// ParseCafeKitchenStatus validates a cafe_kitchen_status payload: order_id required, a known kitchen_status and an
+// RFC 3339 updated_at (returned in UTC). sale_id is optional (the JSON store uses it to find the sale fast).
+func ParseCafeKitchenStatus(raw []byte) (CafeKitchenStatus, error) {
+	var probe struct {
+		OrderID       string `json:"order_id"`
+		SaleID        string `json:"sale_id"`
+		KitchenStatus string `json:"kitchen_status"`
+		UpdatedAt     string `json:"updated_at"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return CafeKitchenStatus{}, fmt.Errorf("cafe_kitchen_status: %w", err)
+	}
+	out := CafeKitchenStatus{
+		OrderID:       strings.TrimSpace(probe.OrderID),
+		SaleID:        strings.TrimSpace(probe.SaleID),
+		KitchenStatus: strings.TrimSpace(probe.KitchenStatus),
+	}
+	if out.OrderID == "" || len(out.OrderID) > MaxCafeConfigKeyChars {
+		return CafeKitchenStatus{}, errors.New("cafe_kitchen_status order_id must be 1..100 characters")
+	}
+	if len(out.SaleID) > MaxCafeConfigKeyChars {
+		return CafeKitchenStatus{}, errors.New("cafe_kitchen_status sale_id too long")
+	}
+	if !cafeKitchenStatuses[out.KitchenStatus] {
+		return CafeKitchenStatus{}, fmt.Errorf("cafe_kitchen_status %q is not pending|printed|failed|skipped", probe.KitchenStatus)
+	}
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(probe.UpdatedAt))
+	if err != nil {
+		return CafeKitchenStatus{}, errors.New("cafe_kitchen_status updated_at must be RFC 3339")
+	}
+	out.UpdatedAt = ts.UTC()
 	return out, nil
 }

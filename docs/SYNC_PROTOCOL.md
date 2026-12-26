@@ -19,10 +19,10 @@ Event ids are globally unique and are the idempotency key everywhere (desktop UU
 
 Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_close`, `writeoff`,
 `inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`,
-`cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration")
+`cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration"), `cafe_kitchen_status` (see "Cafe analytics links")
 (authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
 not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
-to an older server without losing events. (`cafe_features` and `cafe_config` are KNOWN types: a malformed one is still rejected.)
+to an older server without losing events. (`cafe_features`, `cafe_config` and `cafe_kitchen_status` are KNOWN types: a malformed one is still rejected.)
 
 ## Pull (new): `GET /api/v1/sync/pull?cursor=<int64>&limit=<1..500>`
 - Server appends every accepted event (all types, raw payload) to `sync_log`
@@ -98,6 +98,22 @@ Design: `docs/superpowers/specs/2026-12-26-cafe-fastfood-v2-design.md`. A plain 
   Stored per shop in `shop_features` (last pushed wins, `updated_at` = event `created_at`), always logged for pull, also
   readable/writable over `GET/PUT /api/v1/shop/features`. Not an object or an unknown `business_type` -> rejected.
   Kassas that do not know the type ignore it on pull.
+
+## Cafe analytics links (migration 019, all backwards compatible)
+Two facts the cafe analytics (`GET /api/v1/cafe/stats`) need and the original payloads did not carry. A plain shop sale
+payload is unchanged.
+- `sale` (refund rows): optional `refund_of_sale_id` (string): the sale this refund reverses (desktop `sales.refund_of_sale_id`).
+  The desktop sends it only on refunds of CAFE sales (shop refund payloads stay byte-identical). Stored in
+  `sales.refund_of_sale_id` ('' = unknown); dropped on a non-refund sale or when equal to the sale's own id. The stats
+  leave out an order whose linked refunds cover its total and subtract a partial refund (money, profit, dish quantities).
+  Refunds without the link (older kassas) cannot be matched: their order still counts.
+- `cafe_kitchen_status`: `{"order_id": "...", "sale_id": "...", "kitchen_status": "pending|printed|failed|skipped",
+  "updated_at": "<RFC 3339>"}`, entity id = order id. The kassa prints the kitchen ticket AFTER the sale (with
+  `cafe.kitchen_status = "pending"`) is queued, so the print result (and every later reprint) follows as this event, queued
+  in the same SQLite transaction that updates `cafe_orders.kitchen_status`. Server: last writer wins per order by
+  `updated_at` (`cafe_orders.kitchen_status_at`); an unknown order (sale rejected / not pushed) or a stale status is
+  accepted, changes nothing and is not relayed. Kassas ignore the type on pull. Malformed (no order id, unknown status, bad
+  timestamp) -> rejected.
 
 ## Cafe configuration (migration 018, all backwards compatible)
 Menu tiles, modifier groups, dish <-> group links, recipes (texnik karta) and the table map are backed up to the server and

@@ -376,7 +376,15 @@ impl Database {
                 cafe: None,
             };
 
-            crate::db::remote::enqueue_sale_approved(&tx, &record, Some(approver.as_str()))?;
+            // Only a cafe sale's refund names the sale it reverses (cafe analytics on the server); a shop refund
+            // payload stays exactly as before.
+            let is_cafe_sale: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cafe_orders WHERE sale_id = ?1)",
+                params![original_sale_id],
+                |r| r.get(0),
+            )?;
+            let refund_of = if is_cafe_sale { Some(original_sale_id) } else { None };
+            crate::db::remote::enqueue_refund_linked(&tx, &record, Some(approver.as_str()), refund_of)?;
             tx.commit()?;
             Ok(record)
         })

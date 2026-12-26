@@ -163,6 +163,17 @@ type SaleRecord struct {
 	KassaNo int `json:"kassa_no,omitempty"`
 	// Cafe is the order of a cafe / fast-food sale (absent on plain shop sales).
 	Cafe *CafeOrder `json:"cafe,omitempty"`
+	// RefundOfSaleID is the sale a refund reverses (desktop sales.refund_of_sale_id). Optional: kassas older than
+	// this field and plain sales leave it out; the server keeps it only on refunds (migration 019).
+	RefundOfSaleID string `json:"refund_of_sale_id,omitempty"`
+}
+
+// NormalizeRefundLink trims RefundOfSaleID and drops it on a non-refund sale or when it points at the sale itself.
+func (s *SaleRecord) NormalizeRefundLink() {
+	s.RefundOfSaleID = strings.TrimSpace(s.RefundOfSaleID)
+	if !s.IsRefund || s.RefundOfSaleID == s.ID || len(s.RefundOfSaleID) > 100 {
+		s.RefundOfSaleID = ""
+	}
 }
 
 // Split returns (cash, card, debt). Old senders (no split fields) are read from the single payment_method.

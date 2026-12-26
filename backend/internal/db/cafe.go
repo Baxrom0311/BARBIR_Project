@@ -137,6 +137,51 @@ func putCafeConfig(ctx context.Context, tx pgx.Tx, shop string, c models.CafeCon
 	return tag.RowsAffected() == 1, nil
 }
 
+// setCafeKitchenStatus applies a cafe_kitchen_status event: last writer wins per order by updated_at (an equal
+// timestamp applies again, harmless). It reports false when the order is unknown or a newer status is stored.
+func setCafeKitchenStatus(ctx context.Context, tx pgx.Tx, shop string, ks models.CafeKitchenStatus) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE cafe_orders SET kitchen_status = $3, kitchen_status_at = $4
+		WHERE shop_id = $1 AND id = $2 AND (kitchen_status_at IS NULL OR kitchen_status_at <= $4)
+	`, shop, ks.OrderID, ks.KitchenStatus, ks.UpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// setCafeKitchenStatusLocked is the JSON-store twin of setCafeKitchenStatus (caller holds l.mu).
+func (l *LocalStore) setCafeKitchenStatusLocked(ks models.CafeKitchenStatus) bool {
+	apply := func(id string, sale models.SaleRecord) bool {
+		c := sale.Cafe
+		if c == nil || c.ID != ks.OrderID {
+			return false
+		}
+		if c.KitchenStatusAt != "" {
+			if prev, err := time.Parse(time.RFC3339Nano, c.KitchenStatusAt); err == nil && prev.After(ks.UpdatedAt) {
+				return false
+			}
+		}
+		cp := *c
+		cp.KitchenStatus = ks.KitchenStatus
+		cp.KitchenStatusAt = ks.UpdatedAt.Format(time.RFC3339Nano)
+		sale.Cafe = &cp
+		l.data.Sales[id] = sale
+		return true
+	}
+	if ks.SaleID != "" {
+		if sale, ok := l.data.Sales[ks.SaleID]; ok && sale.Cafe != nil && sale.Cafe.ID == ks.OrderID {
+			return apply(ks.SaleID, sale)
+		}
+	}
+	for id, sale := range l.data.Sales {
+		if sale.Cafe != nil && sale.Cafe.ID == ks.OrderID {
+			return apply(id, sale)
+		}
+	}
+	return false
+}
+
 // cafeConfigKey is the LocalStore map key of one entity.
 func cafeConfigKey(kind, key string) string { return kind + "\x00" + key }
 

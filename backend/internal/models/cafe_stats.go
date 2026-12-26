@@ -22,7 +22,8 @@ type CafeTopDish struct {
 }
 
 // CafePeriodStats is the reply of GET /api/v1/cafe/stats: cafe orders whose order_day (Asia/Tashkent) is in
-// [From, To]. Refund sales are not counted. Money is whole so'm.
+// [From, To]. A refund sale is never an order; refunds linked by refund_of_sale_id are netted out (fully refunded
+// orders are left out, partly refunded ones count net). Money is whole so'm.
 type CafePeriodStats struct {
 	From             string `json:"from"`
 	To               string `json:"to"`
@@ -37,8 +38,9 @@ type CafePeriodStats struct {
 	// ItemsQty is the number of base units on the orders; AvgItemsPerOrder = ItemsQty / Orders (one decimal).
 	ItemsQty         int64   `json:"items_qty"`
 	AvgItemsPerOrder float64 `json:"avg_items_per_order"`
-	// KitchenFailed counts orders whose kitchen ticket did not print (as far as the server knows: the status
-	// travels with the sale, so a later reprint on the kassa is not reflected).
+	// KitchenFailed counts orders whose kitchen ticket did not print: the latest status from the sale or a later
+	// cafe_kitchen_status event (the kassa prints after queueing the sale, so the result follows as its own event;
+	// a successful reprint clears it).
 	KitchenFailed int64 `json:"kitchen_failed"`
 	// Hourly has 24 entries: orders per local (Tashkent) hour 0..23.
 	Hourly    []int64       `json:"hourly"`

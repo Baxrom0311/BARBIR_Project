@@ -457,6 +457,74 @@ fn drink_only_order_or_missing_printer_is_skipped() {
     assert!(db.cafe_set_kitchen_status("missing", "printed").is_err());
 }
 
+fn kitchen_events(db: &Database, order_id: &str) -> Vec<serde_json::Value> {
+    db.fetch_pending_outbox(500)
+        .expect("outbox")
+        .into_iter()
+        .filter(|e| e.event_type == super::orders::KITCHEN_STATUS_EVENT && e.entity_id == order_id)
+        .map(|e| e.payload)
+        .collect()
+}
+
+#[test]
+fn kitchen_status_change_is_queued_after_the_sale_for_the_server() {
+    let db = Database::open_in_memory().unwrap();
+    enable_stockless(&db);
+    let dish = product(&db, "Lavash", "4780000000923", 28_000, 12_000, 0);
+    db.set_track_stock(&dish, false).unwrap();
+    let sale = sell(&db, vec![item(&dish, 1)], 0, Some(meta("takeaway", 0))).unwrap();
+    let order = sale.cafe.expect("order");
+    // the sale went out with "pending": nothing else queued yet
+    assert_eq!(sale_payload(&db, &sale.id)["cafe"]["kitchen_status"], "pending");
+    assert!(kitchen_events(&db, &order.id).is_empty());
+
+    db.cafe_set_kitchen_status(&order.id, "failed").unwrap();
+    let evs = kitchen_events(&db, &order.id);
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0]["order_id"], order.id.as_str());
+    assert_eq!(evs[0]["sale_id"], sale.id.as_str());
+    assert_eq!(evs[0]["kitchen_status"], "failed");
+    assert!(chrono::DateTime::parse_from_rfc3339(evs[0]["updated_at"].as_str().unwrap_or("")).is_ok());
+
+    // the same status again is not re-sent; a successful reprint is
+    db.cafe_set_kitchen_status(&order.id, "failed").unwrap();
+    assert_eq!(kitchen_events(&db, &order.id).len(), 1);
+    db.cafe_set_kitchen_status(&order.id, "printed").unwrap();
+    let evs = kitchen_events(&db, &order.id);
+    assert_eq!(evs.len(), 2);
+    assert_eq!(evs[1]["kitchen_status"], "printed");
+
+    // the event follows its sale in the outbox (the server must see the order first)
+    let all = db.fetch_pending_outbox(500).unwrap();
+    let sale_pos = all.iter().position(|e| e.event_type == "sale" && e.entity_id == sale.id).expect("sale");
+    let ks_pos = all.iter().position(|e| e.event_type == super::orders::KITCHEN_STATUS_EVENT).expect("kitchen");
+    assert!(sale_pos < ks_pos);
+
+    // an invalid or unknown order queues nothing
+    assert!(db.cafe_set_kitchen_status(&order.id, "burnt").is_err());
+    assert!(db.cafe_set_kitchen_status("missing", "failed").is_err());
+    assert_eq!(kitchen_events(&db, &order.id).len(), 2);
+}
+
+#[test]
+fn cafe_refund_names_its_sale_but_a_shop_refund_payload_is_unchanged() {
+    let db = Database::open_in_memory().unwrap();
+    let cola = product(&db, "Cola", "4780000000930", 10_000, 7_000, 10);
+    let cafe_sale = sell(&db, vec![item(&cola, 1)], 0, Some(meta("dine_in", 0))).unwrap();
+    let shop_sale = sell(&db, vec![item(&cola, 1)], 0, None).unwrap();
+
+    let r1 = db.refund_sale(&cafe_sale.id, "Ali").unwrap();
+    let r2 = db.refund_sale(&shop_sale.id, "Ali").unwrap();
+    let p1 = sale_payload(&db, &r1.id);
+    let p2 = sale_payload(&db, &r2.id);
+    assert_eq!(p1["is_refund"], true);
+    assert_eq!(p1["refund_of_sale_id"], cafe_sale.id.as_str());
+    assert!(p2.get("refund_of_sale_id").is_none(), "shop refund payload keeps its old shape: {p2}");
+    // the original sales never carry the key
+    assert!(sale_payload(&db, &cafe_sale.id).get("refund_of_sale_id").is_none());
+    assert!(sale_payload(&db, &shop_sale.id).get("refund_of_sale_id").is_none());
+}
+
 #[test]
 fn reprint_prints_the_whole_order_marked_and_never_downgrades_a_printed_status() {
     use super::kitchen::{build_kitchen_reprint_escpos, has_kitchen_lines, has_reprint_lines, reprint_status};

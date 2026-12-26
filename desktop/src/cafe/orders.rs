@@ -79,6 +79,20 @@ impl CafeOrderLine {
 pub const ORDER_TYPES: [&str; 3] = ["dine_in", "takeaway", "delivery"];
 pub const KITCHEN_STATUSES: [&str; 4] = ["pending", "printed", "failed", "skipped"];
 
+/// Outbox event type of a kitchen ticket result (docs/SYNC_PROTOCOL.md "Cafe analytics links"). Only cafe orders
+/// produce it; other kassas ignore it on pull.
+pub const KITCHEN_STATUS_EVENT: &str = "cafe_kitchen_status";
+
+/// Payload of [`KITCHEN_STATUS_EVENT`]: `{order_id, sale_id, kitchen_status, updated_at}`.
+pub fn kitchen_status_payload(order_id: &str, sale_id: &str, status: &str, updated_at: &str) -> serde_json::Value {
+    serde_json::json!({
+        "order_id": order_id,
+        "sale_id": sale_id,
+        "kitchen_status": status,
+        "updated_at": updated_at,
+    })
+}
+
 const MAX_NOTE_CHARS: usize = 200;
 const MAX_TABLE_CHARS: usize = 40;
 
@@ -335,22 +349,43 @@ impl Database {
     }
 
     /// `pending` | `printed` | `failed` | `skipped`; `printed` also stamps `kitchen_printed_at`.
+    ///
+    /// The sale (with `kitchen_status = "pending"`) is already in the outbox when the kitchen ticket is printed, so
+    /// a CHANGED status is queued as its own `cafe_kitchen_status` event in the same transaction (see
+    /// [`kitchen_status_payload`]); the server keeps the newest one (cafe analytics `kitchen_failed`).
     pub fn cafe_set_kitchen_status(&self, order_id: &str, status: &str) -> DbResult<()> {
         if !KITCHEN_STATUSES.contains(&status) {
             return Err(DbError::Validation(format!("Noma'lum oshxona holati: {status}")));
         }
         let now = crate::db::now_iso();
         self.with_conn(|conn| {
-            let n = conn.execute(
+            let tx = conn.transaction()?;
+            let prev: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT sale_id, kitchen_status FROM cafe_orders WHERE id = ?1",
+                    params![order_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((sale_id, prev_status)) = prev else {
+                return Err(DbError::NotFound(format!("Buyurtma topilmadi: {order_id}")));
+            };
+            tx.execute(
                 "UPDATE cafe_orders
                  SET kitchen_status = ?1,
                      kitchen_printed_at = CASE WHEN ?1 = 'printed' THEN ?2 ELSE kitchen_printed_at END
                  WHERE id = ?3",
                 params![status, now, order_id],
             )?;
-            if n == 0 {
-                return Err(DbError::NotFound(format!("Buyurtma topilmadi: {order_id}")));
+            if prev_status != status {
+                crate::db::enqueue_outbox(
+                    &tx,
+                    KITCHEN_STATUS_EVENT,
+                    order_id,
+                    &kitchen_status_payload(order_id, &sale_id, status, &now),
+                )?;
             }
+            tx.commit()?;
             Ok(())
         })
     }

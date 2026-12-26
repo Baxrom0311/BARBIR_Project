@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 const cafeSaleJSON = `{"id":"sale-1","total_uzs":55000,"created_at":"2026-12-26T09:05:00Z","items":[],
@@ -198,5 +199,49 @@ func TestFeaturesLastWriterWins(t *testing.T) {
 	kept, err := StampFeatures(json.RawMessage(`{"updated_at":"2026-12-26T08:00:00Z"}`), "2026-12-26T11:00:00Z")
 	if err != nil || FeaturesUpdatedAt(kept) != "2026-12-26T08:00:00Z" {
 		t.Fatalf("kept = %s %v", kept, err)
+	}
+}
+
+func TestParseCafeKitchenStatus(t *testing.T) {
+	ks, err := ParseCafeKitchenStatus([]byte(`{"order_id":" o1 ","sale_id":"s1","kitchen_status":"failed","updated_at":"2026-12-26T14:05:00+05:00"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ks.OrderID != "o1" || ks.SaleID != "s1" || ks.KitchenStatus != "failed" || ks.UpdatedAt.Format(time.RFC3339) != "2026-12-26T09:05:00Z" {
+		t.Fatalf("parsed = %+v", ks)
+	}
+	if _, err := ParseCafeKitchenStatus([]byte(`{"order_id":"o1","kitchen_status":"printed","updated_at":"2026-12-26T09:05:00.123456Z"}`)); err != nil {
+		t.Fatalf("sale_id is optional: %v", err)
+	}
+	for _, bad := range []string{
+		`[]`,
+		`{"kitchen_status":"failed","updated_at":"2026-12-26T09:05:00Z"}`,
+		`{"order_id":"o1","kitchen_status":"burnt","updated_at":"2026-12-26T09:05:00Z"}`,
+		`{"order_id":"o1","kitchen_status":"failed"}`,
+		`{"order_id":"o1","kitchen_status":"failed","updated_at":"26.12.2026"}`,
+	} {
+		if _, err := ParseCafeKitchenStatus([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func TestSaleRefundLinkNormalize(t *testing.T) {
+	s := SaleRecord{ID: "r1", IsRefund: true, RefundOfSaleID: " s1 "}
+	s.NormalizeRefundLink()
+	if s.RefundOfSaleID != "s1" {
+		t.Fatalf("refund link = %q", s.RefundOfSaleID)
+	}
+	plain := SaleRecord{ID: "s2", RefundOfSaleID: "s1"}
+	plain.NormalizeRefundLink()
+	self := SaleRecord{ID: "r2", IsRefund: true, RefundOfSaleID: "r2"}
+	self.NormalizeRefundLink()
+	if plain.RefundOfSaleID != "" || self.RefundOfSaleID != "" {
+		t.Fatalf("plain = %q self = %q", plain.RefundOfSaleID, self.RefundOfSaleID)
+	}
+	// a shop sale without the key keeps its wire shape
+	out, err := json.Marshal(SaleRecord{ID: "s3", Items: []SaleItemRecord{}})
+	if err != nil || strings.Contains(string(out), "refund_of_sale_id") {
+		t.Fatalf("marshal = %s %v", out, err)
 	}
 }
