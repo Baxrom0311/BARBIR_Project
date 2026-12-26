@@ -580,6 +580,7 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
         g.set_kitchen_error("".into());
     }
     crate::callbacks::cafe_tables::apply_features(ui, f);
+    crate::callbacks::cafe_screens::apply_features(ui, f);
 }
 
 /// 250 ms status timeridan: sozlamalar boshqa kassa / bulutdan (`features::apply_remote`) yoki shu kassada
@@ -635,6 +636,7 @@ fn refresh_orders(ui: &MainWindow, st: &AppState) {
                         total_text: format!("{} so'm", format_uzs(total)).into(),
                         status_text: status_text.into(),
                         status_variant: variant,
+                        prep: st.db.cafe_prep_order_status(&o.id).map(|s| s.code()).unwrap_or(0),
                     }
                 })
                 .collect();
@@ -709,6 +711,7 @@ fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
         })
         .collect();
     g.set_modules(ModelRc::new(VecModel::from(rows)));
+    crate::callbacks::cafe_screens::render_draft(ui, f);
 }
 
 /// Fiskal "Xizmat haqi" qatorining MXIK kodi saqlanadigan sozlama (`fiscal/queue.rs::SERVICE_MXIK_KEY` bilan bir xil).
@@ -735,6 +738,7 @@ fn load_setup(ui: &MainWindow, db: &Database) {
     g.set_setup_status("".into());
     g.set_setup_status_error(false);
     render_draft(ui, &f);
+    crate::callbacks::cafe_screens::load_urls(ui, db);
     DRAFT.with(|d| *d.borrow_mut() = Some(f));
 }
 

@@ -1,0 +1,109 @@
+//! Oshxona ekrani (KDS) va "Buyurtma tayyor" tablosi — kassa tomoni (4-bosqich):
+//! - "Bugungi buyurtmalar" da "Tayyor" / "Berildi" tugmalari (planshetsiz ham ishlaydi);
+//! - "Biznes turi va modullar" oynasida ekran manzillari (`http://<kassa-ip>:8080/cafe/kds?k=...`) va "Yangi kalit".
+//! Sahifalarning o'zi: `sync/local_http/cafe_screens.rs`; holat modeli: `cafe/prep.rs`.
+//! Do'kon rejimida yoki modullar o'chiq bo'lsa hammasi yashirin.
+#![allow(unused_imports)]
+use crate::cafe::prep::PrepAction;
+use crate::cafe::CafeFeatures;
+use crate::*;
+
+/// `apply_features_to_ui` dan: ro'yxatdagi "Tayyor" / "Berildi" ustuni faqat kafe + (ekran yoki tablo) yoqilganda.
+pub(crate) fn apply_features(ui: &MainWindow, f: &CafeFeatures) {
+    ui.global::<CafeState>().set_prep_enabled(crate::cafe::prep::screens_on(f));
+}
+
+/// `render_draft` dan: sozlash oynasidagi (hali saqlanmagan) tanlovga ko'ra manzillar bloki ko'rinadi.
+pub(crate) fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
+    let g = ui.global::<CafeState>();
+    g.set_screens_kds(f.is_cafe() && f.kds);
+    g.set_screens_board(f.is_cafe() && f.order_board);
+}
+
+/// `load_setup` dan: kalitlar (birinchi marta yaratiladi) va kassaning Wi-Fi manzili.
+pub(crate) fn load_urls(ui: &MainWindow, db: &Database) {
+    match db.cafe_screen_keys() {
+        Ok((kds, board)) => show_urls(ui, &kds, &board),
+        Err(err) => tracing::warn!(error = %err, "Ekran kalitlarini o'qib bo'lmadi"),
+    }
+}
+
+fn show_urls(ui: &MainWindow, kds_key: &str, board_key: &str) {
+    let base = format!("http://{}:{}", crate::pairing::detect_lan_ip(), crate::sync::local_http::LOCAL_HTTP_PORT);
+    let g = ui.global::<CafeState>();
+    g.set_kds_url(format!("{base}/cafe/kds").into());
+    g.set_board_url(format!("{base}/cafe/board").into());
+    g.set_screens_key_kds(kds_key.into());
+    g.set_screens_key_board(board_key.into());
+}
+
+/// Bugungi buyurtma (sale id) uchun tayyorlash amali; ro'yxat yangilanadi.
+fn order_action(ui: &MainWindow, st: &mut AppState, sale_id: &str, action: PrepAction) {
+    let order = match st.db.cafe_order_by_sale(sale_id) {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            set_toast(ui, st, "Buyurtma topilmadi", true);
+            return;
+        }
+        Err(err) => {
+            set_toast(ui, st, &format!("Buyurtmani o'qib bo'lmadi: {err}"), true);
+            return;
+        }
+    };
+    match st.db.cafe_prep_order_action(&order.id, action) {
+        Ok(0) => set_toast(ui, st, &format!("Buyurtma #{}: holat allaqachon o'zgargan", order.order_no), false),
+        Ok(_) => {
+            let text = match action {
+                PrepAction::Ready => format!("Buyurtma #{} tayyor (tabloda)", order.order_no),
+                PrepAction::Served => format!("Buyurtma #{} berildi", order.order_no),
+                PrepAction::Undo => format!("Buyurtma #{} qaytarildi", order.order_no),
+            };
+            set_toast(ui, st, &text, false);
+        }
+        Err(err) => set_toast(ui, st, &format!("Holatni yozib bo'lmadi: {err}"), true),
+    }
+    let g = ui.global::<CafeState>();
+    if g.get_orders_open() {
+        g.invoke_open_orders();
+    }
+}
+
+pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    macro_rules! on {
+        ($setter:ident, |$ui:ident, $st:ident $(, $arg:ident)*| $body:block) => {{
+            let ui_weak = ui.as_weak();
+            let st_rc = Rc::clone(state);
+            ui.global::<CafeState>().$setter(move |$($arg),*| {
+                let Some($ui) = ui_weak.upgrade() else { return };
+                let Ok(mut $st) = st_rc.try_borrow_mut() else { return };
+                $st.touch_activity();
+                $body
+            });
+        }};
+    }
+
+    on!(on_prep_ready, |ui, st, sale_id| {
+        order_action(&ui, &mut st, sale_id.as_str(), PrepAction::Ready);
+    });
+
+    on!(on_prep_served, |ui, st, sale_id| {
+        order_action(&ui, &mut st, sale_id.as_str(), PrepAction::Served);
+    });
+
+    on!(on_regen_screen_keys, |ui, st| {
+        let _ = &mut st;
+        match st.db.cafe_screen_keys_regenerate() {
+            Ok((kds, board)) => {
+                show_urls(&ui, &kds, &board);
+                let g = ui.global::<CafeState>();
+                g.set_setup_status("Yangi kalit yaratildi: planshet va televizorda yangi manzilni oching".into());
+                g.set_setup_status_error(false);
+            }
+            Err(err) => {
+                let g = ui.global::<CafeState>();
+                g.set_setup_status(format!("Kalit yaratib bo'lmadi: {err}").into());
+                g.set_setup_status_error(true);
+            }
+        }
+    });
+}

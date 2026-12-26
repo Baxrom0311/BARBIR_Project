@@ -28,6 +28,8 @@ export struct CafeOrderRow {
     total-text: string,
     status-text: string,
     status-variant: int,
+    // Tayyorlash holati (oshxona ekrani / tablo): 0 yo'q, 1 tayyorlanmoqda, 2 tayyor, 3 berildi.
+    prep: int,
 }
 
 // "Biznes turi va modullar" ro'yxatidagi bitta modul. soon = 2-bosqich ("Tez kunda", o'chiq).
@@ -84,6 +86,19 @@ export global CafeState {
     in-out property <string> orders-status: "";
     callback open-orders();
     callback reprint-kitchen(string);
+    // Oshxona ekrani / "Buyurtma tayyor" tablosi yoqilgan: ro'yxatda "Tayyor" / "Berildi" tugmasi (sale-id bilan).
+    in-out property <bool> prep-enabled: false;
+    callback prep-ready(string);
+    callback prep-served(string);
+
+    // Sozlash oynasi: ekran manzillari (modul yoqilganda ko'rinadi). Manzil 2 qatorda: asos + "?k=kalit".
+    in-out property <bool> screens-kds: false;
+    in-out property <bool> screens-board: false;
+    in-out property <string> kds-url: "";
+    in-out property <string> board-url: "";
+    in-out property <string> screens-key-kds: "";
+    in-out property <string> screens-key-board: "";
+    callback regen-screen-keys();
 
     // Biznes turi va modullar
     in-out property <bool> setup-open: false;
