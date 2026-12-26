@@ -29,6 +29,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _storeCtrl;
   late final TextEditingController _auditorCtrl;
   late final TextEditingController _phoneCtrl;
+  late final TextEditingController _waiterCtrl;
   int _versionTapCount = 0;
 
   @override
@@ -37,6 +38,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final c = widget.controller;
     _storeCtrl = TextEditingController(text: c.storeName);
     _auditorCtrl = TextEditingController(text: c.auditorName);
+    _waiterCtrl = TextEditingController(text: c.waiterName);
     _phoneCtrl = TextEditingController(
       text: c.ownerPhone.isEmpty ? '+998 ' : formatUzPhone(c.ownerPhone),
     );
@@ -47,6 +49,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _storeCtrl.dispose();
     _auditorCtrl.dispose();
     _phoneCtrl.dispose();
+    _waiterCtrl.dispose();
     super.dispose();
   }
 
@@ -82,6 +85,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       newStoreName: _storeCtrl.text,
       newOwnerPhone: isValidUzPhone(cleanPhone) ? cleanPhone : '',
     );
+    if (c.shopFeatures.showsWaiter) await c.setWaiterName(_waiterCtrl.text);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -452,6 +456,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           isDense: true,
                         ),
                       ),
+                      if (c.shopFeatures.showsWaiter) ...[
+                        const SizedBox(height: 10),
+                        TextField(
+                          key: const Key('waiter_name_field'),
+                          controller: _waiterCtrl,
+                          textCapitalization: TextCapitalization.words,
+                          decoration: const InputDecoration(
+                            labelText: 'Ofitsiant ismi (buyurtmalarda)',
+                            prefixIcon: Icon(Icons.room_service_outlined, size: 20),
+                            isDense: true,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       TextField(
                         controller: _phoneCtrl,
