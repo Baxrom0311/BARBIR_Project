@@ -67,6 +67,9 @@ var skuTypedTsSQL string
 //go:embed migrations/017_heartbeat_kassa.sql
 var heartbeatKassaSQL string
 
+//go:embed migrations/018_min_max_qty.sql
+var minMaxQtySQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -354,8 +357,8 @@ LIMIT 1
 			INSERT INTO products (
 				id, name, barcode, pack_barcode, category, pack_qty, stock_qty,
 				min_stock_qty, cost_price, sale_price, pack_sale_price,
-				is_marked, is_active, created_at, updated_at, shop_id, sku, is_weighed, unit
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$18,$19,$20,$23)
+				is_marked, is_active, created_at, updated_at, shop_id, sku, is_weighed, unit, min_qty, max_qty
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$18,$19,$20,$23,$25,$26)
 ON CONFLICT (shop_id, id) DO UPDATE SET
 				name = EXCLUDED.name,
 				barcode = EXCLUDED.barcode,
@@ -371,13 +374,16 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 				sku = CASE WHEN $21 THEN EXCLUDED.sku ELSE products.sku END,
 				is_weighed = CASE WHEN $22 THEN EXCLUDED.is_weighed ELSE products.is_weighed END,
 				unit = CASE WHEN $24 THEN EXCLUDED.unit ELSE products.unit END,
+				min_qty = CASE WHEN $27 THEN EXCLUDED.min_qty ELSE products.min_qty END,
+				max_qty = CASE WHEN $28 THEN EXCLUDED.max_qty ELSE products.max_qty END,
 				updated_at = EXCLUDED.updated_at
 			WHERE COALESCE(baribiz_safe_ts(EXCLUDED.updated_at), '-infinity'::timestamptz)
 			   >= COALESCE(baribiz_safe_ts(products.updated_at), '-infinity'::timestamptz)
 		`, p.ID, p.Name, p.Barcode, p.PackBarcode, p.Category, p.PackQty, int64(0),
 			p.MinStockQty, p.CostPrice, p.SalePrice, p.PackSalePrice,
 			p.IsMarked, p.IsActive, p.CreatedAt, p.UpdatedAt, flags.costSet, flags.activeSet, shop,
-			p.SKU, p.IsWeighed, flags.skuSet, flags.weighedSet, p.Unit, flags.unitSet)
+			p.SKU, p.IsWeighed, flags.skuSet, flags.weighedSet, p.Unit, flags.unitSet,
+			p.MinQty, p.MaxQty, flags.minQtySet, flags.maxQtySet)
 		if err != nil {
 			return err
 		}
@@ -873,7 +879,7 @@ func (s *Store) ListProductsPage(ctx context.Context, query string, limit int, a
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, barcode, pack_barcode, category, pack_qty, stock_qty,
 		       min_stock_qty, cost_price, sale_price, pack_sale_price,
-		       is_marked, is_active, created_at, updated_at, sku, is_weighed, unit,
+		       is_marked, is_active, created_at, updated_at, sku, is_weighed, unit, min_qty, max_qty,
 		       COALESCE((SELECT i.expiry_date FROM stock_intakes i
 		                 WHERE i.shop_id = products.shop_id AND i.product_id = products.id
 		                   AND i.expiry_date IS NOT NULL AND i.expiry_date <> ''
@@ -899,7 +905,7 @@ LIMIT $2
 			&p.ID, &p.Name, &p.Barcode, &p.PackBarcode, &p.Category,
 			&p.PackQty, &p.StockQty, &p.MinStockQty, &p.CostPrice,
 			&p.SalePrice, &p.PackSalePrice, &p.IsMarked, &p.IsActive,
-			&p.CreatedAt, &p.UpdatedAt, &p.SKU, &p.IsWeighed, &p.Unit, &expiry,
+			&p.CreatedAt, &p.UpdatedAt, &p.SKU, &p.IsWeighed, &p.Unit, &p.MinQty, &p.MaxQty, &expiry,
 		); err != nil {
 			return nil, err
 		}

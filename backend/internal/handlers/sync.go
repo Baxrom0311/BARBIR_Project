@@ -139,6 +139,8 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("POST /api/v1/devices/kassa-no", a.requireAuth(a.handleKassaNo))
 	mux.HandleFunc("POST /api/v1/heartbeat", a.requireAuth(a.handleHeartbeat))
 	mux.HandleFunc("GET /api/v1/reports/today", a.requireAuth(a.handleReportToday))
+	mux.HandleFunc("GET /api/v1/reports/reorder", a.requireAuth(a.handleReportReorder))
+	mux.HandleFunc("GET /api/v1/reports/forecast", a.requireAuth(a.handleReportForecast))
 	mux.HandleFunc("GET /api/v1/sessions", a.requireAuth(a.handleListSessions))
 	mux.HandleFunc("DELETE /api/v1/sessions/{id}", a.requireAuth(a.handleRevokeSession))
 	mux.HandleFunc("POST /api/v1/sessions/revoke-others", a.requireAuth(a.handleRevokeOtherSessions))

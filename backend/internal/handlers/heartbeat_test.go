@@ -138,3 +138,15 @@ func TestHeartbeatAlertTickThrottlesPerDevice(t *testing.T) {
 		t.Fatalf("new problem after recovery: %v", msgs)
 	}
 }
+
+func TestReorderForecastReportsNeedPostgresAndAuth(t *testing.T) {
+	_, h := pullAPI(t)
+	for _, p := range []string{"/api/v1/reports/reorder", "/api/v1/reports/forecast?days=7"} {
+		if rec := devReq(h, "GET", p, "secret-token", "", nil, nil); rec.Code != 501 {
+			t.Fatalf("%s on local store: %d %s", p, rec.Code, rec.Body)
+		}
+		if rec := devReq(h, "GET", p, "", "", nil, nil); rec.Code != 401 {
+			t.Fatalf("%s without token: %d", p, rec.Code)
+		}
+	}
+}
