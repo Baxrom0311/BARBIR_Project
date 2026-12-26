@@ -133,8 +133,13 @@ impl Database {
             let mut stock_moved: Vec<bool> = Vec::with_capacity(input.items.len());
             // Cafe texnik karta (empty unless the `recipes` module is on): portion cost + ingredient deduction.
             let recipes = crate::cafe::recipes::RecipeBook::load_tx(&tx, cafe_stockless);
+            // Cafe kombo to'plamlari (empty unless `combos` + the stockless rule are on): one priced line per combo,
+            // its components' stock / ingredients deducted below. `combo_components[i]` belongs to `sale_items[i]`.
+            let combos = crate::cafe::combos::ComboBook::load_tx(&tx, cafe_stockless);
+            let mut combo_sold: Vec<(crate::cafe::combos::ResolvedCombo, i64)> = Vec::new();
+            let mut combo_components: Vec<Vec<crate::cafe::combos::ComboComponentLine>> = Vec::with_capacity(input.items.len());
 
-            for item in &input.items {
+            for (item_idx, item) in input.items.iter().enumerate() {
                 if item.input_qty <= 0 {
                     return Err(DbError::Validation("Tovar soni musbat bo'lishi kerak".into()));
                 }
@@ -212,10 +217,43 @@ impl Database {
                     )));
                 }
 
+                // A combo (stockless combo product sold by the piece): its components are checked like cart lines.
+                let combo = if !moves_stock && !sold_as_pack && !is_weighed && !combos.is_empty() {
+                    let picks = crate::cafe::combos::picks_for(input.cafe.as_ref(), item_idx, &item.product_id);
+                    combos.resolve(&item.product_id, &picks)
+                } else {
+                    None
+                };
+                if let Some(c) = &combo {
+                    for comp in c.components.iter().filter(|comp| comp.track_stock) {
+                        let need = comp.qty.saturating_mul(base_qty);
+                        let e = stock_demand
+                            .entry(comp.product_id.clone())
+                            .or_insert_with(|| (comp.name.clone(), comp.stock_qty, 0));
+                        e.2 = e.2.saturating_add(need);
+                        if !allow_oversell && e.1 <= 0 {
+                            return Err(DbError::Validation(format!("Omborda qoldiq qolmagan: {} (0 dona)", e.0)));
+                        }
+                        if !allow_oversell && e.2 > e.1 {
+                            return Err(DbError::Validation(format!(
+                                "Omborda yetarli qoldiq yo'q: {} (omborda: {}, so'raldi: {})",
+                                e.0,
+                                fmt_stock_qty("dona", e.1),
+                                fmt_stock_qty("dona", e.2)
+                            )));
+                        }
+                    }
+                }
+
                 let unit_price = if sold_as_pack {
                     pack_sale_price.unwrap_or_else(|| sale_price.saturating_mul(pq))
                 } else {
                     sale_price
+                };
+                // Combo: price of the combo product + surcharges of the picked swaps (from the stored definition).
+                let unit_price = match &combo {
+                    Some(c) => sale_price.saturating_add(c.surcharge()),
+                    None => unit_price,
                 };
                 // Pack lines: price per pack x packs; single / weighed lines: crate::weight handles grams.
                 let line_total = if sold_as_pack {
@@ -234,6 +272,11 @@ impl Database {
                     cost_price
                 } else {
                     recipes.unit_cost(&item.product_id, is_weighed).unwrap_or(cost_price)
+                };
+                // Combo: sum of its components' costs (profit stays right whatever the combo price).
+                let cost_price = match &combo {
+                    Some(c) => c.unit_cost(&recipes),
+                    None => cost_price,
                 };
                 let line_cost = crate::weight::line_amount(is_weighed, cost_price, base_qty)
                     .ok_or_else(|| DbError::Validation(format!("Tannarx juda katta: {name}")))?;
@@ -296,6 +339,10 @@ impl Database {
                     is_weighed,
                     unit: if is_weighed { unit_code.to_string() } else { String::new() },
                 });
+                combo_components.push(combo.as_ref().map(|c| c.component_lines()).unwrap_or_default());
+                if let Some(c) = combo {
+                    combo_sold.push((c, base_qty));
+                }
             }
 
             if input.discount_uzs > subtotal_uzs {
@@ -415,7 +462,13 @@ impl Database {
             }
 
             // Only stockless dish lines are made from their recipe: a stock-tracked dish already lost its own stock.
-            recipes.deduct_tx(&tx, &sale_id, &sale_items, &stock_moved, &input.cashier_name, &now);
+            // A combo line is made from its components (below), never from a recipe of the combo product itself.
+            let recipe_moved: Vec<bool> =
+                stock_moved.iter().zip(combo_components.iter()).map(|(m, c)| *m || !c.is_empty()).collect();
+            recipes.deduct_tx(&tx, &sale_id, &sale_items, &recipe_moved, &input.cashier_name, &now);
+            if !combo_sold.is_empty() {
+                crate::cafe::combos::deduct_tx(&tx, &sale_id, &combo_sold, &recipes, &input.cashier_name, &now)?;
+            }
 
             let (cash_add, card_add, debt_add) = (pay.cash, pay.card, pay.debt);
 
@@ -550,7 +603,13 @@ impl Database {
                 cafe: None,
             };
             if let Some(meta) = &input.cafe {
-                record.cafe = Some(crate::cafe::insert_order_tx(&tx, &sale_id, meta, &record.created_at)?);
+                record.cafe = Some(crate::cafe::orders::insert_order_tx_with_components(
+                    &tx,
+                    &sale_id,
+                    meta,
+                    &record.created_at,
+                    &combo_components,
+                )?);
             }
 
             crate::db::remote::enqueue_sale_approved(&tx, &record, Some(approver.as_str()))?;

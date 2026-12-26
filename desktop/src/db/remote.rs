@@ -459,7 +459,8 @@ fn own_event_missing(conn: &Connection, ev: &RemoteEvent) -> DbResult<bool> {
 /// The event id is then recorded as applied, so a second recovery pass never applies it twice. Other own adjusts
 /// (manual corrections) are never recovered.
 fn own_recipe_adjust_missing(conn: &Connection, payload: &Value) -> DbResult<bool> {
-    if str_of(payload, "reason") != crate::cafe::recipes::REASON_RECIPE {
+    let reason = str_of(payload, "reason");
+    if reason != crate::cafe::recipes::REASON_RECIPE && reason != crate::cafe::combos::REASON_COMBO {
         return Ok(false);
     }
     let sale_id = str_of(payload, "sale_id");
