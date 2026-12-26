@@ -57,15 +57,26 @@ pub fn build_kitchen_ticket_escpos_with_modifiers(
     let _ = store_name;
     // A paid table order whose earlier rounds were already cooked: only the rest, marked as an extra round.
     let extra = order.lines.iter().any(|l| l.to_kitchen && l.kitchen_sent_qty > 0);
-    build_ticket(&format!("BUYURTMA #{}", order.order_no), extra, true, order, cashier, cfg)
+    build_ticket(&format!("BUYURTMA #{}", order.order_no), extra, true, order, cashier, cfg, modifiers)
 }
 
 /// Kitchen ticket of an UNPAID table round ("Oshxonaga yuborish"): there is no order number yet, so the big
 /// heading is the table (`STOL 5`); rounds after the first are marked `QO'SHIMCHA`. Same lines rule as above.
 pub fn build_kitchen_round_escpos(order: &CafeOrderRecord, extra_round: bool, cashier: &str, cfg: &ReceiptConfig) -> Vec<u8> {
+    build_kitchen_round_escpos_with_modifiers(order, extra_round, cashier, cfg, &HashSet::new())
+}
+
+/// [`build_kitchen_round_escpos`] with modifier lines printed as `  + Pishloq x1`.
+pub fn build_kitchen_round_escpos_with_modifiers(
+    order: &CafeOrderRecord,
+    extra_round: bool,
+    cashier: &str,
+    cfg: &ReceiptConfig,
+    modifiers: &HashSet<String>,
+) -> Vec<u8> {
     let table = order.table_label.trim();
     let heading = if table.is_empty() { "STOL".to_string() } else { format!("STOL {table}") };
-    build_ticket(&heading, extra_round, false, order, cashier, cfg)
+    build_ticket(&heading, extra_round, false, order, cashier, cfg, modifiers)
 }
 
 fn build_ticket(
@@ -75,6 +86,7 @@ fn build_ticket(
     order: &CafeOrderRecord,
     cashier: &str,
     cfg: &ReceiptConfig,
+    modifiers: &HashSet<String>,
 ) -> Vec<u8> {
     let _enc = EncGuard::set(cfg.encoding);
     let w = cfg.width_chars();
@@ -198,7 +210,8 @@ pub fn print_kitchen_round(db: &Database, features: &CafeFeatures, order: &CafeO
         return not_sent("Oshxona printeri sozlanmagan");
     }
     let cfg = ReceiptConfig::load(db);
-    let one = build_kitchen_round_escpos(order, extra_round, cashier, &cfg);
+    let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
+    let one = build_kitchen_round_escpos_with_modifiers(order, extra_round, cashier, &cfg, &modifiers);
     let tspl = db.get_setting("printer_language").ok().flatten().as_deref().map(str::trim) == Some("tspl");
     let copies = features.kitchen_copies.clamp(1, 3);
     let bytes = if tspl {
