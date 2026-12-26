@@ -1,6 +1,7 @@
 import { Theme, Validation, CartItemRow, ProductRow, ReceiptLineRow, CustomerDebtRow, HeldCartRow, QuickGroupRow, QuickItemRow } from "../theme.slint";
 import { StatusBadge } from "../components/status_badge.slint";
 import { Icon } from "../components/icons.slint";
+import { CafeLoyalty, CafeLoyaltyPopup } from "../cafe/cafe_loyalty.slint";
 
 
 
@@ -540,7 +541,25 @@ export component KassaScreen inherits Rectangle {
                         HorizontalLayout {
                             alignment: center; spacing: 6px;
                             Icon { name: "receipt"; size: 15px; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
-                            Text { text: "Tovarlar ro'yxati"; font-size: 12px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                            // Bonus tugmasi ham shu qatorda bo'lsa (kafe + bonus moduli) qisqa nom; do'konda o'zgarmagan.
+                            Text { text: CafeLoyalty.enabled ? "Ro'yxat" : "Tovarlar ro'yxati"; font-size: 12px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                        }
+                    }
+                    // Kafe bonus (keshbek): mijoz telefoni oynasi — menyu ekranidagi tugma bilan bir xil (faqat modul yoqilganda).
+                    if CafeLoyalty.enabled: Rectangle {
+                        horizontal-stretch: 1; border-radius: 17px;
+                        background: CafeLoyalty.attached ? Theme.k-green-soft : Theme.k-key-bg;
+                        border-width: 1.5px; border-color: CafeLoyalty.attached ? Theme.k-green : Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeLoyalty.open(); } }
+                        Text {
+                            width: parent.width - 12px;
+                            x: 6px;
+                            height: parent.height;
+                            // Tor joy: summa jami ichida ko'rinadi, bu yerda faqat holat.
+                            text: CafeLoyalty.attached ? "Bonus ✓" : "+ Bonus";
+                            font-size: 12px; font-weight: 800;
+                            color: CafeLoyalty.attached ? (Theme.dark-mode ? #A7F3D0 : #065F46) : Theme.k-text;
+                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
                         }
                     }
                     Rectangle {
@@ -818,4 +837,7 @@ export component KassaScreen inherits Rectangle {
             }
         }
     }
+
+    // Kafe bonus (keshbek): telefon oynasi (do'konda / modul o'chiq bo'lsa hech qachon ochilmaydi).
+    if CafeLoyalty.popup-open: CafeLoyaltyPopup { }
 }

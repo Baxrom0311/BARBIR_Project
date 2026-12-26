@@ -68,13 +68,14 @@ API: `GET /api/v1/loyalty/{phone}` → `{phone, balance, entries}` (20 ta oxirgi
 ## Egasi uchun yo'l
 Ombor > Sozlamalar > Kassa va printer > "Biznes turi va modullar": Fast-food yoki Kafe → "Bonus (keshbek)" ni yoqing →
 o'ng ustunda "BONUS (KESHBEK)": keshbek %, "Bonus bilan to'lov" ulushi, "Bonus uchun eng kam xarid" → Saqlash.
-Kassada (menyu tugmalari ekrani) jami ustida "+ Bonus (mijoz telefoni)".
+Kassada (menyu tugmalari ekrani) jami ustida "+ Bonus (mijoz telefoni)"; oddiy kassa ekranida to'lov panelidagi "+ Bonus".
 
 ## Cheklovlar / xavflar
 - Oflayn ikki kassa bir vaqtda bir xil balansni sarflasa (sync kelmasdan), balans manfiy bo'lishi mumkin; keyingi
   xaridlarda manfiy balansdan sarflab bo'lmaydi, yig'ilgan bonus uni qoplaydi. Shuningdek, bonus sarflangan sotuvdan oldingi
   sotuv qaytarilsa ham manfiy bo'lishi mumkin.
-- Tugma faqat menyu plitkalari ekranida (`menu_grid`). Oddiy kassa ekranidagi kafe rejimida tugma yo'q.
+- Tugma ikkala kassa ekranida: menyu plitkalari ekranida jami ustida, oddiy (shtrix-kod) kassa ekranida "Ro'yxat ·
+  Chek kerak emas · + Bonus" qatorida (joy tor: u yerda faqat holat "Bonus ✓", summa jamining ichida).
 - Ekrandagi chek ko'rinishi (preview) bonusni alohida qator qilib ko'rsatmaydi (chegirma ichida); bosma chek ko'rsatadi.
 - "Tovarlar ro'yxati" (pre-chek) bonusni "Chegirma" ichida ko'rsatadi.
 - Telefon raqami = shaxsiy ma'lumot: faqat ledger'da, chekda faqat bonus summalari.

@@ -428,3 +428,25 @@ fn restore_snapshot_brings_balances_back_idempotently_and_is_never_queued() {
     // Empty section (loyalty never used): inert.
     assert_eq!(db.import_loyalty_snapshot(&[]).unwrap(), SnapshotImport::default());
 }
+
+// ---- plain kassa screen (menu tiles off) ----
+
+#[test]
+fn loyalty_works_the_same_on_the_plain_kassa_screen() {
+    // The "Bonus" button is shown on both kassa screens (menu tiles and the plain barcode screen) whenever the
+    // module is on in a cafe / fast-food; the rules never look at `menu_grid`.
+    let mut f = CafeFeatures::preset("fastfood");
+    f.loyalty = true;
+    f.menu_grid = false;
+    assert!(f.loyalty_on() && LoyaltySettings::from_features(&f).is_some());
+    let mut shop = CafeFeatures::preset("shop");
+    shop.loyalty = true;
+    assert!(!shop.loyalty_on(), "never in shop mode");
+
+    let db = Database::open_in_memory().unwrap();
+    f.save(&db).expect("features");
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
+    let sale = sell(&db, &osh, 1, 0, use_(PHONE, 5_000)).unwrap();
+    assert_eq!((sale.discount_uzs, sale.total_uzs), (5_000, 45_000));
+}
