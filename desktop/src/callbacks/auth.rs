@@ -326,7 +326,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 let mut st = st_rc.borrow_mut();
                 let who = st.db.authenticate_pin(&st.pin_buffer).unwrap_or(None);
                 // A refund needs the owner's PIN; the Ombor button also lets the warehouse clerk in.
-                let valid = match (&who, st.pending_refund.is_some()) {
+                // A refund, a sale into negative stock and a big cash operation each need the OWNER's own PIN.
+                let owner_only = st.pending_refund.is_some() || st.pending_oversell || st.pending_cashop_owner;
+                let valid = match (&who, owner_only) {
                     (Some(w), true) => w.role == crate::db::staff::ROLE_OWNER,
                     (Some(w), false) => w.role != crate::db::staff::ROLE_CASHIER,
                     (None, _) => false,
@@ -334,18 +336,31 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 if valid {
                     remove_activation_code_file(&st.data_dir);
                 }
-                if valid && st.pending_refund.is_some() {
-                    // The PIN was requested for ONE refund: perform exactly that refund (no time window that
-                    // would let further receipts be refunded without a PIN) and stay in Kassa mode.
+                if valid && owner_only {
+                    // The PIN was requested for ONE action: perform exactly that action (no time window that
+                    // would let further ones through without a PIN) and stay in Kassa mode.
                     st.pin_buffer.clear();
                     st.touch_activity();
                     ui.set_pin_length(0);
                     ui.set_pin_error("".into());
                     ui.set_pin_modal_open(false);
-                    if let Some(sale_id) = st.pending_refund.take() {
-                        // `valid` with a pending refund means the owner's own PIN.
-                        st.refund_approver = who.as_ref().map(|w| w.full_name.clone());
+                    // `valid` with a pending owner action means the owner's own PIN.
+                    let owner_name = who.as_ref().map(|w| w.full_name.clone());
+                    let waiting_refund = st.pending_refund.take();
+                    if let Some(sale_id) = waiting_refund {
+                        st.refund_approver = owner_name;
                         perform_refund(&ui, &mut st, &sale_id);
+                    } else if st.pending_oversell {
+                        // Run the very same checkout again, this time approved (used by that one checkout only).
+                        st.pending_oversell = false;
+                        st.oversell_approved = true;
+                        drop(st);
+                        ui.invoke_checkout_clicked();
+                    } else if st.pending_cashop_owner {
+                        st.pending_cashop_owner = false;
+                        st.cashop_approver = owner_name;
+                        drop(st);
+                        ui.invoke_cashop_confirm();
                     }
                 } else if valid {
                     st.pin_buffer.clear();
@@ -399,6 +414,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_pin_cancelled(move || {
             if let Ok(mut st) = st_rc.try_borrow_mut() {
                 st.pending_refund = None;
+                st.pending_oversell = false;
+                st.pending_cashop_owner = false;
                 st.pin_buffer.clear();
             }
         });

@@ -221,10 +221,16 @@ func (a *API) handleAssistant(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ai.ErrNotConfigured):
 			aiLog(shop, start, usage, "assistant_not_configured")
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "assistant_disabled"})
+		case errors.Is(err, ai.ErrBalanceEmpty):
+			aiLog(shop, start, usage, "assistant_balance_empty")
+			writeJSON(w, http.StatusPaymentRequired, map[string]string{"error": "ai_balance_empty", "message": "AI hisobida mablag' yo'q"})
+		case errors.Is(err, ai.ErrKeyInvalid):
+			aiLog(shop, start, usage, "assistant_key_invalid")
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ai_key_invalid"})
 		case errors.Is(err, ai.ErrRateLimited):
 			aiLog(shop, start, usage, "assistant_provider_rate_limited")
 			w.Header().Set("Retry-After", "30")
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "ai_busy"})
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "ai_rate_limited"})
 		case errors.Is(err, ai.ErrTimeout):
 			aiLog(shop, start, usage, "assistant_timeout")
 			writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "ai_timeout"})

@@ -33,10 +33,24 @@ to an older server without losing events. (`cafe_features`, `cafe_config` and `c
   `cursor=0` replays the shop's whole history (new kassa bootstrap). `next_cursor` is the highest `seq`
   returned (or the input cursor when empty). `more=true` means call again immediately.
 - Pull is read-only and cheap; clients poll every 10 s with the push loop.
+- `include_self=1` (or `true`, optional, added later): the caller's own events are returned too. Used to restore a reinstalled
+  kassa that kept its device id (otherwise its own history would never come back). Default behaviour is unchanged; an older
+  server ignores the parameter.
 
 ## Devices: `GET /api/v1/devices`
 Returns `{"devices":[{device_id,kassa_no,app_version,first_seen,last_seen}]}`. Clients send `X-Device-ID` (required on pull),
 optional `X-Kassa-No` and `X-App-Version`. At most 20 device ids per shop (409 `too_many_devices`).
+Each device entry also carries `heartbeat` (`last_seen`, `version`, `pending`, `failed`, `last_backup_at`, `quick_check_ok`,
+`kassa_no`) once the kassa sent one.
+
+### Heartbeat and kassa number (additive, PostgreSQL only)
+- `POST /api/v1/heartbeat` `{version, pending, failed, last_backup_at, quick_check_ok, kassa_no}` with `X-Device-ID`: stored per
+  device in `device_heartbeats` (migration 017). Clients send it about every 5 minutes; failures are ignored (old servers answer
+  404, a local-store server 501). `HEARTBEAT_ALERTS=true` turns on Telegram alerts (silent > 30 min in working hours,
+  `failed > 0`, `quick_check_ok = false`; once an hour per device).
+- `POST /api/v1/devices/kassa-no` `{preferred?}` -> `{kassa_no, conflict, suggested?}`: the device's number, or the lowest free
+  positive one. A preferred number is never refused; `conflict:true` + `suggested` is only a warning. Idempotent.
+- `GET /api/v1/reports/today`: exact day figures (see `backend/api/openapi.yaml`).
 Products also carry `sku` (string) and `is_weighed` (bool); omitted in a payload = keep the stored value.
 
 ## Optional fields added with units / expiry / cashier shifts (all backwards compatible)

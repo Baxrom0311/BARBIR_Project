@@ -130,6 +130,9 @@ func main() {
 	}
 
 	go api.RunWebJanitor(ctx)
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("HEARTBEAT_ALERTS")), "true") {
+		go api.RunHeartbeatAlerts(ctx)
+	}
 
 	srv := &http.Server{
 		Addr:              os.Getenv("BIND_HOST") + ":" + cfg.Port, // BIND_HOST=127.0.0.1 behind a reverse proxy

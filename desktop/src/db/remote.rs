@@ -628,6 +628,7 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
     };
     let category = if p.category.trim().is_empty() { "Ichimliklar" } else { p.category.trim() };
     let has_sku = payload.get("sku").is_some_and(|v| v.is_string());
+    let sku_conflict = has_sku && payload.get("sku_conflict").and_then(Value::as_bool).unwrap_or(false);
     let has_weighed = payload.get("is_weighed").is_some_and(Value::is_boolean);
     let has_unit = payload.get("unit").is_some_and(|v| v.as_str().is_some_and(crate::weight::is_measured_unit));
     let mut warnings: Vec<String> = Vec::new();
@@ -651,6 +652,10 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
         if let Some(other) = taken {
             warnings.push(format!("SKU {wanted} boshqa tovarda band ({other}); mahalliy qiymat qoldirildi ({id})"));
             return Ok(local_sku.to_string());
+        }
+        // The server relayed its final SKU decision (a suffix was added because the code was taken): adopt it and say so.
+        if sku_conflict {
+            warnings.push(format!("SKU server qarori bilan {wanted} bo'ldi ({id})"));
         }
         Ok(wanted)
     };
@@ -1775,6 +1780,18 @@ mod tests {
         assert!(matches!(&out, RemoteOutcome::Applied { warnings, .. } if warnings.len() == 1), "{out:?}");
         assert_eq!(db.get_product_by_id(&local.id).unwrap().sku, "KG7");
 
+        // server-relayed SKU decision (suffix added): adopted, with a notice; without `sku` the local value stays
+        let mut m = serde_json::to_value(&local).unwrap();
+        m["sku"] = json!("KG7-2"); m["sku_requested"] = json!("KG7"); m["sku_conflict"] = json!(true);
+        m["updated_at"] = json!(later(200));
+        let out = db.apply_remote_event(&ev(6, "pu6", "product_upsert", m.clone()), "me").unwrap();
+        assert!(matches!(&out, RemoteOutcome::Applied { warnings, .. } if warnings.len() == 1), "{out:?}");
+        assert_eq!(db.get_product_by_id(&local.id).unwrap().sku, "KG7-2");
+        m.as_object_mut().unwrap().remove("sku");
+        m["updated_at"] = json!(later(220));
+        db.apply_remote_event(&ev(7, "pu7", "product_upsert", m), "me").unwrap();
+        assert_eq!(db.get_product_by_id(&local.id).unwrap().sku, "KG7-2");
+
         // new product from remote gets its sku; a clashing/too long one is dropped with a warning
         let mut m = serde_json::to_value(&local).unwrap();
         m["id"] = json!("rem-1"); m["barcode"] = json!("9302"); m["sku"] = json!("NEW1"); m["is_weighed"] = json!(true);
@@ -1892,6 +1909,23 @@ mod tests {
         let refund = json!({"id": "pr1", "is_refund": true, "items": [{"product_id": p.id, "base_qty": 4}]});
         db.apply_remote_event(&ev(2, "ps-2", "sale", refund), "me").unwrap();
         assert_eq!(stock(&db, &p.id), 10);
+    }
+
+    #[test]
+    fn own_intake_is_recovered_exactly_once() {
+        let db = Database::open_in_memory().unwrap();
+        let p = product(&db, "Fanta", "333", 5);
+        let intake = json!({"product_id": p.id, "total_base_qty": 6});
+        let lost = own_ev(1, "o-intake", "stock_intake", "lost-intake", intake);
+        assert_eq!(db.apply_remote_event(&lost, "me").unwrap(), RemoteOutcome::Ignored);
+        assert_eq!(stock(&db, &p.id), 5);
+        // Ignored in the normal run marks the id known; a fresh id in recovery mode is applied.
+        let again = own_ev(2, "o-intake-2", "stock_intake", "lost-intake", json!({"product_id": p.id, "total_base_qty": 6}));
+        let out = db.apply_remote_event_mode(&again, "me", true).unwrap();
+        assert!(matches!(out, RemoteOutcome::Applied { .. }), "{out:?}");
+        assert_eq!(stock(&db, &p.id), 11);
+        assert_eq!(db.apply_remote_event_mode(&again, "me", true).unwrap(), RemoteOutcome::Duplicate);
+        assert_eq!(stock(&db, &p.id), 11);
     }
 
     #[test]

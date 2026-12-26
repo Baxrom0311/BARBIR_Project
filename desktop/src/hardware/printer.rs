@@ -38,6 +38,14 @@ pub fn spooler_status_is_fault(status: u32) -> bool {
     status & SPOOLER_FAULT_MASK != 0
 }
 
+/// The optional per-shop line under the shop name (`receipt_tagline` setting); nothing is printed when it is empty.
+fn push_tagline(buf: &mut Vec<u8>, cfg: &ReceiptConfig) {
+    let t = cfg.tagline.trim();
+    if !t.is_empty() {
+        push_ascii_line(buf, t);
+    }
+}
+
 /// Builds raw ESC/POS bytes for a standard 80mm Uzbekistan retail thermal receipt (Xprinter).
 pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleRecord, cfg: &ReceiptConfig, fiscal: Option<&FiscalReceipt>) -> Vec<u8> {
     let _enc = EncGuard::set(cfg.encoding);
@@ -61,7 +69,7 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
     if !cfg.address.is_empty() {
         push_ascii_line(&mut buf, &cfg.address);
     }
-    push_ascii_line(&mut buf, "BARI BIZ! - SAVDO TIZIMI");
+    push_tagline(&mut buf, cfg);
     push_ascii_line(&mut buf, &dash);
 
     // Receipt title centered bold
@@ -157,6 +165,7 @@ pub fn build_test_receipt_escpos(store_name: &str, store_phone: &str, cfg: &Rece
     buf.extend_from_slice(cfg.encoding.init_bytes());
     buf.extend_from_slice(&[0x1B, 0x61, 0x01, 0x1B, 0x45, 0x01]);
     push_ascii_line(&mut buf, store_name);
+    push_tagline(&mut buf, cfg);
     buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
     if !store_phone.trim().is_empty() {
         push_ascii_line(&mut buf, &format!("Tel: {}", store_phone.trim()));
@@ -235,6 +244,7 @@ pub fn build_basket_slip_escpos_with_extras(
     buf.extend_from_slice(cfg.encoding.init_bytes());
     buf.extend_from_slice(&[0x1B, 0x61, 0x01, 0x1B, 0x45, 0x01]);
     push_ascii_line(&mut buf, store_name);
+    push_tagline(&mut buf, cfg);
     push_ascii_line(&mut buf, "TOVARLAR RO'YXATI");
     buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
     push_ascii_line(&mut buf, "Bu chek emas: to'lov qilinmagan");
@@ -327,6 +337,7 @@ pub fn build_shift_report_escpos(store_name: &str, shift: &Shift, is_z_report: b
     buf.extend_from_slice(cfg.encoding.init_bytes());
     buf.extend_from_slice(&[0x1B, 0x61, 0x01, 0x1B, 0x45, 0x01]);
     push_ascii_line(&mut buf, store_name);
+    push_tagline(&mut buf, cfg);
     push_ascii_line(
         &mut buf,
         if is_z_report {
@@ -1046,6 +1057,19 @@ mod encoding_tests {
 
     fn cfg(enc: TextEnc, drawer: bool) -> ReceiptConfig {
         ReceiptConfig { encoding: enc, drawer, ..ReceiptConfig::default() }
+    }
+
+    #[test]
+    fn tagline_is_printed_only_when_set() {
+        let none = build_test_receipt_escpos("Dukon", "", &cfg(TextEnc::Translit, false));
+        let text = String::from_utf8_lossy(&none).to_string();
+        assert!(!text.contains("SAVDO TIZIMI"));
+        assert!(!text.contains("BARI BIZ"));
+        let with_cfg = ReceiptConfig { tagline: "Eng arzon narxlar".into(), ..cfg(TextEnc::Translit, false) };
+        let with = String::from_utf8_lossy(&build_test_receipt_escpos("Dukon", "", &with_cfg)).to_string();
+        assert!(with.contains("Eng arzon narxlar"));
+        let basket = String::from_utf8_lossy(&build_basket_slip_escpos("Dukon", &[], 0, "K", "t", &with_cfg)).to_string();
+        assert!(basket.contains("Eng arzon narxlar"));
     }
 
     #[test]

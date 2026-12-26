@@ -189,7 +189,9 @@ extension AppControllerCatalog on AppController {
         payload: _withTrackStock(
           isNewProduct
               ? (_upsertPayload(product)..['stock_qty'] = 0)
-              : (_upsertPayload(product)..remove('stock_qty')),
+              // An edit sends is_active only when it really changes it (reactivating an archived product);
+              // otherwise a stale phone could un-archive a product another device archived.
+              : _editPayload(product, reactivates: prev != null && !prev.isActive),
           trackStock,
         ),
         createdAt: nowIso,
@@ -298,6 +300,17 @@ extension AppControllerCatalog on AppController {
   ) {
     if (trackStock != null) payload['track_stock'] = trackStock;
     return payload;
+  }
+
+  /// `product_upsert` payload of an edit of an existing product: no `stock_qty`, and `is_active` only when
+  /// the edit really changes it (reactivation).
+  Map<String, dynamic> _editPayload(
+    Product product, {
+    required bool reactivates,
+  }) {
+    final m = _upsertPayload(product)..remove('stock_qty');
+    if (!reactivates) m.remove('is_active');
+    return m;
   }
 
   Future<void> deleteProduct(Product product) async {

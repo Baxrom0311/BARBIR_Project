@@ -90,6 +90,14 @@ func TestDeepSeekErrors(t *testing.T) {
 	if err, n := run(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "bad key sk-secret", 401) }); !errors.Is(err, ErrProviderFailed) || n != 1 || strings.Contains(err.Error(), "sk-secret") {
 		t.Errorf("401: %v calls=%d", err, n)
 	}
+	if err, n := run(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no money sk-secret", 402) }); !errors.Is(err, ErrBalanceEmpty) || !errors.Is(err, ErrProviderFailed) || n != 1 || strings.Contains(err.Error(), "sk-secret") {
+		t.Errorf("402: %v calls=%d", err, n)
+	}
+	for _, code := range []int{401, 403} {
+		if err, n := run(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", code) }); !errors.Is(err, ErrKeyInvalid) || !errors.Is(err, ErrProviderFailed) || n != 1 {
+			t.Errorf("%d: %v calls=%d", code, err, n)
+		}
+	}
 	if err, _ := run(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(okBody("sorry, cannot read"))) }); !errors.Is(err, ErrBadOutput) {
 		t.Errorf("garbage: %v", err)
 	}

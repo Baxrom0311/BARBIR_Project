@@ -12,6 +12,8 @@ fn reset_dialog(ui: &MainWindow, st: &mut AppState) {
     st.cashop_digits.clear();
     st.cashop_pin.clear();
     st.cashop_pending = None;
+    st.pending_cashop_owner = false;
+    st.cashop_approver = None;
     ui.set_cashop_field(0);
     ui.set_cashop_note("".into());
     ui.set_cashop_amount("".into());
@@ -221,7 +223,17 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     let (kind, reasons): (&str, &[&str]) = if mode == 0 { ("out", &OUT_REASONS) } else { ("in", &IN_REASONS) };
                     let reason = reasons.get(ui.get_cashop_reason().max(0) as usize).copied().unwrap_or("Boshqa");
                     let note = ui.get_cashop_note().to_string();
-                    match st.db.record_cash_op_approved(&shift.id, kind, amount, reason, &note, &staff.full_name, None) {
+                    // A big amount is not refused for the cashier any more: the owner's PIN approves it.
+                    let approver = st.cashop_approver.take();
+                    if approver.is_none() && crate::db::staff::cashop_needs_owner(st.db.cashop_owner_limit(), amount) {
+                        st.pending_cashop_owner = true;
+                        st.pin_buffer.clear();
+                        ui.set_pin_length(0);
+                        ui.set_pin_error("Katta summa uchun egasining PIN-kodini kiriting".into());
+                        ui.set_pin_modal_open(true);
+                        return;
+                    }
+                    match st.db.record_cash_op_approved(&shift.id, kind, amount, reason, &note, &staff.full_name, approver.as_deref()) {
                         Ok(_) => {
                             st.sync_state.trigger_now();
                             close_dialog(&ui, &mut st);

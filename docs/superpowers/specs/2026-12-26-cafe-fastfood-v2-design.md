@@ -12,7 +12,7 @@ qoldiqsiz sotiladigan taomlar, xizmat haqi % (ixtiyoriy).
 
 ## Izolyatsiya qoidalari (MUHIM)
 - `main` da boshqa ish (audit tuzatishlari) ketyapti. Kafe kodi **yangi fayllarda**: `desktop/src/cafe/`, `desktop/ui/cafe/`,
-  `backend/internal/cafe/` (yoki `db/cafe.go`), `backend/internal/db/migrations/017_cafe.sql`.
+  `backend/internal/cafe/` (yoki `db/cafe.go`), `backend/internal/db/migrations/018_cafe.sql`.
 - Mavjud fayllarga faqat kichik ilgak (hook) qatorlari qo'shiladi va ular **`business_type == "shop"` (standart) bo'lsa hech narsani o'zgartirmaydi**.
   Do'kon mijozlarining xatti-harakati, sync payloadi (ortiqcha maydon yo'q — `skip_serializing_if`) bir bayt ham o'zgarmasligi kerak.
 - Lokal build/test yo'q (egasining Mac'i qotadi). Kod ko'z bilan tekshiriladi, CI (`ci.yml`, `exe.yml`) kompilyatsiya qiladi. Go uchun bitta `go build ./... && go vet ./...` mumkin.
@@ -186,7 +186,7 @@ Mijoz chekida (mavjud `build_receipt_escpos`) kafe sotuvida yuqorida katta `BUYU
 - Callbacklar: `desktop/src/callbacks/cafe.rs` (`register(ui, state)`), `callbacks/mod.rs` da bitta qator.
 
 ## Backend (Go)
-- `017_cafe.sql`: `products.track_stock BOOLEAN NOT NULL DEFAULT true`; `cafe_orders` (shop_id, id, sale_id UNIQUE, order_no, order_day,
+- `018_cafe.sql`: `products.track_stock BOOLEAN NOT NULL DEFAULT true`; `cafe_orders` (shop_id, id, sale_id UNIQUE, order_no, order_day,
   order_type, table_label, note, service_charge_uzs, created_at); `cafe_order_lines`; `shop_features` (shop_id PK, features JSONB, updated_at).
 - Sync: `sale` hodisasi ixtiyoriy `cafe` obyekti bilan — sotuv bilan bir tranzaksiyada `ON CONFLICT DO NOTHING`. `cafe` yo'q bo'lsa eski yo'l.
 - `track_stock=false` mahsulotga sotuv serverda ham qoldiq ayirmaydi — faqat do'kon profili `business_type` fastfood|cafe va `sell_without_stock = true` bo'lsa (desktop `cafe_stockless_enabled` bilan bir xil qoida). Do'kon (`shop`) rejimida `track_stock` e'tiborga olinmaydi: hamma mahsulot qoldiqdan ayiriladi va `/kam`da chiqadi.
@@ -199,5 +199,5 @@ Mijoz chekida (mavjud `build_receipt_escpos`) kafe sotuvida yuqorida katta `BUYU
 |---|---|---|
 | A — desktop yadro (Rust, UI'siz) | `cafe-core` | `desktop/src/cafe/*`, `db/mod.rs` (1 qator), `db/sales/mod.rs` + `checkout.rs` ilgaklari, `printer.rs` mijoz cheki ilgagi, testlar |
 | B — desktop UI | `cafe-ui` | `desktop/ui/cafe/*`, `main.slint` (minimal), `callbacks/cafe.rs`, `callbacks/mod.rs` (1 qator), `callbacks/checkout.rs` (cafe meta uzatish + oshxona cheki) |
-| C — backend | `cafe-backend` | `017_cafe.sql`, models, sync handler, telegram, docs |
+| C — backend | `cafe-backend` | `018_cafe.sql`, models, sync handler, telegram, docs |
 B agent A ning API'sini shu hujjatdagi imzolar bo'yicha ishlatadi (A hali tugatmagan bo'lishi mumkin) — imzolarni o'zgartirmang.

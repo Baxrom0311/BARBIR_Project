@@ -17,6 +17,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 if checkout_cooling_down(st.last_checkout_at, Instant::now()) {
                     return;
                 }
+                // The owner's PIN approval is valid for exactly this one checkout.
+                let oversell_approved = std::mem::take(&mut st.oversell_approved);
                 if !license::sales_allowed() {
                     ui.set_license_modal_open(true);
                     set_toast(&ui, &mut st, "Litsenziya kerak — savdo vaqtincha bloklangan", true);
@@ -44,6 +46,24 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         true,
                     );
                     return;
+                }
+
+                // Stock is not a hard stop: a sale that takes any line below zero needs the OWNER's PIN, each time.
+                let oversold = cart_oversold(&st.db, st.active_cart());
+                if !oversold.is_empty() && !oversell_approved {
+                    let seller_is_owner = st
+                        .current_staff
+                        .as_ref()
+                        .is_some_and(|s| s.role == crate::db::staff::ROLE_OWNER);
+                    if oversell_needs_owner_pin(&oversold, seller_is_owner) {
+                        st.pending_oversell = true;
+                        st.pin_buffer.clear();
+                        ui.set_pin_length(0);
+                        ui.set_pin_error("Qoldiq yetarli emas: egasi PIN kerak".into());
+                        ui.set_pin_modal_open(true);
+                        set_toast(&ui, &mut st, "Qoldiq yetarli emas: egasi PIN kerak", true);
+                        return;
+                    }
                 }
 
                 let cashier = st.actor_name();
@@ -119,7 +139,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     })
                     .collect();
 
-                match st.db.complete_sale(CheckoutInput {
+                let checkout_input = CheckoutInput {
                     shift_id: shift.id,
                     cashier_name: cashier,
                     payment_method: PaymentMethod::Cash,
@@ -130,7 +150,14 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     paid_uzs: paid,
                     items,
                     cafe,
-                }) {
+                };
+                // Only a sale the owner approved (or made himself) may take the stock below zero.
+                let sale_result = if oversold.is_empty() {
+                    st.db.complete_sale(checkout_input)
+                } else {
+                    st.db.complete_sale_oversell_approved(checkout_input)
+                };
+                match sale_result {
                     Ok(sale) => {
                         info!(receipt = sale.receipt_number, total = sale.total_uzs, "Sotuv yakunlandi");
                         st.last_checkout_at = Some(Instant::now());

@@ -5,6 +5,7 @@ use crate::db::Database;
 pub const KEY_PAPER: &str = "receipt_paper_width";
 pub const KEY_FOOTER: &str = "receipt_footer";
 pub const KEY_ADDRESS: &str = "receipt_address";
+pub const KEY_TAGLINE: &str = "receipt_tagline";
 pub const KEY_COPIES: &str = "receipt_copies";
 pub const KEY_CUT: &str = "receipt_cut";
 pub const KEY_ENCODING: &str = "receipt_encoding";
@@ -19,6 +20,8 @@ pub struct ReceiptConfig {
     pub paper_mm: u32,
     pub footer: String,
     pub address: String,
+    /// Optional line under the shop name on every printed slip. Empty = no line.
+    pub tagline: String,
     pub copies: u32,
     pub cut: bool,
     pub encoding: TextEnc,
@@ -32,7 +35,7 @@ pub struct ReceiptConfig {
 
 impl Default for ReceiptConfig {
     fn default() -> Self {
-        Self { paper_mm: 80, footer: DEFAULT_FOOTER.into(), address: String::new(), copies: 1, cut: true, encoding: TextEnc::Translit, drawer: false, auto_print: true, kassa_no: 1 }
+        Self { paper_mm: 80, footer: DEFAULT_FOOTER.into(), address: String::new(), tagline: String::new(), copies: 1, cut: true, encoding: TextEnc::Translit, drawer: false, auto_print: true, kassa_no: 1 }
     }
 }
 
@@ -49,6 +52,7 @@ impl ReceiptConfig {
             paper_mm: get(KEY_PAPER).and_then(|v| v.trim().parse().ok()).filter(|v| *v == 58 || *v == 80).unwrap_or(d.paper_mm),
             footer: get(KEY_FOOTER).map(|v| v.trim().to_string()).unwrap_or(d.footer),
             address: get(KEY_ADDRESS).map(|v| v.trim().to_string()).unwrap_or(d.address),
+            tagline: get(KEY_TAGLINE).map(|v| v.trim().to_string()).unwrap_or(d.tagline),
             copies: get(KEY_COPIES).and_then(|v| v.trim().parse().ok()).map(|v: u32| v.clamp(1, 3)).unwrap_or(d.copies),
             cut: get(KEY_CUT).map(|v| v != "false").unwrap_or(d.cut),
             encoding: get(KEY_ENCODING).map(|v| TextEnc::from_setting(&v)).unwrap_or(d.encoding),
@@ -86,7 +90,7 @@ impl ReceiptConfig {
         if address.chars().count() > 60 {
             return Err("Manzil 60 belgidan oshmasligi kerak".into());
         }
-        Ok(Self { paper_mm, footer: footer.to_string(), address: address.to_string(), copies, cut, encoding: TextEnc::from_setting(encoding), drawer, auto_print, kassa_no: 1 })
+        Ok(Self { paper_mm, footer: footer.to_string(), address: address.to_string(), tagline: String::new(), copies, cut, encoding: TextEnc::from_setting(encoding), drawer, auto_print, kassa_no: 1 })
     }
 
     /// Writes every setting (and the printer name, when given) in ONE transaction: all or nothing.

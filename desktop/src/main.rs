@@ -101,6 +101,8 @@ fn main() {
     let startup::Opened { db, restored, integrity_ok } = opened;
     // After a restore (or on a database that is younger than the server history) this kassa's own events are pulled
     // back from the server once. A normal run is unchanged.
+    // Last startup `quick_check` result, reported in the heartbeat.
+    let _ = db.set_setting("quick_check_ok", if integrity_ok { "1" } else { "0" });
     if restored {
         let _ = db.begin_own_recovery();
     } else {
@@ -383,6 +385,10 @@ fn main() {
         license: license_handle,
         profile_seen: 0,
         pending_refund: None,
+        pending_oversell: false,
+        oversell_approved: false,
+        pending_cashop_owner: false,
+        cashop_approver: None,
         shift_cash_digits: String::new(),
         quick_selected: String::new(),
         assistant_history: Vec::new(),

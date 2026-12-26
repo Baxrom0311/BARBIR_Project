@@ -217,7 +217,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         l.base_qty(),
                     )
                 });
-                if let Some((pid, name, pq, qty, cur_pack, cur_base)) = check {
+                if let Some((pid, _name, pq, qty, cur_pack, cur_base)) = check {
                     if pq > 1 {
                         let next_pack = !cur_pack;
                         let next_base = if next_pack { qty.saturating_mul(pq) } else { qty };
@@ -229,22 +229,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         let other_base =
                             cart_base_qty_for_product(st.active_cart(), &pid) - cur_base;
                         let projected_total = other_base.saturating_add(next_base);
-                        if projected_total > live_stock {
-                            if let Some(line) = st.active_cart_mut().get_mut(line_idx) {
-                                line.product.stock_qty = live_stock;
-                            }
-                            set_toast(
-                                &ui,
-                                &mut st,
-                                &format!(
-                                    "Omborda faqat {} dona bor ({}) — {} dona blokga yetmaydi!",
-                                    live_stock, name, projected_total
-                                ),
-                                true,
-                            );
-                        } else if let Some(line) = st.active_cart_mut().get_mut(line_idx) {
+                        if let Some(line) = st.active_cart_mut().get_mut(line_idx) {
                             line.product.stock_qty = live_stock;
                             line.sold_as_pack = next_pack;
+                        }
+                        if projected_total > live_stock {
+                            set_toast(&ui, &mut st, "Qoldiq yetarli emas: egasi PIN kerak", true);
                         }
                     }
                 }
@@ -282,29 +272,21 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     );
                     return;
                 }
-                if let Some((pid, name, step, _)) = check {
-                    let live_stock = if crate::callbacks::cafe::stockless(&st.db, &pid) {
-                        i64::MAX
-                    } else {
-                        st.db.get_product_by_id(&pid).map(|p| p.stock_qty).unwrap_or(0)
-                    };
+                if let Some((pid, _, step, _)) = check {
+                    // Kafe: qoldiqsiz taom uchun PIN ogohlantirishi yo'q. Do'konda doim false.
+                    let stockless = crate::callbacks::cafe::stockless(&st.db, &pid);
+                    let live_stock = st
+                        .db
+                        .get_product_by_id(&pid)
+                        .map(|p| p.stock_qty)
+                        .unwrap_or(0);
                     let cur_total = cart_base_qty_for_product(st.active_cart(), &pid);
-                    if cur_total.saturating_add(step) > live_stock {
-                        if let Some(line) = st.active_cart_mut().get_mut(line_idx) {
-                            line.product.stock_qty = live_stock;
-                        }
-                        set_toast(
-                            &ui,
-                            &mut st,
-                            &format!(
-                                "Omborda faqat {} dona bor ({}) — ko'proq sotib bo'lmaydi!",
-                                live_stock, name
-                            ),
-                            true,
-                        );
-                    } else if let Some(line) = st.active_cart_mut().get_mut(line_idx) {
+                    if let Some(line) = st.active_cart_mut().get_mut(line_idx) {
                         line.product.stock_qty = live_stock;
                         line.qty += 1;
+                    }
+                    if !stockless && cur_total.saturating_add(step) > live_stock {
+                        set_toast(&ui, &mut st, "Qoldiq yetarli emas: egasi PIN kerak", true);
                     }
                 }
                 refresh_cart_ui(&ui, &st);
@@ -549,17 +531,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         st.db.get_product_by_id(&line.product.id).map(|p| p.stock_qty).unwrap_or(0)
                     };
                     let others = cart_base_qty_for_product(st.active_cart(), &line.product.id) - line.qty * step;
-                    if others.saturating_add(qty.saturating_mul(step)) > live_stock {
-                        set_toast(
-                            &ui,
-                            &mut st,
-                            &format!("Omborda faqat {} dona bor ({})", live_stock, line.product.name),
-                            true,
-                        );
-                        return;
-                    }
+                    let over = others.saturating_add(qty.saturating_mul(step)) > live_stock;
                     if let Some(l) = st.active_cart_mut().get_mut(idx) {
                         l.qty = qty;
+                    }
+                    if over {
+                        set_toast(&ui, &mut st, "Qoldiq yetarli emas: egasi PIN kerak", true);
                     }
                     refresh_cart_ui(&ui, &st);
                 }

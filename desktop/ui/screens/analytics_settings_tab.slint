@@ -271,6 +271,7 @@ export component SettingsTab inherits Rectangle {
                                 SField { horizontal-stretch: 1; label: "DO'KON NOMI (CHEKDA CHIQADI)"; value <=> root.set-store-name; focused(y) => { root.reveal(y); } }
                                 SField { horizontal-stretch: 1; label: "DO'KON EGASI ISMI"; value <=> root.set-owner-name; focused(y) => { root.reveal(y); } }
                             }
+                            if root.section == 0: SField { label: "CHEK SHIORI (IXTIYORIY, DO'KON NOMI OSTIDA)"; value <=> ReceiptCfg.tagline; focused(y) => { root.reveal(y); } }
                             if root.section == 0: HorizontalLayout {
                                 spacing: 12px;
                                 VerticalLayout {

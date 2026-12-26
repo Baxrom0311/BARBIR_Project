@@ -638,6 +638,16 @@ fn a_huge_cash_out_needs_the_owner() {
 }
 
 #[test]
+fn the_cash_operation_limit_decision_is_exact() {
+    use super::staff::cashop_needs_owner;
+    let limit = super::staff::DEFAULT_CASHOP_OWNER_LIMIT_UZS;
+    assert!(!cashop_needs_owner(limit, limit), "exactly the limit is still the cashier's");
+    assert!(cashop_needs_owner(limit, limit + 1));
+    assert!(!cashop_needs_owner(limit, 1_000));
+    assert!(!cashop_needs_owner(0, i64::MAX), "limit 0 = off");
+}
+
+#[test]
 fn forgotten_pin_recovery_also_needs_the_owner_phone() {
     let db = Database::open_in_memory().unwrap();
     // first activation: nothing stored yet, nothing to compare

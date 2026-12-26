@@ -19,6 +19,8 @@ pub struct Product {
     pub sale_price: i64,
     pub pack_sale_price: Option<i64>,
     pub is_marked: bool,
+    /// Mobile edits omit it (a plain edit never changes the flag); an absent flag means "active".
+    #[serde(default = "default_true")]
     pub is_active: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -244,6 +246,10 @@ pub(crate) fn map_product_row(row: &Row<'_>) -> rusqlite::Result<Product> {
 
 /// Category of a product saved without one (the form no longer pre-selects "Ichimliklar").
 pub const DEFAULT_CATEGORY: &str = "Boshqa";
+
+fn default_true() -> bool {
+    true
+}
 
 pub(crate) const PRODUCT_SELECT_COLS: &str = "id, name, barcode, pack_barcode, category, pack_qty, stock_qty, min_stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_active, created_at, updated_at, sku, is_weighed, unit";
 

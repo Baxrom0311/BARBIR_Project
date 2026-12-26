@@ -118,6 +118,58 @@ type Device struct {
 	AppVersion string `json:"app_version"`
 	FirstSeen  string `json:"first_seen"`
 	LastSeen   string `json:"last_seen"`
+	// Heartbeat is the last POST /api/v1/heartbeat of the device (absent until it sent one).
+	Heartbeat *DeviceHeartbeat `json:"heartbeat,omitempty"`
+}
+
+// DeviceHeartbeat is the body of POST /api/v1/heartbeat and the stored state per device. LastSeen is set by the
+// server (a client value is ignored). QuickCheckOK is a pointer so "not reported" differs from false.
+type DeviceHeartbeat struct {
+	LastSeen     string `json:"last_seen,omitempty"`
+	Version      string `json:"version"`
+	Pending      int64  `json:"pending"`
+	Failed       int64  `json:"failed"`
+	LastBackupAt string `json:"last_backup_at"`
+	QuickCheckOK *bool  `json:"quick_check_ok"`
+	KassaNo      int    `json:"kassa_no"`
+}
+
+// KassaAssign is the answer of POST /api/v1/devices/kassa-no. Suggested (the lowest free number) is only set
+// when Conflict is true: another device of the shop already uses KassaNo.
+type KassaAssign struct {
+	KassaNo   int  `json:"kassa_no"`
+	Conflict  bool `json:"conflict"`
+	Suggested int  `json:"suggested,omitempty"`
+}
+
+// KassaDayReport is one kassa's slice of TodayReport (KassaNo 0 = sales whose kassa is unknown).
+type KassaDayReport struct {
+	KassaNo     int   `json:"kassa_no"`
+	Receipts    int64 `json:"receipts"`
+	SalesTotal  int64 `json:"sales_total"`
+	Refunds     int64 `json:"refunds"`
+	Profit      int64 `json:"profit"`
+	CashTotal   int64 `json:"cash_total"`
+	CardTotal   int64 `json:"card_total"`
+	NasiyaTotal int64 `json:"nasiya_total"`
+}
+
+// TodayReport is GET /api/v1/reports/today: exact figures of one Tashkent calendar day. SalesTotal and Refunds
+// are both positive; the net day is SalesTotal - Refunds, and Cash + Card + Nasiya add up to that net figure.
+type TodayReport struct {
+	Date             string           `json:"date"`
+	Timezone         string           `json:"timezone"`
+	SalesTotal       int64            `json:"sales_total"`
+	Receipts         int64            `json:"receipts"`
+	Refunds          int64            `json:"refunds"`
+	RefundCount      int64            `json:"refund_count"`
+	NetTotal         int64            `json:"net_total"`
+	Profit           int64            `json:"profit"`
+	CostMissingLines int64            `json:"cost_missing_lines"`
+	CashTotal        int64            `json:"cash_total"`
+	CardTotal        int64            `json:"card_total"`
+	NasiyaTotal      int64            `json:"nasiya_total"`
+	ByKassa          []KassaDayReport `json:"by_kassa"`
 }
 
 type SaleItemRecord struct {

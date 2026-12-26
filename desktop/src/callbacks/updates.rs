@@ -2,13 +2,10 @@
 #![allow(unused_imports)]
 use crate::*;
 
-/// An update restarts the program: it must not run while a receipt is being made.
-pub(crate) fn update_blocker(has_open_cart: bool) -> Option<&'static str> {
-    if has_open_cart {
-        Some("Avval chekni yakunlang yoki bekor qiling, keyin yangilang")
-    } else {
-        None
-    }
+/// An update restarts the program: it must not run while a receipt is open or a sale is being paid.
+/// `cart_lines` = lines in every open (held or active) receipt. The wording lives in `updater::update_allowed`.
+pub(crate) fn update_blocker(cart_lines: usize, checkout_in_progress: bool) -> Option<&'static str> {
+    crate::updater::update_allowed(cart_lines, checkout_in_progress).err()
 }
 
 /// The technical reason stays in the diagnostics file; the owner reads a short Uzbek sentence.
@@ -37,7 +34,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if let Some(ui) = ui_weak.upgrade() {
                 let (update_opt, token_opt, db_clone, dir_clone) = {
                     let st = st_rc.borrow();
-                    if let Some(msg) = update_blocker(st.carts.iter().any(|c| !c.is_empty())) {
+                    if let Some(msg) = update_blocker(st.carts.iter().map(|c| c.len()).sum::<usize>(), ui.get_mixed_open()) {
                         ui.set_toast_is_error(true);
                         ui.set_toast_message(msg.into());
                         return;
@@ -102,8 +99,9 @@ mod tests {
 
     #[test]
     fn an_open_receipt_blocks_the_update() {
-        assert!(update_blocker(true).is_some());
-        assert!(update_blocker(false).is_none());
+        assert!(update_blocker(1, false).is_some());
+        assert!(update_blocker(0, true).is_some());
+        assert!(update_blocker(0, false).is_none());
     }
 
     #[test]
