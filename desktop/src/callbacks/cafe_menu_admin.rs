@@ -15,6 +15,7 @@ pub(crate) fn load_form(ui: &MainWindow, db: &Database, product_id: Option<&str>
     g.set_enabled(f.is_cafe());
     // Modifikator guruhlari bo'limi (do'kon / modul o'chiq -> ko'rinmaydi).
     crate::callbacks::cafe_modifiers::load_dish_groups(ui, db, product_id);
+    crate::callbacks::cafe_recipes::load_form(ui, db, product_id);
     if !f.is_cafe() {
         return;
     }

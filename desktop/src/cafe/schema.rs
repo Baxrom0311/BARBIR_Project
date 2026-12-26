@@ -50,5 +50,6 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_cafe_orders_created ON cafe_orders(created_at);",
     )?;
     super::modifiers::migrate_modifiers(conn)?;
+    super::recipes::migrate_recipes(conn)?;
     Ok(())
 }

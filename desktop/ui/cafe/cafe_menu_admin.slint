@@ -5,6 +5,7 @@ import { Theme } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { Th, ChipBtn } from "../components/ombor_form.slint";
 import { CafeModifierState } from "cafe_modifiers.slint";
+import { CafeRecipe } from "cafe_recipe_editor.slint";
 
 // "Menyu tartibi" qatori. first / last = kategoriya ichida birinchi / oxirgi (strelka o'chiq).
 export struct CafeMenuOrderRow {
@@ -86,6 +87,11 @@ export component CafeMenuFields inherits VerticalLayout {
         spacing: 8px;
         Th { horizontal-stretch: 1; text: "4 · KAFE MENYUSI"; vertical-alignment: center; }
         ChipBtn { label: "Menyu tartibi"; clicked => { CafeMenuForm.open-order(); } }
+        if CafeRecipe.enabled: ChipBtn {
+            label: CafeRecipe.product-id == "" ? "Texnik karta · avval saqlang" : "Texnik karta";
+            disabled: CafeRecipe.product-id == "";
+            clicked => { CafeRecipe.open-editor(); }
+        }
     }
     MenuToggle {
         title: "Menyuda ko'rsatish";

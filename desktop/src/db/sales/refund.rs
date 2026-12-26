@@ -337,6 +337,9 @@ impl Database {
                 params![total_uzs, cash_sub, net_profit_uzs, target_shift_id],
             )?;
 
+            // Cafe texnik karta: ingredients deducted by the sale go back (no-op without recipe usage rows).
+            crate::cafe::recipes::refund_tx(&tx, original_sale_id, &refund_id, cashier_name, &now);
+
             let pm = refund_pay.dominant();
 
             let record = SaleRecord {

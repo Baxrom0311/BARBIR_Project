@@ -270,6 +270,8 @@ impl Database {
                 DELETE FROM cafe_modifier_options;
                 DELETE FROM cafe_modifier_groups;
                 DELETE FROM cafe_menu_items;
+                DELETE FROM cafe_recipes;
+                DELETE FROM cafe_recipe_usage;
                 DELETE FROM sale_items;
                 DELETE FROM sold_markings;
                 DELETE FROM remote_markings;
