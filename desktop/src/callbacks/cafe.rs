@@ -540,7 +540,7 @@ const MODULES: [ModuleDef; 11] = [
     ModuleDef { key: "sell_without_stock", title: "Qoldiqsiz taomlar", detail: "Taomlar ombor qoldig'isiz sotiladi", soon: false },
     ModuleDef { key: "modifiers", title: "Modifikatorlar", detail: "Katta / kichik, qo'shimchalar", soon: false },
     ModuleDef { key: "tables", title: "Stollar va zal", detail: "Stol bo'yicha ochiq buyurtma, oshxonaga bosqichma-bosqich", soon: false },
-    ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan", soon: true },
+    ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan (Wi-Fi, stollar bilan)", soon: false },
     ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: false },
 ];
 
@@ -862,6 +862,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "modifiers" => f.modifiers = !f.modifiers,
             "recipes" => f.recipes = !f.recipes,
             "tables" => f.tables = !f.tables,
+            "waiter_app" => f.waiter_app = !f.waiter_app,
             _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
         }
         render_draft(&ui, &f);

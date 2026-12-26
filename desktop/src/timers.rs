@@ -98,6 +98,8 @@ pub(crate) fn start(ui: &MainWindow, state: &Rc<RefCell<AppState>>) -> UiTimers 
                     }
                 }
                 callbacks::license_refresh_ui(&ui, &st.license);
+                // Waiter phone orders (Wi-Fi): refresh the tables map / bound table receipt.
+                crate::callbacks::cafe_tables::on_timer_tick(&ui, &mut st);
                 if st.profile_seen != crate::profile::version() {
                     st.profile_seen = crate::profile::version();
                     callbacks::receipt_cfg::refresh_profile_summary(&ui, &st.db);

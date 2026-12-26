@@ -33,6 +33,8 @@ struct TablesUi {
     bound: Option<Binding>,
     zone: String,
     enabled: bool,
+    /// Last seen `cafe::waiter::version()` (phone orders over Wi-Fi).
+    waiter_seen: u64,
 }
 
 thread_local! {
@@ -153,6 +155,72 @@ pub(crate) fn after_sale(ui: &MainWindow, st: &AppState) {
     if ui.global::<CafeTablesState>().get_open() {
         refresh_map(ui, st);
     }
+}
+
+/// Holat taymeridan (250 ms): ofitsiant telefoni buyurtma qo'shgan bo'lsa (`cafe::waiter::version` o'zgardi) ochiq
+/// xarita yangilanadi, faol slotga bog'langan stol savati esa bazadan qayta yuklanadi — aks holda kassaning keyingi
+/// saqlashi telefon qo'shgan qatorlarni o'chirib yuborardi.
+pub(crate) fn on_timer_tick(ui: &MainWindow, st: &mut AppState) {
+    let v = crate::cafe::waiter::version();
+    let changed = T.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.waiter_seen == v {
+            false
+        } else {
+            t.waiter_seen = v;
+            true
+        }
+    });
+    if !changed || !enabled() {
+        return;
+    }
+    reload_bound_from_db(ui, st);
+    if ui.global::<CafeTablesState>().get_open() {
+        refresh_map(ui, st);
+    } else {
+        sync_bar(ui);
+    }
+}
+
+/// Bog'langan (faol slotdagi) stol savati to'liq saqlangan bo'lsa va bazadagi ochiq buyurtma undan farq qilsa,
+/// savat bazadagi holat bilan almashtiriladi (telefon qo'shgan taomlar kassada ko'rinadi).
+fn reload_bound_from_db(ui: &MainWindow, st: &mut AppState) {
+    let Some(mut b) = bound() else { return };
+    if b.slot != st.active_slot {
+        return;
+    }
+    let Some(cart) = st.carts.get(b.slot) else { return };
+    let notes = crate::callbacks::cafe::slot_notes(b.slot);
+    // Saqlanmagan kassa o'zgarishi bor: ustiga yozilmaydi (keyingi saqlash bilan birlashadi).
+    let saved = match b.order_id {
+        Some(_) => b.last_sig == Some(cart_sig(cart, &notes)),
+        None => cart.is_empty(),
+    };
+    if !saved {
+        return;
+    }
+    let order = match b.order_id.as_deref() {
+        Some(id) => st.db.cafe_open_order(id).ok().flatten().filter(|o| o.status == STATUS_OPEN),
+        None => st.db.cafe_open_order_for_table(&b.table_id).ok().flatten(),
+    };
+    let Some(order) = order else { return };
+    let same = order.lines.len() == cart.len()
+        && order
+            .lines
+            .iter()
+            .zip(cart.iter())
+            .all(|(l, c)| l.product_id == c.product.id && l.qty == c.qty && l.sold_as_pack == c.sold_as_pack);
+    if same {
+        return;
+    }
+    load_order_into_cart(st, &order);
+    let notes = crate::callbacks::cafe::slot_notes(b.slot);
+    b.order_id = Some(order.id.clone());
+    b.last_sig = st.carts.get(b.slot).map(|c| cart_sig(c, &notes));
+    let label = b.table_label.clone();
+    set_bound(Some(b));
+    refresh_cart_ui(ui, st);
+    set_toast(ui, st, &format!("Stol {label}: telefondan taom qo'shildi"), false);
 }
 
 // ------------------------------------------------------------------ saqlash va yuklash
