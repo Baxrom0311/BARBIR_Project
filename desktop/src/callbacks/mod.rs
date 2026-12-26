@@ -3,6 +3,7 @@ pub(crate) mod assistant;
 mod auth;
 mod cart;
 pub(crate) mod cafe;
+mod cafe_analytics;
 pub(crate) mod cafe_menu_admin;
 pub(crate) mod cafe_modifiers;
 mod cafe_recipes;
@@ -36,6 +37,7 @@ pub(crate) fn register_all(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     auth::register(ui, state);
     cart::register(ui, state);
     cafe::register(ui, state);
+    cafe_analytics::register(ui, state);
     cafe_menu_admin::register(ui, state);
     cafe_modifiers::register(ui, state);
     cafe_recipes::register(ui, state);

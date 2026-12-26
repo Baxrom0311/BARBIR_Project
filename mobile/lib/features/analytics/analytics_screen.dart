@@ -6,6 +6,7 @@ import '../../core/services/analytics_api.dart';
 import '../../core/state/app_controller.dart';
 import 'analytics_format.dart';
 import 'analytics_widgets.dart';
+import 'cafe_stats_card.dart';
 import 'product_analysis_sheet.dart';
 
 /// "Tahlil" tab: recommendations feed + product list judged against each product's OWN sell-through cycle.
@@ -201,6 +202,11 @@ class AnalyticsScreenState extends State<AnalyticsScreen> {
               ),
             ],
           ),
+          // Kafe / fast-food do'konlarida kafe statistikasi (eski serverda 404 -> kartochka yashirin).
+          if (widget.controller.isCafeMode) ...[
+            const SizedBox(height: 10),
+            CafeStatsCard(controller: widget.controller),
+          ],
           const SizedBox(height: 10),
           Container(
             decoration: cardDecoration(context),
