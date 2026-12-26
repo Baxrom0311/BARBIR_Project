@@ -62,6 +62,8 @@ type localSnapshot struct {
 	Devices map[string]models.Device `json:"devices,omitempty"`
 	// ShopFeatures is the feature profile (cafe mode); nil = never set.
 	ShopFeatures *models.ShopFeatures `json:"shop_features,omitempty"`
+	// CafeConfig holds the cafe configuration entities (event cafe_config) by kind + "\x00" + key.
+	CafeConfig map[string]models.CafeConfig `json:"cafe_config,omitempty"`
 }
 
 // LocalStore provides an atomic, zero-dependency embedded datastore for All-in-One POS monoblocks
@@ -189,6 +191,7 @@ type parsedLocalEvent struct {
 	inventoryAudit *models.InventoryAuditRecord
 	stockAdjust    *models.StockAdjustRecord
 	features       json.RawMessage
+	cafeConfig     *models.CafeConfig
 }
 
 // productUpsertFlags records which optional fields the payload explicitly carried.
@@ -384,6 +387,14 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				continue
 			}
 			item.features = features
+		case "cafe_config":
+			cfg, err := models.ParseCafeConfig(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.cafeConfig = &cfg
 		case "customer_debt_tx", "supplier_tx":
 			// POS-local ledgers: accepted (recorded as processed) so terminals stop retrying them.
 		default:
@@ -585,6 +596,10 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 
 		if item.features != nil {
 			l.data.ShopFeatures = &models.ShopFeatures{Features: item.features, UpdatedAt: ev.CreatedAt}
+		}
+
+		if item.cafeConfig != nil && !l.putCafeConfigLocked(*item.cafeConfig) {
+			logIt = false // a newer version is stored: not relayed
 		}
 
 		if item.stockAdjust != nil {

@@ -203,3 +203,93 @@ func BusinessType(features json.RawMessage) string {
 	}
 	return probe.BusinessType
 }
+
+// Cafe configuration kinds (event cafe_config, migration 018). Desktop: desktop/src/cafe/config_sync.rs.
+const (
+	CafeConfigMenuItem      = "menu_item"
+	CafeConfigModifierGroup = "modifier_group"
+	CafeConfigDishModifiers = "dish_modifiers"
+	CafeConfigRecipe        = "recipe"
+	CafeConfigTable         = "table"
+)
+
+// Limits of one cafe_config entity.
+const (
+	MaxCafeConfigKeyChars  = 100
+	MaxCafeConfigDataBytes = 64 << 10
+)
+
+// CafeConfig is one cafe configuration entity (menu tile, modifier group, dish <-> group links, recipe, table) as the
+// kassas send it: the full current state of the entity, Data nil = deleted. Last writer wins per (shop, kind, key)
+// by UpdatedAt.
+type CafeConfig struct {
+	Kind      string          `json:"kind"`
+	Key       string          `json:"key"`
+	Data      json.RawMessage `json:"data"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// Deleted reports whether the entity is a deletion (data null). A row read back from JSON holds "null", not nil.
+func (c CafeConfig) Deleted() bool {
+	return len(c.Data) == 0 || strings.TrimSpace(string(c.Data)) == "null"
+}
+
+// IsCafeConfigKind reports whether kind is one of the known cafe_config kinds.
+func IsCafeConfigKind(kind string) bool {
+	switch kind {
+	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable:
+		return true
+	}
+	return false
+}
+
+// ParseCafeConfig validates a cafe_config payload: a known kind, a key of 1..100 characters, an RFC 3339 updated_at
+// and a "data" member that is a JSON object of at most 64 KiB or null (deleted). The returned Data is compacted
+// (nil when deleted).
+func ParseCafeConfig(raw []byte) (CafeConfig, error) {
+	var probe struct {
+		Kind      string `json:"kind"`
+		Key       string `json:"key"`
+		UpdatedAt string `json:"updated_at"`
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil || members == nil {
+		return CafeConfig{}, errors.New("cafe_config must be a JSON object")
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return CafeConfig{}, fmt.Errorf("cafe_config: %w", err)
+	}
+	out := CafeConfig{Kind: strings.TrimSpace(probe.Kind), Key: strings.TrimSpace(probe.Key)}
+	if !IsCafeConfigKind(out.Kind) {
+		return CafeConfig{}, fmt.Errorf("cafe_config kind %q is unknown", probe.Kind)
+	}
+	if out.Key == "" || len([]rune(out.Key)) > MaxCafeConfigKeyChars {
+		return CafeConfig{}, errors.New("cafe_config key must be 1..100 characters")
+	}
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(probe.UpdatedAt))
+	if err != nil {
+		return CafeConfig{}, errors.New("cafe_config updated_at must be RFC 3339")
+	}
+	out.UpdatedAt = ts.UTC()
+	data, ok := members["data"]
+	if !ok {
+		return CafeConfig{}, errors.New("cafe_config data is required (null = deleted)")
+	}
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" {
+		return out, nil
+	}
+	if len(data) > MaxCafeConfigDataBytes {
+		return CafeConfig{}, errors.New("cafe_config data too large")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
+		return CafeConfig{}, errors.New("cafe_config data must be a JSON object or null")
+	}
+	compact, err := json.Marshal(obj)
+	if err != nil {
+		return CafeConfig{}, err
+	}
+	out.Data = compact
+	return out, nil
+}

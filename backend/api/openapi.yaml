@@ -250,7 +250,7 @@ paths:
         - name: section
           in: query
           required: true
-          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops]}
+          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops, cafe_config]}
         - name: kassa_no
           in: query
           description: Required for `sales`, `shifts` and `cash_ops` (0..999).
@@ -2335,9 +2335,10 @@ components:
         - `inventory_audit`: InventoryAuditRecord with `items`.
         - `stock_adjust`: StockAdjustRecord, a signed correction `stock += delta_base`.
         - `customer_debt_tx`, `supplier_tx`: accepted and logged for pull, no server-side effect.
+        - `cafe_config`: {kind: menu_item|modifier_group|dish_modifiers|recipe|table, key (1..100 chars), data: object (<= 64 KiB) | null (deleted), updated_at: RFC 3339}. Last writer wins per (shop, kind, key); a stale entity is accepted but not relayed.
 
         Stock only moves through events and is never clamped (may go negative).
-      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx]
+      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config]
     OutboxEvent:
       type: object
       required: [id, event_type, payload]
@@ -2405,6 +2406,8 @@ components:
             sales: `sale` payload (SaleRecord with `kassa_no` and `items`).
             shifts: `shift_close` payload (Shift) plus `kassa_no`, `handover_at`, `handover_by`.
             cash_ops: `cash_op` payload (CashOp) of the shifts of the kassa.
+            cafe_config: `cafe_config` payloads {kind, key, data|null, updated_at} (current state per entity, deletions included),
+            ordered tables, menu tiles, modifier groups, dish links, recipes.
             customers / suppliers: objects with `record` = `customer` {id, full_name, phone, debt_uzs, notes, created_at, updated_at}
             | `customer_debt_tx` {id, customer_id, customer_name, customer_phone, sale_id|null, receipt_number|null, tx_type,
             payment_method, amount_uzs, delta_uzs, balance_after_uzs, note, created_by, created_at, kassa_no}

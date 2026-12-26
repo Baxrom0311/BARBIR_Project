@@ -67,6 +67,9 @@ var skuTypedTsSQL string
 //go:embed migrations/017_cafe.sql
 var cafeSQL string
 
+//go:embed migrations/018_cafe_config.sql
+var cafeConfigSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -841,6 +844,21 @@ ON CONFLICT (shop_id, id) DO NOTHING
 		}
 		if err := putShopFeatures(ctx, tx, shop, features, ev.CreatedAt); err != nil {
 			return err
+		}
+
+	case "cafe_config":
+		// Menu tiles, modifier groups, dish links, recipes, tables: last writer wins per (shop, kind, key) by
+		// updated_at. A stale entity changes nothing and is not relayed (same rule as product master data).
+		cfg, err := models.ParseCafeConfig(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, err := putCafeConfig(ctx, tx, shop, cfg)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
 		}
 
 	default:

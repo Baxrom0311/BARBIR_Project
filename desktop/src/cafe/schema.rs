@@ -53,6 +53,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     super::recipes::migrate_recipes(conn)?;
     migrate_open_orders(conn)?;
     super::waiter::migrate_waiter_requests(conn)?;
+    super::config_sync::migrate_config_sync(conn)?;
     Ok(())
 }
 

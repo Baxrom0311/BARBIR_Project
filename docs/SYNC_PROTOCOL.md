@@ -19,10 +19,10 @@ Event ids are globally unique and are the idempotency key everywhere (desktop UU
 
 Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_close`, `writeoff`,
 `inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`,
-`cafe_features` (see "Cafe / fast-food")
+`cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration")
 (authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
 not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
-to an older server without losing events. (`cafe_features` is a KNOWN type: a malformed one is still rejected.)
+to an older server without losing events. (`cafe_features` and `cafe_config` are KNOWN types: a malformed one is still rejected.)
 
 ## Pull (new): `GET /api/v1/sync/pull?cursor=<int64>&limit=<1..500>`
 - Server appends every accepted event (all types, raw payload) to `sync_log`
@@ -94,6 +94,47 @@ Design: `docs/superpowers/specs/2026-12-26-cafe-fastfood-v2-design.md`. A plain 
   Stored per shop in `shop_features` (last pushed wins, `updated_at` = event `created_at`), always logged for pull, also
   readable/writable over `GET/PUT /api/v1/shop/features`. Not an object or an unknown `business_type` -> rejected.
   Kassas that do not know the type ignore it on pull.
+
+## Cafe configuration (migration 018, all backwards compatible)
+Menu tiles, modifier groups, dish <-> group links, recipes (texnik karta) and the table map are backed up to the server and
+replicated to every kassa of the shop, so a dead kassa can be rebuilt and a second kassa gets the same setup. Open (unpaid)
+table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/src/cafe/config_sync.rs`.
+- One event type `cafe_config`, payload = one entity with its FULL current state:
+  ```json
+  {"kind": "menu_item|modifier_group|dish_modifiers|recipe|table", "key": "<id>",
+   "data": {...} | null, "updated_at": "2026-12-26T10:00:00.123+00:00"}
+  ```
+  `data = null` = deleted. Keys and `data` shapes (snake_case, ids are the shared product / group / table ids):
+  | kind | key | data |
+  |---|---|---|
+  | `menu_item` | product id | `{product_id, sort_order, tile_color ("" or #RRGGBB), is_visible, send_to_kitchen}`; null = no row (menu defaults) |
+  | `modifier_group` | group id | `{id, name, min_select, max_select, sort_order, is_active, options: [{product_id, sort_order}]}`; null = group deleted (its options and dish links go with it) |
+  | `dish_modifiers` | dish product id | `{product_id, group_ids: [...]}` in popup order (empty = none) |
+  | `recipe` | dish product id | `{product_id, lines: [{ingredient_id, qty_base}]}`; null = no recipe |
+  | `table` | table id | `{id, label, zone, seats, sort_order, is_active}`; a removed table is sent with `is_active: false` (tables are never hard-deleted; null also just hides it) |
+  A change that touches several entities queues one event per entity in the same SQLite transaction (saving a modifier group
+  also sends `menu_item` for its options, which get hidden from the menu; deleting a group also sends the new `dish_modifiers`
+  of every dish that used it; moving a tile sends `menu_item` for every tile of that category).
+- **Last writer wins per (shop, kind, key) by `updated_at`**, the same on the server and on every kassa. Equal timestamps: the
+  later arrival applies. A kassa stamps a local edit with `max(now, stored version + 1 ms)`, so its own edit always beats what it
+  has already seen even when its clock is behind. A clock far in the FUTURE wins until a later edit (no clamping: clamping would
+  make the kassas disagree with the server).
+- Server: validation (failure -> `rejected_ids`): `kind` in the whitelist, `key` 1..100 characters after trim, `updated_at`
+  RFC 3339, `data` present and a JSON object of at most 64 KiB, or null. Stored in `cafe_config(shop_id, kind, key, data JSONB
+  NULL, updated_at TIMESTAMPTZ)`; a deletion is kept as a tombstone (`data` NULL) so a stale create can never resurrect it. An
+  event older than the stored row is accepted but changes nothing and is NOT relayed. Included in the daily tenant backup and in
+  the `cafe_config` restore snapshot section. The single-shop JSON store keeps the same rows (`cafe_config` map) with the same rule.
+- Kassa applying a pulled `cafe_config`: writes the local cafe tables directly (never re-queued: no echo) and records the version
+  in `cafe_config_versions(kind, key, updated_at)`; an older event is `Ignored`. An event that refers to a product (or a modifier
+  group, for `dish_modifiers`) the kassa does not know yet is **deferred** like a stock event of an unknown product: every
+  reference is checked before the first write (no partial state), the payload waits in `deferred_remote_events` and is retried
+  after the next product update and at the start of every pull cycle; after 30 days it is dropped with a WARN entry (the next
+  edit of that entity sends it again). An invalid payload is reported as malformed (WARN entry, cursor moves on). Own-event
+  recovery (restore from a backup) re-applies an own `cafe_config` when the kassa holds no or an older version of that entity.
+- A NEW kassa gets the whole setup from the ordinary pull (`cursor=0` replays `sync_log`, the version table keeps only the newest
+  state per entity). `GET /restore/snapshot?section=cafe_config` returns the same events, current state only, in dependency order
+  (tables, menu tiles, groups, dish links, recipes); a client consuming it applies every item like a pulled `cafe_config` payload.
+- Kassas that do not know the type ignore it on pull; an old server relays it unprojected (forward-compatible default).
 
 ## Applying remote events on a kassa (desktop)
 Idempotent by `event_id` (table of applied ids, shared with events that came from phones over LAN so
@@ -169,7 +210,8 @@ single-shop JSON store keeps no structured customers/suppliers and has no restor
 | Intakes (kirim), writeoffs, stock adjustments, inventory audits (+items) | `stock_intakes`, `stock_writeoffs`, `stock_adjustments`, `inventory_audits`, `inventory_audit_items` | Served only inside the daily backup / `sync_log`, not in `restore/snapshot` sections. |
 | Every accepted event, verbatim | `sync_log` (JSONB, per shop, append-only) and `sync_events` | `sync_log` is complete only from migration 003 on. Events rejected as malformed are not stored. |
 | Device registry (kassa numbers) | `devices` | |
-| Cafe orders (number, type, service charge, kitchen lines) and the feature profile | `cafe_orders`, `cafe_order_lines`, `shop_features` (migration 017) | Orders come back inside the `sales` snapshot section (`cafe`); the cafe menu layout (`cafe_menu_items`) is NOT synced. |
+| Cafe orders (number, type, service charge, kitchen lines) and the feature profile | `cafe_orders`, `cafe_order_lines`, `shop_features` (migration 017) | Orders come back inside the `sales` snapshot section (`cafe`). |
+| Cafe configuration (menu tiles, modifier groups, dish links, recipes, tables) | `cafe_config` (event `cafe_config`, migration 018), current state per entity | Open (unpaid) table orders are NOT synced (they live on their kassa). The kitchen printer name stays per kassa. |
 | **Settings** (store name, kassa no, language, theme, ...) | NOT synced | Re-enter on a rebuilt kassa (kassa number comes from the licence/pairing step). |
 | **PIN hashes** (staff and owner) | Sent inside `staff_upsert` (server `staff.pin_hash`, never returned over HTTP) | A receiving kassa never overwrites an existing owner PIN from an event (see the `staff_upsert` trust rules); a rebuilt kassa gets the owner hash once. |
 | **Receipt config** (header/footer, paper width, printer, encoding) | NOT synced | |
@@ -212,13 +254,14 @@ Events accepted before migration 007 are projected once at start-up from
   database does not respond.
 
 ## Restore snapshot: `GET /api/v1/restore/snapshot`
-Auth: shop Bearer + `X-Device-ID` (licence / device rules as for pull). Query: `section` = `products|customers|suppliers|sales|shifts`,
+Auth: shop Bearer + `X-Device-ID` (licence / device rules as for pull). Query: `section` = `products|customers|suppliers|sales|shifts|cash_ops|cafe_config`,
 `kassa_no` (required for `sales` and `shifts`; their rows carry the kassa that issued them), `cursor` (opaque, from the previous
 page), `limit` (default 200, max 500). Reply `{"section","items":[...],"next_cursor":"","more":bool,"server_time"}`; call again
 with `next_cursor` while `more` is true. Keyset pagination: stable while new events arrive. Item shapes mirror the event
 payloads (see `SnapshotPage` in `backend/api/openapi.yaml`): `sales` = the `sale` payload with nested `items`, `shifts` = the
 `shift_close` payload + `kassa_no`, `products` = `product_upsert` payload + current `stock_qty`, `customers`/`suppliers` = party
-objects (`record: customer|supplier`, balance in `debt_uzs`) followed by their ledger lines (`record: customer_debt_tx|supplier_tx`).
+objects (`record: customer|supplier`, balance in `debt_uzs`) followed by their ledger lines (`record: customer_debt_tx|supplier_tx`),
+`cafe_config` = `cafe_config` event payloads (current state per entity, deletions as `data: null`, dependency ordered).
 A restoring kassa should apply `customers`/`suppliers` as authoritative balances (set, do not replay on top of existing data).
 
 ## Daily per-tenant backup and `tenantrestore`

@@ -35,7 +35,7 @@ impl Default for CafeMenuItemInput {
     }
 }
 
-fn valid_color(c: &str) -> bool {
+pub(crate) fn valid_color(c: &str) -> bool {
     c.is_empty() || (c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit()))
 }
 
@@ -88,13 +88,15 @@ impl Database {
         })
     }
 
+    /// Stores the menu row of a product and queues a `cafe_config` (`menu_item`) event in the same transaction.
     pub fn cafe_menu_upsert(&self, item: &CafeMenuItemInput) -> DbResult<()> {
         let color = item.tile_color.trim();
         if !valid_color(color) {
             return Err(DbError::Validation("Plitka rangi #RRGGBB ko'rinishida bo'lishi kerak".into()));
         }
         self.with_conn(|conn| {
-            let exists: bool = conn.query_row(
+            let tx = conn.transaction()?;
+            let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM products WHERE id = ?1)",
                 params![item.product_id],
                 |r| r.get(0),
@@ -102,7 +104,7 @@ impl Database {
             if !exists {
                 return Err(DbError::NotFound(format!("Tovar topilmadi: {}", item.product_id)));
             }
-            conn.execute(
+            tx.execute(
                 "INSERT INTO cafe_menu_items (product_id, sort_order, tile_color, is_visible, send_to_kitchen)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(product_id) DO UPDATE SET
@@ -118,6 +120,8 @@ impl Database {
                     i64::from(item.send_to_kitchen)
                 ],
             )?;
+            super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_MENU_ITEM, &item.product_id)?;
+            tx.commit()?;
             Ok(())
         })
     }
@@ -246,6 +250,9 @@ impl Database {
                      ON CONFLICT(product_id) DO UPDATE SET sort_order = excluded.sort_order",
                     params![id, order],
                 )?;
+            }
+            for id in &ids {
+                super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_MENU_ITEM, id)?;
             }
             tx.commit()?;
             Ok(true)
