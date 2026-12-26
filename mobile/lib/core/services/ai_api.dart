@@ -35,6 +35,8 @@ enum AiError {
   unauthorized,
   badResponse,
   consentRequired,
+  balanceEmpty,
+  keyInvalid,
 }
 
 /// Uzbek text for every error (quota text needs the usage block).
@@ -69,6 +71,10 @@ String aiErrorMessage(AiError e, {AiUsage? usage, int? retryAfterSec}) {
       return "Ruxsat yo'q. Qurilmani qayta ulang";
     case AiError.consentRequired:
       return "AI xizmatiga yuborish uchun rozilik kerak";
+    case AiError.balanceEmpty:
+      return "AI hisobida mablag' tugadi. Administratorga xabar bering";
+    case AiError.keyInvalid:
+      return "AI kaliti noto'g'ri. Administratorga xabar bering";
     case AiError.badResponse:
       return "Server noto'g'ri javob berdi. Qayta urinib ko'ring";
   }
@@ -128,8 +134,32 @@ AiUsage? _usageOf(String body) {
   }
 }
 
+/// Maps a server error body code (`ai_balance_empty` 402, `ai_key_invalid` 502, `ai_rate_limited` 429,
+/// `ai_timeout` 504) to an [AiError]; null for any other code.
+AiError? aiErrorFromCode(String? code) => switch (code) {
+  'ai_balance_empty' => AiError.balanceEmpty,
+  'ai_key_invalid' => AiError.keyInvalid,
+  'ai_rate_limited' => AiError.rateLimited,
+  'ai_timeout' => AiError.timeout,
+  _ => null,
+};
+
+/// Short Uzbek message for a failed AI response (status + raw body), or null when the code is unknown.
+String? aiServerErrorMessage(int status, String body, {int? retryAfterSec}) {
+  final e =
+      aiErrorFromCode(_errorCode(body)) ??
+      (status == 402 ? AiError.balanceEmpty : null);
+  return e == null ? null : aiErrorMessage(e, retryAfterSec: retryAfterSec);
+}
+
 AiResult<T> _failure<T>(http.Response r) {
+  final byCode = aiErrorFromCode(_errorCode(r.body));
+  if (byCode != null && byCode != AiError.rateLimited) {
+    return AiResult.fail(byCode);
+  }
   switch (r.statusCode) {
+    case 402:
+      return const AiResult.fail(AiError.balanceEmpty);
     case 400:
       return AiResult.fail(switch (_errorCode(r.body)) {
         'too_many_images' => AiError.tooManyImages,

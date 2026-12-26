@@ -26,9 +26,12 @@ String formatSignedUzs(int amount) {
 }
 
 /// Formats base unit quantity (`dona`) into readable `X blok + Y dona` (matches Desktop & Go).
+///
+/// Negative stock (owner-approved oversell on the desktop) is never split into packs: `Minus: -3 dona`.
 String formatStockPacks(int stockQty, int packQty) {
+  if (stockQty < 0) return 'Minus: $stockQty dona';
   final pq = packQty < 1 ? 1 : packQty;
-  if (pq == 1 || stockQty <= 0) {
+  if (pq == 1 || stockQty == 0) {
     return '$stockQty dona';
   }
   final packs = stockQty ~/ pq;
@@ -101,6 +104,10 @@ String normalizeUnit(Object? raw, {bool isWeighed = false}) {
 /// Thousandths as `12,5 kg` / `3,2 litr` / `7,5 metr`.
 String formatMeasured(int milli, [String unit = 'kg']) =>
     '${formatKgNumber(milli)} $unit';
+
+/// Measured stock level: like [formatMeasured] but negative stock reads `Minus: -1,5 kg`.
+String formatMeasuredStock(int milli, [String unit = 'kg']) =>
+    '${milli < 0 ? 'Minus: ' : ''}${formatMeasured(milli, unit)}';
 
 /// Signed thousandths for differences (`+0,5 litr`, `-1,25 metr`).
 String formatSignedMeasured(int milli, [String unit = 'kg']) =>

@@ -29,8 +29,10 @@ class StocktakeItemTile extends StatelessWidget {
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     String qty(int v) => item.isWeighed
-        ? formatMeasured(v, item.unit)
-        : '${formatStockPacks(v, item.packQty)} ($v dona)';
+        ? formatMeasuredStock(v, item.unit)
+        : (v < 0
+              ? formatStockPacks(v, item.packQty)
+              : '${formatStockPacks(v, item.packQty)} ($v dona)');
 
     return Card(
       child: InkWell(
