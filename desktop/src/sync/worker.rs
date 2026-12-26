@@ -452,13 +452,47 @@ async fn run_sync_cycle(
     // Step 4: Bidirectional Catalog Pull (ONLY when local outbox is empty so local sales are never overwritten!)
     // Pulls new products, Kirim (intake), Spisaniye, and Inventarizatsiya updates made from Mobile immediately!
     if state.pending_count() == 0 {
-        let products_url = format!("{base_url}/api/v1/products?limit=2000");
-        match identity(db, client.get(&products_url), &device_id, &sync_token)
-            .send()
-            .await
+        let unauthorized = Arc::new(AtomicBool::new(false));
+        let fetched = fetch_all_catalog_pages(|after| {
+            let url = catalog_page_url(&base_url, after.as_deref());
+            let req = identity(db, client.get(&url), &device_id, &sync_token);
+            let unauthorized = Arc::clone(&unauthorized);
+            async move {
+                match req.send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        let next = resp
+                            .headers()
+                            .get("X-Next-Cursor")
+                            .and_then(|v| v.to_str().ok())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let items = resp.json::<Vec<Product>>().await.ok()?;
+                        Some((items, next))
+                    }
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+                            unauthorized.store(true, Ordering::Relaxed);
+                            warn!(status = %status, "Sync token mos kelmadi — remote katalog pull rad etildi");
+                        } else {
+                            debug!(status = %status, "Remote katalog pull javobi");
+                        }
+                        None
+                    }
+                    Err(err) => {
+                        debug!(error = %err, "Remote katalog pull tarmoq xatosi");
+                        None
+                    }
+                }
+            }
+        })
+        .await;
+        if unauthorized.load(Ordering::Relaxed) {
+            state.is_online.store(false, Ordering::Relaxed);
+        }
         {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(remote_products) = resp.json::<Vec<Product>>().await {
+            {
+                if let Some(remote_products) = fetched {
                     if remote_products.is_empty() {
                         // First-time bootstrap: if the cloud/LAN server has 0 products while this POS
                         // already has local products in SQLite, publish them once so Mobile sees the
@@ -518,23 +552,59 @@ async fn run_sync_cycle(
                     }
                 }
             }
-            Ok(resp) => {
-                let status = resp.status();
-                if status == reqwest::StatusCode::UNAUTHORIZED
-                    || status == reqwest::StatusCode::FORBIDDEN
-                {
-                    state.is_online.store(false, Ordering::Relaxed);
-                    warn!(status = %status, "Sync token mos kelmadi — remote katalog pull rad etildi");
-                } else {
-                    debug!(status = %status, "Remote katalog pull javobi");
-                }
-            }
-            Err(err) => {
-                debug!(error = %err, "Remote katalog pull tarmoq xatosi");
-            }
         }
     }
     used_local
+}
+
+/// Safety stop for the catalog paging loop (200 pages x 2000 products is far above any shop).
+const CATALOG_MAX_PAGES: usize = 200;
+
+/// Percent-encodes an opaque server cursor for use as a query value.
+fn encode_query_value(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for b in v.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// One page of the server catalog: `limit=2000`, plus `after=<cursor>` from the previous page's `X-Next-Cursor`.
+fn catalog_page_url(base_url: &str, after: Option<&str>) -> String {
+    match after {
+        Some(c) if !c.is_empty() => format!("{base_url}/api/v1/products?limit=2000&after={}", encode_query_value(c)),
+        _ => format!("{base_url}/api/v1/products?limit=2000"),
+    }
+}
+
+/// Follows `X-Next-Cursor` until the server stops sending it. `fetch(after)` returns the page and the next cursor,
+/// or `None` on any failure: then nothing is returned, because merging a partial catalog could hide products.
+/// A repeated cursor or more than `CATALOG_MAX_PAGES` pages also gives `None` (a misbehaving server must not loop us).
+async fn fetch_all_catalog_pages<F, Fut>(mut fetch: F) -> Option<Vec<Product>>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Option<(Vec<Product>, Option<String>)>>,
+{
+    let mut all: Vec<Product> = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..CATALOG_MAX_PAGES {
+        let (mut items, next) = fetch(after.clone()).await?;
+        all.append(&mut items);
+        match next {
+            None => return Some(all),
+            Some(c) => {
+                if after.as_deref() == Some(c.as_str()) {
+                    return None;
+                }
+                after = Some(c);
+            }
+        }
+    }
+    None
 }
 
 /// Every `/sync/push` carries the same identity headers (the cloud checks them when licensing is enforced).
@@ -788,6 +858,57 @@ async fn isolate_failed_batch(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn page_product(id: &str) -> Product {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "barcode": id, "pack_barcode": null, "category": "x", "pack_qty": 1,
+            "min_stock_qty": 0, "cost_price": 0, "sale_price": 1, "pack_sale_price": null,
+            "is_marked": false, "is_active": true, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn catalog_paging_follows_the_cursor_until_it_is_absent() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let seen = std::sync::Mutex::new(Vec::<Option<String>>::new());
+            let got = fetch_all_catalog_pages(|after| {
+                seen.lock().unwrap().push(after.clone());
+                let page = match after.as_deref() {
+                    None => Some((vec![page_product("a"), page_product("b")], Some("c1".to_string()))),
+                    Some("c1") => Some((vec![page_product("c")], Some("c2".to_string()))),
+                    Some("c2") => Some((vec![page_product("d")], None)),
+                    _ => None,
+                };
+                async move { page }
+            })
+            .await
+            .unwrap();
+            let ids: Vec<&str> = got.iter().map(|p| p.id.as_str()).collect();
+            assert_eq!(ids, ["a", "b", "c", "d"]);
+            assert_eq!(*seen.lock().unwrap(), vec![None, Some("c1".to_string()), Some("c2".to_string())]);
+
+            // a failing page gives nothing (no partial catalog)
+            let none = fetch_all_catalog_pages(|after| {
+                let page = if after.is_none() { Some((vec![page_product("a")], Some("x".to_string()))) } else { None };
+                async move { page }
+            })
+            .await;
+            assert!(none.is_none());
+
+            // a server that repeats its cursor cannot loop us
+            let looped = fetch_all_catalog_pages(|_| async { Some((vec![page_product("a")], Some("same".to_string()))) }).await;
+            assert!(looped.is_none());
+        });
+    }
+
+    #[test]
+    fn catalog_page_url_keeps_limit_and_encodes_the_cursor() {
+        assert_eq!(catalog_page_url("http://s", None), "http://s/api/v1/products?limit=2000");
+        assert_eq!(catalog_page_url("http://s", Some("")), "http://s/api/v1/products?limit=2000");
+        assert_eq!(catalog_page_url("http://s", Some("ab+/=1")), "http://s/api/v1/products?limit=2000&after=ab%2B%2F%3D1");
+    }
 
     /// Minimal fake sync server: answers 400 to any push whose body contains "poison", 200 otherwise.
     async fn spawn_fake_server() -> String {
