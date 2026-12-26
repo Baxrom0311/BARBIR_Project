@@ -2472,7 +2472,7 @@ components:
             (g, ml, mm) and prices are per whole unit. Always present in responses.
         expiry_date: {type: [string, "null"], description: "Read only. Expiry (YYYY-MM-DD) of the latest dated delivery; null when no delivery carried one."}
         expiry_days: {type: [integer, "null"], description: "Read only. Whole days from today (Asia/Tashkent) to expiry_date; negative = expired. Products within 30 days are 'Muddati yaqin'."}
-        track_stock: {type: boolean, description: "False = a dish sold without stock (cafe mode): sales never move its stock and it is never low stock. Optional on a push: absent = true for a new product, keep the stored value on an update. Always present in responses."}
+        track_stock: {type: boolean, description: "False = a dish sold without stock, but only while the shop profile is business_type fastfood|cafe with sell_without_stock = true: then sales never move its stock and it is never low stock (otherwise it has no effect). Optional on a push: absent = true for a new product, keep the stored value on an update. Always present in responses."}
         created_at: {type: string}
         updated_at: {type: string}
     SaleItemRecord:

@@ -465,6 +465,11 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			}
 		}
 
+		// Read once per sale: a cafe_features event earlier in this push is already applied.
+		stockless, err := stocklessEnabled(ctx, tx, shop)
+		if err != nil {
+			return err
+		}
 		for _, item := range sale.Items {
 			if _, err = tx.Exec(ctx, `
 				INSERT INTO sale_items (
@@ -496,9 +501,9 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			var updated models.Product
 			err = tx.QueryRow(ctx, `
 					UPDATE products SET stock_qty = stock_qty + $1
-					WHERE shop_id = $3 AND id = $2 AND track_stock
+					WHERE shop_id = $3 AND id = $2 AND (track_stock OR NOT $4::boolean)
 					RETURNING id, name, barcode, pack_qty, stock_qty, min_stock_qty, is_weighed
-				`, delta, pid, shop).Scan(
+				`, delta, pid, shop, stockless).Scan(
 				&updated.ID, &updated.Name, &updated.Barcode,
 				&updated.PackQty, &updated.StockQty, &updated.MinStockQty, &updated.IsWeighed,
 			)
@@ -958,14 +963,21 @@ LIMIT $2
 	return list, rows.Err()
 }
 
+// GetLowStockProducts lists active products at or below their minimum. Stockless dishes (track_stock = false in a
+// shop whose profile sells without stock) are never low; in a shop every product counts.
 func (s *Store) GetLowStockProducts(ctx context.Context) ([]models.Product, error) {
+	shop := ShopFrom(ctx)
+	stockless, err := stocklessEnabled(ctx, s.pool, shop)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, barcode, pack_qty, stock_qty, min_stock_qty, cost_price, sale_price, is_weighed
 		FROM products
-		WHERE shop_id = $1 AND is_active = TRUE AND track_stock AND stock_qty <= min_stock_qty
+		WHERE shop_id = $1 AND is_active = TRUE AND (track_stock OR NOT $2::boolean) AND stock_qty <= min_stock_qty
 ORDER BY stock_qty ASC
 LIMIT 25
-`, ShopFrom(ctx))
+`, shop, stockless)
 	if err != nil {
 		return nil, err
 	}

@@ -221,6 +221,21 @@ func BusinessType(features json.RawMessage) string {
 	return probe.BusinessType
 }
 
+// StocklessEnabled mirrors the desktop rule (cafe_stockless_enabled): products with track_stock = false are sold
+// without stock only when the profile's business_type is fastfood|cafe AND sell_without_stock is true. Absent,
+// unreadable or shop profiles = false, so every product moves stock whatever its track_stock (a shop that tried cafe
+// mode and went back keeps decrementing its former dishes, exactly like its kassas).
+func StocklessEnabled(features json.RawMessage) bool {
+	var probe struct {
+		BusinessType     string `json:"business_type"`
+		SellWithoutStock bool   `json:"sell_without_stock"`
+	}
+	if len(features) == 0 || json.Unmarshal(features, &probe) != nil {
+		return false
+	}
+	return (probe.BusinessType == BusinessFastfood || probe.BusinessType == BusinessCafe) && probe.SellWithoutStock
+}
+
 // FeaturesUpdatedAt returns the profile's own "updated_at" (RFC3339, set by the kassa that saved it). "" when the
 // profile has none (older clients) or it is unreadable.
 func FeaturesUpdatedAt(features json.RawMessage) string {

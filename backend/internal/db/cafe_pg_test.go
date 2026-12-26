@@ -15,6 +15,7 @@ func TestPostgresCafeSaleSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		ev("f0", "cafe_features", stocklessFeatures), // dishes are stockless only with this profile
 		ev("p1", "product_upsert", dishUpsert),
 		ev("p2", "product_upsert", colaUpsert),
 		ev("a1", "stock_adjust", `{"id":"adj1","product_id":"cola","delta_base":10,"reason":"initial"}`),

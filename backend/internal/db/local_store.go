@@ -488,8 +488,9 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 			if _, exists := l.data.Sales[sale.ID]; !exists {
 				logIt = true
 				l.data.Sales[sale.ID] = sale
+				stockless := l.stocklessEnabledLocked()
 				for _, si := range sale.Items {
-					if key, ok := l.findProductKeyLocked(si.ProductID, si.Barcode); ok && l.data.Products[key].TracksStock() {
+					if key, ok := l.findProductKeyLocked(si.ProductID, si.Barcode); ok && (!stockless || l.data.Products[key].TracksStock()) {
 						p := l.data.Products[key]
 						if sale.IsRefund {
 							p.StockQty += si.BaseQty
@@ -765,13 +766,20 @@ func ProductAfter(name, id, afterName, afterID string) bool {
 	return id > afterID
 }
 
+// stocklessEnabledLocked is the file-store twin of stocklessEnabled (caller holds l.mu): track_stock = false only
+// skips stock when the stored profile is fastfood|cafe with sell_without_stock.
+func (l *LocalStore) stocklessEnabledLocked() bool {
+	return l.data.ShopFeatures != nil && models.StocklessEnabled(l.data.ShopFeatures.Features)
+}
+
 func (l *LocalStore) GetLowStockProducts(_ context.Context) ([]models.Product, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
+	stockless := l.stocklessEnabledLocked()
 	out := make([]models.Product, 0, 25)
 	for _, p := range l.data.Products {
-		if p.IsActive && p.TracksStock() && p.StockQty <= p.MinStockQty {
+		if p.IsActive && (!stockless || p.TracksStock()) && p.StockQty <= p.MinStockQty {
 			out = append(out, p)
 		}
 	}
