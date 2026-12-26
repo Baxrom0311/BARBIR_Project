@@ -518,6 +518,52 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "501": {$ref: "#/components/responses/ShiftsNotPostgres"}
+  /api/v1/shop/features:
+    get:
+      tags: [Sync]
+      summary: The shop's feature profile (cafe / fast-food mode)
+      description: |
+        The desktop `CafeFeatures` JSON as last stored (`business_type` shop|fastfood|cafe plus module switches).
+        Never set = `features: {}` and `updated_at: ""` (treat as `business_type: shop`).
+      responses:
+        "200":
+          description: Stored profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopFeatures"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+    put:
+      tags: [Sync]
+      summary: Replace the shop's feature profile
+      description: |
+        Body is the feature object itself (at most 16 KiB). Unknown keys are kept. Applied as a `cafe_features` sync event,
+        so kassas and phones receive it through `GET /sync/pull`. Last write wins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                business_type: {type: string, enum: [shop, fastfood, cafe]}
+              additionalProperties: true
+      responses:
+        "200":
+          description: The stored profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopFeatures"}
+        "400":
+          description: "`invalid_features` (not a JSON object, or an unknown business_type)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "413":
+          description: "`features_too_large`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "500": {$ref: "#/components/responses/InternalError"}
   /api/v1/dashboard/today:
     get:
       tags: [Dashboard]
@@ -2400,6 +2446,7 @@ components:
             (g, ml, mm) and prices are per whole unit. Always present in responses.
         expiry_date: {type: [string, "null"], description: "Read only. Expiry (YYYY-MM-DD) of the latest dated delivery; null when no delivery carried one."}
         expiry_days: {type: [integer, "null"], description: "Read only. Whole days from today (Asia/Tashkent) to expiry_date; negative = expired. Products within 30 days are 'Muddati yaqin'."}
+        track_stock: {type: boolean, description: "False = a dish sold without stock (cafe mode): sales never move its stock and it is never low stock. Optional on a push: absent = true for a new product, keep the stored value on an update. Always present in responses."}
         created_at: {type: string}
         updated_at: {type: string}
     SaleItemRecord:
@@ -2443,6 +2490,38 @@ components:
         items:
           type: array
           items: {$ref: "#/components/schemas/SaleItemRecord"}
+        cafe:
+          description: Cafe / fast-food sales only (absent on plain shop sales).
+          allOf: [{$ref: "#/components/schemas/CafeOrder"}]
+    CafeOrder:
+      type: object
+      required: [id, order_no, order_type]
+      properties:
+        id: {type: string}
+        sale_id: {type: string, description: "Must equal the sale id (empty = filled by the server)."}
+        order_no: {type: integer, format: int64, minimum: 1, description: Daily order number per kassa.}
+        order_day: {type: string, description: "YYYY-MM-DD (empty = derived from created_at in Asia/Tashkent)."}
+        order_type: {type: string, enum: [dine_in, takeaway, delivery]}
+        table_label: {type: string}
+        note: {type: string}
+        service_charge_uzs: {type: integer, format: int64, minimum: 0, description: Already included in the sale total_uzs.}
+        kitchen_status: {type: string}
+        created_at: {type: string}
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              product_id: {type: string}
+              name: {type: string}
+              qty: {type: integer, format: int64}
+              note: {type: string}
+              to_kitchen: {type: boolean}
+    ShopFeatures:
+      type: object
+      properties:
+        features: {type: object, additionalProperties: true, description: "Desktop CafeFeatures JSON (business_type shop|fastfood|cafe, menu_grid, order_types, ...)."}
+        updated_at: {type: string}
     StockIntakeRecord:
       type: object
       properties:

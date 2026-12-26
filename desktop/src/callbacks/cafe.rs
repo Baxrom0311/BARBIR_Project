@@ -1,0 +1,989 @@
+//! Kafe / fast-food rejimi (V2) — UI callbacklari: menyu plitkalari, buyurtma turi, taom izohlari,
+//! bugungi buyurtmalar, oshxona cheki va "Biznes turi va modullar".
+//!
+//! Do'kon rejimida (`business_type == "shop"`, standart) bu yerdagi hamma ilgaklar inert: xizmat haqi 0,
+//! `checkout_meta` -> `None`, `stockless` -> `false` (bazaga so'rov ham yuborilmaydi).
+#![allow(unused_imports)]
+use crate::cafe::{CafeFeatures, CafeLineMeta, CafeOrderLine, CafeOrderMeta, CafeOrderRecord};
+use crate::*;
+use std::collections::HashMap;
+
+const DINE_IN: &str = "dine_in";
+const TAKEAWAY: &str = "takeaway";
+const DELIVERY: &str = "delivery";
+const NOTE_MAX_CHARS: usize = 80;
+const ALL_CATEGORIES: &str = "";
+const PALETTE: [&str; 8] = ["#F97316", "#10B981", "#3B82F6", "#EF4444", "#A855F7", "#EAB308", "#14B8A6", "#EC4899"];
+
+/// Kassa tomonidagi kafe holati (faqat UI oqimida ishlatiladi).
+#[derive(Default)]
+struct CafeCart {
+    /// Tanlangan buyurtma turi ("" = dine_in).
+    order_type: String,
+    /// Chek sloti -> mahsulot id -> izoh.
+    notes: HashMap<usize, HashMap<String, String>>,
+    /// Tanlangan kategoriya ("" = hammasi).
+    category: String,
+    /// Izoh oynasi qaysi mahsulot uchun ochiq.
+    note_product: Option<String>,
+    /// Oxirgi o'qilgan menyu (kategoriya almashganda bazaga qayta murojaat qilinmaydi).
+    tiles: Vec<TileCache>,
+}
+
+#[derive(Clone)]
+struct TileCache {
+    product_id: String,
+    name: String,
+    category: String,
+    price: i64,
+    tint: slint::Color,
+    unavailable: bool,
+}
+
+thread_local! {
+    static CART: RefCell<CafeCart> = RefCell::new(CafeCart::default());
+    static FEATURES: RefCell<Option<(u64, CafeFeatures)>> = RefCell::new(None);
+    static DRAFT: RefCell<Option<CafeFeatures>> = RefCell::new(None);
+}
+
+// ------------------------------------------------------------------ ilgaklar (boshqa modullar chaqiradi)
+
+/// Joriy sozlamalar (versiya o'zgarmaguncha keshdan).
+pub(crate) fn features(db: &Database) -> CafeFeatures {
+    let ver = CafeFeatures::version();
+    FEATURES.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if let Some((v, f)) = cell.as_ref() {
+            if *v == ver {
+                return f.clone();
+            }
+        }
+        let f = CafeFeatures::load(db);
+        *cell = Some((ver, f.clone()));
+        f
+    })
+}
+
+fn forget_features_cache() {
+    FEATURES.with(|cell| *cell.borrow_mut() = None);
+}
+
+/// Taom qoldiqsiz sotiladimi (`track_stock = 0` va "Qoldiqsiz taomlar" moduli yoqilgan). Do'konda doim `false`.
+pub(crate) fn stockless(db: &Database, product_id: &str) -> bool {
+    let f = features(db);
+    if !f.is_cafe() || !f.sell_without_stock {
+        return false;
+    }
+    db.with_conn(|conn| {
+        let v: i64 = conn.query_row(
+            "SELECT track_stock FROM products WHERE id = ?1",
+            rusqlite::params![product_id],
+            |r| r.get(0),
+        )?;
+        Ok(v)
+    })
+    .map(|v| v == 0)
+    .unwrap_or(false)
+}
+
+/// Joriy buyurtma turi (modul o'chiq bo'lsa doim "Shu yerda").
+fn current_order_type(f: &CafeFeatures) -> String {
+    if !f.order_types {
+        return DINE_IN.to_string();
+    }
+    let t = CART.with(|c| c.borrow().order_type.clone());
+    match t.as_str() {
+        TAKEAWAY => TAKEAWAY.to_string(),
+        DELIVERY if f.delivery => DELIVERY.to_string(),
+        _ => DINE_IN.to_string(),
+    }
+}
+
+/// Xizmat haqi (chegirmadan keyingi summadan). Do'konda 0.
+pub(crate) fn service_charge(db: &Database, after_discount: i64) -> i64 {
+    let f = features(db);
+    if !f.is_cafe() || after_discount <= 0 {
+        return 0;
+    }
+    let ot = current_order_type(&f);
+    f.service_charge_for(after_discount, &ot).max(0)
+}
+
+/// `CheckoutInput.cafe`: kafe rejimida buyurtma turi, izohlar va xizmat haqi; do'konda `None`.
+pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOrderMeta> {
+    let f = features(&st.db);
+    if !f.is_cafe() {
+        return None;
+    }
+    let slot = st.active_slot;
+    let notes = CART.with(|c| c.borrow().notes.get(&slot).cloned().unwrap_or_default());
+    let lines = st
+        .active_cart()
+        .iter()
+        .map(|l| CafeLineMeta {
+            product_id: l.product.id.clone(),
+            qty: l.base_qty(),
+            note: if f.item_notes { notes.get(&l.product.id).cloned().unwrap_or_default() } else { String::new() },
+        })
+        .collect();
+    Some(CafeOrderMeta {
+        order_type: current_order_type(&f),
+        table_label: String::new(),
+        note: String::new(),
+        service_charge_uzs: service_charge(&st.db, after_discount),
+        lines,
+    })
+}
+
+/// `refresh_cart_ui` oxirida: qatorlar izohlari, "Taomlar" / "Xizmat haqi" qatorlari. Do'konda hech narsa qilmaydi.
+pub(crate) fn refresh_cart_side(ui: &MainWindow, st: &AppState, after_discount: i64) {
+    let f = features(&st.db);
+    let g = ui.global::<CafeState>();
+    if !f.is_cafe() {
+        if !g.get_service_text().is_empty() {
+            g.set_service_text("".into());
+        }
+        return;
+    }
+    let slot = st.active_slot;
+    let cart = st.active_cart();
+    let notes: Vec<SharedString> = CART.with(|c| {
+        let mut c = c.borrow_mut();
+        let map = c.notes.entry(slot).or_default();
+        // Savatdan chiqib ketgan taomning izohi unutiladi.
+        map.retain(|pid, _| cart.iter().any(|l| &l.product.id == pid));
+        cart.iter().map(|l| map.get(&l.product.id).cloned().unwrap_or_default().into()).collect()
+    });
+    g.set_line_notes(ModelRc::new(VecModel::from(notes)));
+    let service = service_charge(&st.db, after_discount);
+    g.set_subtotal_text(format!("{} so'm", format_uzs(after_discount)).into());
+    g.set_service_label(format!("Xizmat haqi {}%", f.service_charge_pct).into());
+    g.set_service_text(if service > 0 { format!("{} so'm", format_uzs(service)) } else { String::new() }.into());
+}
+
+/// Chek sloti yopilganda izohlar xaritasini moslaydi: shu slot izohlari o'chadi. `slot_removed` bo'lsa (bir nechta
+/// chek bor edi, slot ro'yxatdan olib tashlandi) keyingi slotlar bittaga chapga suriladi; aks holda yagona chek
+/// faqat tozalangan, boshqa slotlar joyida qoladi.
+fn drop_slot_notes(notes: &mut HashMap<usize, HashMap<String, String>>, slot: usize, slot_removed: bool) {
+    notes.remove(&slot);
+    if slot_removed {
+        let shifted: HashMap<usize, HashMap<String, String>> =
+            notes.drain().map(|(k, v)| (if k > slot { k - 1 } else { k }, v)).collect();
+        *notes = shifted;
+    }
+}
+
+/// Chek sloti yopiladigan HAR yo'lda chaqiriladi (sotuv, "Chekni bekor qilish", savatni tozalash), slot olib
+/// tashlanishidan OLDIN: `carts_before` = o'sha paytdagi cheklar soni (`AppState::finish_active_cart` qoidasi:
+/// > 1 bo'lsa slot o'chiriladi, aks holda tozalanadi). Faqat xotiradagi izohlar — do'konda ular yo'q, inert.
+pub(crate) fn forget_slot_notes(slot: usize, carts_before: usize) {
+    CART.with(|c| {
+        let mut c = c.borrow_mut();
+        drop_slot_notes(&mut c.notes, slot, carts_before > 1);
+        c.note_product = None;
+    });
+}
+
+/// Hamma cheklar yangidan boshlanganda (`AppState::reset_carts`: kirish / smena): eski izohlar qolmaydi.
+pub(crate) fn forget_all_notes() {
+    CART.with(|c| {
+        let mut c = c.borrow_mut();
+        c.notes.clear();
+        c.note_product = None;
+    });
+}
+
+/// Ekrandagi chekning kafe qatorlari: [buyurtma, buyurtma turi, xizmat haqi nomi, xizmat haqi summasi] —
+/// hardware/printer.rs dagi bosma chek bilan bir xil. Kafe ma'lumoti yo'q (do'kon, vozvrat) -> hammasi "".
+fn receipt_cafe_texts(sale: &SaleRecord) -> [String; 4] {
+    let Some(order) = sale.cafe.as_ref() else { return Default::default() };
+    let service = order.service_charge_uzs;
+    let (label, amount) = if service > 0 {
+        (
+            crate::cafe::service_charge_label(service, sale.subtotal_uzs - sale.discount_uzs),
+            format!("{} so'm", format_uzs(service)),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    [format!("BUYURTMA #{}", order.order_no), crate::cafe::order_type_label(&order.order_type).to_string(), label, amount]
+}
+
+/// `populate_receipt_preview` (sotuv cheki) va `populate_shift_report_preview` (`None`) chaqiradi.
+pub(crate) fn fill_receipt_preview(ui: &MainWindow, sale: Option<&SaleRecord>) {
+    let [order, kind, label, amount] = sale.map(receipt_cafe_texts).unwrap_or_default();
+    let g = ui.global::<CafeState>();
+    g.set_receipt_order(order.into());
+    g.set_receipt_order_type(kind.into());
+    g.set_receipt_service_label(label.into());
+    g.set_receipt_service_text(amount.into());
+}
+
+/// "Cheklar" panelidagi chek: (raqamga qo'shimcha " · Buyurtma #N", xizmat haqi summasi). Do'konda ("", "").
+pub(crate) fn receipt_detail_extras(sale: &SaleRecord) -> (String, String) {
+    let Some(order) = sale.cafe.as_ref() else { return (String::new(), String::new()) };
+    let service = if order.service_charge_uzs > 0 { format!("{} so'm", format_uzs(order.service_charge_uzs)) } else { String::new() };
+    (format!(" · Buyurtma #{}", order.order_no), service)
+}
+
+/// Muvaffaqiyatli sotuvdan keyin (`finish_active_cart` dan so'ng): izohlarni tozalaydi, buyurtma raqamini ko'rsatadi
+/// va oshxona chekini fon oqimida chop etadi. Printer xatosi sotuvni bekor qilmaydi — faqat ogohlantirish.
+/// Sotilgan chekning izohlari `finish_active_cart` dan OLDIN [`forget_slot_notes`] bilan olib tashlangan (checkout.rs).
+pub(crate) fn after_sale(ui: &MainWindow, st: &AppState, sale: &SaleRecord) {
+    let f = features(&st.db);
+    if !f.is_cafe() {
+        return;
+    }
+    CART.with(|c| c.borrow_mut().order_type = DINE_IN.to_string());
+    let g = ui.global::<CafeState>();
+    g.set_order_type(DINE_IN.into());
+    // Navbatdagi (kutayotgan) chek faol bo'lishi mumkin: uning izohlari va yangi buyurtma turi bo'yicha xizmat haqi.
+    refresh_cart_ui(ui, st);
+    refresh_menu(ui, st);
+
+    let Some(order) = sale.cafe.clone() else { return };
+    if f.order_numbers {
+        ui.set_done_receipt(
+            format!(
+                "Buyurtma #{} · {} · {}",
+                order.order_no,
+                crate::cafe::order_type_label(&order.order_type),
+                ui.get_done_receipt()
+            )
+            .into(),
+        );
+    }
+    if !f.kitchen_printer {
+        return;
+    }
+    spawn_kitchen_print(ui, st.db.clone(), f, order, st.actor_name(), false);
+}
+
+fn spawn_kitchen_print(ui: &MainWindow, db: Database, f: CafeFeatures, order: CafeOrderRecord, cashier: String, announce_ok: bool) {
+    let ui_weak = ui.as_weak();
+    std::thread::spawn(move || {
+        // Bloklaydi va kitchen_status ni o'zi yozadi.
+        let res = crate::cafe::kitchen::print_kitchen_ticket(&db, &f, &order, &cashier);
+        let printed = res.sent_to_hardware;
+        let order_no = order.order_no;
+        let msg = if res.sent_to_hardware {
+            if !announce_ok {
+                None
+            } else {
+                Some((false, format!("Buyurtma #{} oshxonaga chop etildi", order.order_no)))
+            }
+        } else if !order.lines.iter().any(|l| l.to_kitchen) {
+            // Faqat ichimliklar: oshxona cheki kerak emas.
+            if announce_ok { Some((false, "Bu buyurtmada oshxonaga taom yo'q".to_string())) } else { None }
+        } else {
+            Some((true, format!("Oshxona cheki chiqmadi (#{}): {}. Sotuv saqlandi.", order.order_no, res.message)))
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let g = ui.global::<CafeState>();
+            if printed {
+                g.set_kitchen_error("".into());
+            }
+            if let Some((is_err, text)) = msg {
+                if is_err {
+                    // Qizil belgi keyingi muvaffaqiyatli oshxona chekigacha turadi (toast tez yo'qoladi).
+                    g.set_kitchen_error(format!("Oshxona printeri: xato (#{order_no})").into());
+                }
+                ui.set_toast_is_error(is_err);
+                ui.set_toast_message(text.clone().into());
+                if is_err && ui.get_receipt_print_state() == 1 {
+                    // Mijoz cheki chop etilmoqda: uning holat xabari bu ogohlantirishni bosib ketadi -> keyin qayta.
+                    reshow_after_receipt_print(ui.as_weak(), text, 25);
+                }
+            }
+            if ui.global::<CafeState>().get_orders_open() {
+                ui.global::<CafeState>().invoke_open_orders();
+            }
+        });
+    });
+}
+
+/// Mijoz cheki chop etilayotganda (`receipt_print_state == 1`) oshxona ogohlantirishini chek holat xabaridan
+/// KEYIN qayta ko'rsatadi (har 400 ms tekshiradi, `tries` marta, ~10 s dan oshmaydi).
+fn reshow_after_receipt_print(ui_weak: slint::Weak<MainWindow>, text: String, tries: u32) {
+    slint::Timer::single_shot(Duration::from_millis(400), move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if ui.get_receipt_print_state() == 1 && tries > 0 {
+            reshow_after_receipt_print(ui.as_weak(), text, tries - 1);
+            return;
+        }
+        ui.set_toast_is_error(true);
+        ui.set_toast_message(text.into());
+    });
+}
+
+// ------------------------------------------------------------------ menyu
+
+fn parse_hex(s: &str) -> Option<slint::Color> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(slint::Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+fn palette(i: usize) -> slint::Color {
+    parse_hex(PALETTE[i % PALETTE.len()]).unwrap_or_else(|| slint::Color::from_rgb_u8(0x10, 0xB9, 0x81))
+}
+
+/// Menyu bazadan qayta o'qiladi va UI ga yoziladi.
+fn refresh_menu(ui: &MainWindow, st: &AppState) {
+    let f = features(&st.db);
+    if !f.is_cafe() {
+        return;
+    }
+    let tiles = match st.db.cafe_menu() {
+        Ok(t) => t,
+        Err(err) => {
+            tracing::warn!(error = %err, "Kafe menyusini o'qib bo'lmadi");
+            Vec::new()
+        }
+    };
+    let mut cats: Vec<String> = Vec::new();
+    let cache: Vec<TileCache> = tiles
+        .into_iter()
+        .map(|t| {
+            let ci = match cats.iter().position(|c| c == &t.category) {
+                Some(i) => i,
+                None => {
+                    cats.push(t.category.clone());
+                    cats.len() - 1
+                }
+            };
+            let no_stock_needed = !t.track_stock && f.sell_without_stock;
+            TileCache {
+                tint: parse_hex(&t.tile_color).unwrap_or_else(|| palette(ci)),
+                unavailable: !no_stock_needed && t.stock_qty <= 0,
+                product_id: t.product_id,
+                name: t.name,
+                category: t.category,
+                price: t.sale_price,
+            }
+        })
+        .collect();
+    CART.with(|c| {
+        let mut c = c.borrow_mut();
+        if !c.category.is_empty() && !cats.contains(&c.category) {
+            c.category = ALL_CATEGORIES.to_string();
+        }
+        c.tiles = cache;
+    });
+    render_menu(ui, &cats);
+}
+
+/// Keshdagi menyuni tanlangan kategoriya bo'yicha ko'rsatadi.
+fn render_menu(ui: &MainWindow, cats: &[String]) {
+    let (selected, tiles) = CART.with(|c| {
+        let c = c.borrow();
+        (c.category.clone(), c.tiles.clone())
+    });
+    let mut rows = vec![CafeCategoryRow {
+        name: ALL_CATEGORIES.into(),
+        label: "Hammasi".into(),
+        active: selected.is_empty(),
+        tint: slint::Color::from_rgb_u8(0x8B, 0x97, 0xA8),
+    }];
+    rows.extend(cats.iter().enumerate().map(|(i, name)| CafeCategoryRow {
+        name: name.clone().into(),
+        label: if name.trim().is_empty() { "Boshqa".into() } else { name.clone().into() },
+        active: &selected == name,
+        tint: palette(i),
+    }));
+    let tile_rows: Vec<CafeTileRow> = tiles
+        .iter()
+        .filter(|t| selected.is_empty() || t.category == selected)
+        .map(|t| CafeTileRow {
+            product_id: t.product_id.clone().into(),
+            name: t.name.clone().into(),
+            price_text: format!("{} so'm", format_uzs(t.price)).into(),
+            tint: t.tint,
+            unavailable: t.unavailable,
+        })
+        .collect();
+    let g = ui.global::<CafeState>();
+    g.set_categories(ModelRc::new(VecModel::from(rows)));
+    g.set_tiles(ModelRc::new(VecModel::from(tile_rows)));
+}
+
+fn cached_categories() -> Vec<String> {
+    CART.with(|c| {
+        let mut cats: Vec<String> = Vec::new();
+        for t in &c.borrow().tiles {
+            if !cats.contains(&t.category) {
+                cats.push(t.category.clone());
+            }
+        }
+        cats
+    })
+}
+
+fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
+    let cafe = f.is_cafe();
+    let g = ui.global::<CafeState>();
+    g.set_active(cafe);
+    g.set_menu_grid(cafe && f.menu_grid);
+    g.set_order_types(cafe && f.order_types);
+    g.set_delivery(cafe && f.order_types && f.delivery);
+    g.set_item_notes(cafe && f.item_notes);
+    g.set_order_numbers(cafe && f.order_numbers);
+    if !cafe {
+        g.set_service_text("".into());
+        g.set_line_notes(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+    }
+    if !cafe || !f.kitchen_printer {
+        g.set_kitchen_error("".into());
+    }
+}
+
+// ------------------------------------------------------------------ bugungi buyurtmalar
+
+fn status_view(status: &str) -> (&'static str, i32) {
+    match status {
+        "printed" => ("Chiqdi", 0),
+        "failed" => ("Xato", 2),
+        "skipped" => ("Kerak emas", 3),
+        _ => ("Kutilmoqda", 1),
+    }
+}
+
+fn refresh_orders(ui: &MainWindow, st: &AppState) {
+    let g = ui.global::<CafeState>();
+    match st.db.cafe_orders_today(200) {
+        Ok(list) => {
+            let rows: Vec<CafeOrderRow> = list
+                .into_iter()
+                .map(|o| {
+                    let total = st.db.get_sale_with_items(&o.sale_id).ok().flatten().map(|s| s.total_uzs).unwrap_or(0);
+                    let lines = o
+                        .lines
+                        .iter()
+                        .map(|l| format!("{}× {}", l.qty, l.name))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let (status_text, variant) = status_view(&o.kitchen_status);
+                    CafeOrderRow {
+                        sale_id: o.sale_id.clone().into(),
+                        order_no: format!("#{}", o.order_no).into(),
+                        time_text: format_tashkent_time(&o.created_at, true).into(),
+                        type_text: crate::cafe::order_type_label(&o.order_type).into(),
+                        lines_text: lines.into(),
+                        total_text: format!("{} so'm", format_uzs(total)).into(),
+                        status_text: status_text.into(),
+                        status_variant: variant,
+                    }
+                })
+                .collect();
+            g.set_orders_status("".into());
+            g.set_orders(ModelRc::new(VecModel::from(rows)));
+        }
+        Err(err) => g.set_orders_status(format!("Buyurtmalarni o'qib bo'lmadi: {err}").into()),
+    }
+}
+
+// ------------------------------------------------------------------ sozlash (biznes turi va modullar)
+
+struct ModuleDef {
+    key: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    soon: bool,
+}
+
+const MODULES: [ModuleDef; 11] = [
+    ModuleDef { key: "menu_grid", title: "Menyu tugmalari", detail: "Kassada taomlar plitka ko'rinishida", soon: false },
+    ModuleDef { key: "order_numbers", title: "Buyurtma raqami", detail: "Har kuni 1 dan, chekda katta", soon: false },
+    ModuleDef { key: "order_types", title: "Shu yerda / Olib ketish", detail: "Buyurtma turi tanlovi", soon: false },
+    ModuleDef { key: "delivery", title: "Yetkazib berish", detail: "Buyurtma turiga \"Yetkazish\" qo'shiladi", soon: false },
+    ModuleDef { key: "item_notes", title: "Taomga izoh", detail: "piyozsiz, achchiq, sousiz...", soon: false },
+    ModuleDef { key: "kitchen_printer", title: "Oshxona printeri", detail: "Oshpazga narxsiz chek", soon: false },
+    ModuleDef { key: "sell_without_stock", title: "Qoldiqsiz taomlar", detail: "Taomlar ombor qoldig'isiz sotiladi", soon: false },
+    ModuleDef { key: "modifiers", title: "Modifikatorlar", detail: "Katta / kichik, qo'shimchalar", soon: true },
+    ModuleDef { key: "tables", title: "Stollar va zal", detail: "Stol bo'yicha buyurtma", soon: true },
+    ModuleDef { key: "waiter_app", title: "Ofitsiant telefoni", detail: "Buyurtma telefondan", soon: true },
+    ModuleDef { key: "recipes", title: "Texnik karta", detail: "Retsept bo'yicha xomashyo ayirish", soon: true },
+];
+
+fn module_on(f: &CafeFeatures, key: &str) -> bool {
+    match key {
+        "menu_grid" => f.menu_grid,
+        "order_numbers" => f.order_numbers,
+        "order_types" => f.order_types,
+        "delivery" => f.delivery,
+        "item_notes" => f.item_notes,
+        "kitchen_printer" => f.kitchen_printer,
+        "sell_without_stock" => f.sell_without_stock,
+        "modifiers" => f.modifiers,
+        "tables" => f.tables,
+        "waiter_app" => f.waiter_app,
+        "recipes" => f.recipes,
+        _ => false,
+    }
+}
+
+fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
+    let g = ui.global::<CafeState>();
+    g.set_business_type(f.business_type.clone().into());
+    let rows: Vec<CafeModuleRow> = MODULES
+        .iter()
+        .map(|m| CafeModuleRow {
+            key: m.key.into(),
+            title: m.title.into(),
+            detail: m.detail.into(),
+            on: !m.soon && module_on(f, m.key),
+            soon: m.soon,
+        })
+        .collect();
+    g.set_modules(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Saqlangan sozlamalarni sozlash oynasiga yuklaydi.
+fn load_setup(ui: &MainWindow, db: &Database) {
+    let f = features(db);
+    let g = ui.global::<CafeState>();
+    g.set_kitchen_printer(f.kitchen_printer_name.clone().into());
+    g.set_kitchen_copies(f.kitchen_copies.clamp(1, 3) as i32);
+    g.set_service_pct(f.service_charge_pct.min(30) as i32);
+    g.set_service_dine_in_only(f.service_charge_dine_in_only);
+    g.set_setup_status("".into());
+    g.set_setup_status_error(false);
+    render_draft(ui, &f);
+    DRAFT.with(|d| *d.borrow_mut() = Some(f));
+}
+
+fn draft() -> CafeFeatures {
+    DRAFT.with(|d| d.borrow().clone()).unwrap_or_default()
+}
+
+fn set_setup_status(ui: &MainWindow, msg: &str, is_error: bool) {
+    let g = ui.global::<CafeState>();
+    g.set_setup_status_error(is_error);
+    g.set_setup_status(msg.into());
+}
+
+/// Ekrandagi printer / nusxa / xizmat haqi maydonlarini qoralamaga yozadi.
+fn draft_with_fields(ui: &MainWindow) -> CafeFeatures {
+    let g = ui.global::<CafeState>();
+    let mut f = draft();
+    f.kitchen_printer_name = g.get_kitchen_printer().trim().to_string();
+    f.kitchen_copies = g.get_kitchen_copies().clamp(1, 3) as u32;
+    f.service_charge_pct = g.get_service_pct().clamp(0, 30) as u32;
+    f.service_charge_dine_in_only = g.get_service_dine_in_only();
+    f
+}
+
+fn sample_kitchen_order() -> CafeOrderRecord {
+    let now = crate::db::now_iso();
+    CafeOrderRecord {
+        id: "test".into(),
+        sale_id: "test".into(),
+        order_no: 0,
+        order_day: now.chars().take(10).collect(),
+        order_type: TAKEAWAY.into(),
+        table_label: String::new(),
+        note: "Test chek".into(),
+        service_charge_uzs: 0,
+        kitchen_status: "pending".into(),
+        created_at: now,
+        lines: vec![
+            CafeOrderLine { product_id: "test-1".into(), name: "Lavash (test)".into(), qty: 2, note: "piyozsiz".into(), to_kitchen: true },
+            CafeOrderLine { product_id: "test-2".into(), name: "Hot-dog (test)".into(), qty: 1, note: String::new(), to_kitchen: true },
+        ],
+    }
+}
+
+// ------------------------------------------------------------------ ro'yxatdan o'tkazish
+
+pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    {
+        let st = state.borrow();
+        let f = features(&st.db);
+        apply_features_to_ui(ui, &f);
+        // Birinchi ishga tushish: sozlama hali yo'q -> egasiga bir marta taklif qilinadi ("Keyinroq" = do'kon).
+        let missing = match st.db.get_setting("cafe_features") {
+            Ok(None) => true,
+            Ok(Some(s)) => s.trim().is_empty(),
+            Err(_) => false,
+        };
+        if missing {
+            load_setup(ui, &st.db);
+        }
+        ui.global::<CafeState>().set_first_run(missing);
+        refresh_menu(ui, &st);
+    }
+
+    macro_rules! on {
+        ($setter:ident, |$ui:ident, $st:ident $(, $arg:ident)*| $body:block) => {{
+            let ui_weak = ui.as_weak();
+            let st_rc = Rc::clone(state);
+            ui.global::<CafeState>().$setter(move |$($arg),*| {
+                let Some($ui) = ui_weak.upgrade() else { return };
+                let Ok(mut $st) = st_rc.try_borrow_mut() else { return };
+                $st.touch_activity();
+                $body
+            });
+        }};
+    }
+
+    // Menyu ekrani ochilganda (init) chaqiriladi. Boshqa joyda holat band bo'lsa, keyingi aylanishda qayta urinadi.
+    {
+        let ui_weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<CafeState>().on_reload_menu(move || {
+            let ui_weak = ui_weak.clone();
+            let st_rc = Rc::clone(&st_rc);
+            slint::Timer::single_shot(Duration::from_millis(0), move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Ok(st) = st_rc.try_borrow() else { return };
+                refresh_menu(&ui, &st);
+                refresh_cart_side(&ui, &st, {
+                    let subtotal = st.subtotal();
+                    subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal)
+                });
+            });
+        });
+    }
+
+    on!(on_select_category, |ui, st, name| {
+        let _ = &mut st;
+        CART.with(|c| c.borrow_mut().category = name.to_string());
+        render_menu(&ui, &cached_categories());
+    });
+
+    // Plitka = mavjud "savatga qo'shish" yo'li (skaner / qidiruv bilan bir xil qoidalar).
+    on!(on_tile_clicked, |ui, st, product_id| {
+        if !license::current_state(&st.db).allows_sales() {
+            ui.set_license_modal_open(true);
+            set_toast(&ui, &mut st, "Litsenziya kerak — savdo vaqtincha bloklangan", true);
+            return;
+        }
+        let product = match st.db.get_product_by_id(&product_id) {
+            Ok(p) if p.is_active => p,
+            _ => {
+                set_toast(&ui, &mut st, "Taom topilmadi yoki o'chirilgan", true);
+                return;
+            }
+        };
+        add_matched_product_to_cart(
+            &ui,
+            &mut st,
+            crate::db::products::ScanMatch { product, matched_pack_barcode: false },
+            None,
+        );
+    });
+
+    on!(on_set_order_type, |ui, st, kind| {
+        let kind = match kind.as_str() {
+            TAKEAWAY => TAKEAWAY,
+            DELIVERY => DELIVERY,
+            _ => DINE_IN,
+        };
+        CART.with(|c| c.borrow_mut().order_type = kind.to_string());
+        ui.global::<CafeState>().set_order_type(kind.into());
+        // Xizmat haqi "faqat Shu yerda" bo'lishi mumkin: jami qayta hisoblanadi.
+        refresh_cart_ui(&ui, &st);
+    });
+
+    on!(on_open_note, |ui, st, idx| {
+        let Some(line) = usize::try_from(idx).ok().and_then(|i| st.active_cart().get(i)).cloned() else { return };
+        let slot = st.active_slot;
+        let note = CART.with(|c| {
+            let mut c = c.borrow_mut();
+            c.note_product = Some(line.product.id.clone());
+            c.notes.get(&slot).and_then(|m| m.get(&line.product.id)).cloned().unwrap_or_default()
+        });
+        let g = ui.global::<CafeState>();
+        g.set_note_title(line.product.name.into());
+        g.set_note_text(note.into());
+        g.set_note_open(true);
+    });
+
+    on!(on_note_chip, |ui, st, chip| {
+        let _ = &mut st;
+        let g = ui.global::<CafeState>();
+        let chip = chip.trim().to_string();
+        let mut parts: Vec<String> = g
+            .get_note_text()
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if let Some(pos) = parts.iter().position(|p| p.eq_ignore_ascii_case(&chip)) {
+            parts.remove(pos);
+        } else {
+            parts.push(chip);
+        }
+        g.set_note_text(parts.join(", ").into());
+    });
+
+    on!(on_save_note, |ui, st| {
+        let g = ui.global::<CafeState>();
+        let text: String = g.get_note_text().trim().chars().take(NOTE_MAX_CHARS).collect();
+        let slot = st.active_slot;
+        CART.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some(pid) = c.note_product.take() {
+                let map = c.notes.entry(slot).or_default();
+                if text.is_empty() {
+                    map.remove(&pid);
+                } else {
+                    map.insert(pid, text);
+                }
+            }
+        });
+        g.set_note_open(false);
+        ui.set_keyboard_open(false);
+        refresh_cart_ui(&ui, &st);
+    });
+
+    on!(on_cancel_note, |ui, st| {
+        let _ = &mut st;
+        CART.with(|c| c.borrow_mut().note_product = None);
+        ui.global::<CafeState>().set_note_open(false);
+        ui.set_keyboard_open(false);
+    });
+
+    on!(on_open_orders, |ui, st| {
+        refresh_orders(&ui, &st);
+        ui.global::<CafeState>().set_orders_open(true);
+    });
+
+    on!(on_reprint_kitchen, |ui, st, sale_id| {
+        let f = features(&st.db);
+        if !f.kitchen_printer || f.kitchen_printer_name.trim().is_empty() {
+            set_toast(&ui, &mut st, "Oshxona printeri sozlanmagan (Ombor > Sozlamalar > Biznes turi)", true);
+            return;
+        }
+        match st.db.cafe_order_by_sale(&sale_id) {
+            Ok(Some(order)) => {
+                set_toast(&ui, &mut st, &format!("Buyurtma #{} oshxonaga yuborilmoqda...", order.order_no), false);
+                let cashier = st.actor_name();
+                spawn_kitchen_print(&ui, st.db.clone(), f, order, cashier, true);
+            }
+            Ok(None) => set_toast(&ui, &mut st, "Buyurtma topilmadi", true),
+            Err(err) => set_toast(&ui, &mut st, &format!("Buyurtmani o'qib bo'lmadi: {err}"), true),
+        }
+    });
+
+    on!(on_open_setup, |ui, st| {
+        load_setup(&ui, &st.db);
+        ui.global::<CafeState>().set_setup_open(true);
+    });
+
+    on!(on_choose_preset, |ui, st, kind| {
+        let _ = &mut st;
+        let kind = match kind.as_str() {
+            "fastfood" => "fastfood",
+            "cafe" => "cafe",
+            _ => "shop",
+        };
+        // Printer nomi va nusxa soni presetda ham saqlanib qoladi.
+        let typed = draft_with_fields(&ui);
+        let mut f = CafeFeatures::preset(kind);
+        f.kitchen_printer_name = typed.kitchen_printer_name;
+        f.kitchen_copies = typed.kitchen_copies;
+        let g = ui.global::<CafeState>();
+        g.set_service_pct(f.service_charge_pct.min(30) as i32);
+        g.set_service_dine_in_only(f.service_charge_dine_in_only);
+        render_draft(&ui, &f);
+        DRAFT.with(|d| *d.borrow_mut() = Some(f));
+        set_setup_status(&ui, "", false);
+    });
+
+    on!(on_toggle_module, |ui, st, key| {
+        let _ = &mut st;
+        let mut f = draft_with_fields(&ui);
+        if !f.is_cafe() {
+            set_setup_status(&ui, "Avval biznes turini tanlang: Fast-food yoki Kafe", true);
+            return;
+        }
+        match key.as_str() {
+            "menu_grid" => f.menu_grid = !f.menu_grid,
+            "order_numbers" => f.order_numbers = !f.order_numbers,
+            "order_types" => {
+                f.order_types = !f.order_types;
+                if !f.order_types {
+                    f.delivery = false;
+                }
+            }
+            "delivery" => {
+                f.delivery = !f.delivery;
+                if f.delivery {
+                    f.order_types = true;
+                }
+            }
+            "item_notes" => f.item_notes = !f.item_notes,
+            "kitchen_printer" => f.kitchen_printer = !f.kitchen_printer,
+            "sell_without_stock" => f.sell_without_stock = !f.sell_without_stock,
+            _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
+        }
+        render_draft(&ui, &f);
+        DRAFT.with(|d| *d.borrow_mut() = Some(f));
+        set_setup_status(&ui, "", false);
+    });
+
+    on!(on_save_setup, |ui, st| {
+        let f = draft_with_fields(&ui);
+        if f.is_cafe() && f.kitchen_printer && f.kitchen_printer_name.is_empty() {
+            set_setup_status(&ui, "Oshxona printerining nomini kiriting yoki ro'yxatdan tanlang", true);
+            return;
+        }
+        match f.save(&st.db) {
+            Ok(()) => {
+                forget_features_cache();
+                let saved = features(&st.db);
+                apply_features_to_ui(&ui, &saved);
+                let g = ui.global::<CafeState>();
+                g.set_first_run(false);
+                g.set_setup_open(false);
+                ui.set_keyboard_open(false);
+                refresh_menu(&ui, &st);
+                refresh_cart_ui(&ui, &st);
+                let label = match saved.business_type.as_str() {
+                    "fastfood" => "Fast-food",
+                    "cafe" => "Kafe",
+                    _ => "Do'kon",
+                };
+                set_toast(&ui, &mut st, &format!("Saqlandi: {label} rejimi"), false);
+            }
+            Err(msg) => set_setup_status(&ui, &msg, true),
+        }
+    });
+
+    on!(on_setup_later, |ui, st| {
+        // "Keyinroq" = do'kon. Sozlama yozilgach taklif boshqa chiqmaydi.
+        if let Err(msg) = CafeFeatures::default().save(&st.db) {
+            tracing::warn!(error = %msg, "Biznes turini saqlab bo'lmadi");
+        }
+        forget_features_cache();
+        let f = features(&st.db);
+        apply_features_to_ui(&ui, &f);
+        let g = ui.global::<CafeState>();
+        g.set_first_run(false);
+        g.set_setup_open(false);
+        ui.set_keyboard_open(false);
+    });
+
+    on!(on_test_kitchen, |ui, st| {
+        let name = ui.global::<CafeState>().get_kitchen_printer().trim().to_string();
+        if name.is_empty() {
+            set_setup_status(&ui, "Avval oshxona printerini tanlang", true);
+            return;
+        }
+        let store = st
+            .db
+            .get_setting("store_name")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Bari Biz!".to_string());
+        // Haqiqiy oshxona cheki bilan bir xil: printer_language = tspl bo'lsa TSPL, aks holda ESC/POS; va doim nomli
+        // printer navbati orqali (USB-direct yo'li mijoz cheki printeriga yozardi).
+        let bytes = crate::cafe::kitchen::kitchen_ticket_bytes(&st.db, &store, &sample_kitchen_order(), "Test", 1);
+        set_setup_status(&ui, &format!("Oshxona test cheki yuborilmoqda ({name})..."), false);
+        let ui_weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let res = crate::hardware::printer::send_raw_to_named_printer(&name, &bytes);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    if res.sent_to_hardware {
+                        set_setup_status(&ui, "Oshxona test cheki chiqarildi", false);
+                    } else {
+                        set_setup_status(&ui, "Printer ulanmagan yoki nomi noto'g'ri — chek chiqmadi", true);
+                    }
+                }
+            });
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Notes = HashMap<usize, HashMap<String, String>>;
+
+    fn notes(slots: &[(usize, &str)]) -> Notes {
+        slots
+            .iter()
+            .map(|(slot, note)| (*slot, HashMap::from([("lavash".to_string(), note.to_string())])))
+            .collect()
+    }
+
+    fn note_of(n: &Notes, slot: usize) -> Option<&str> {
+        n.get(&slot).and_then(|m| m.get("lavash")).map(String::as_str)
+    }
+
+    #[test]
+    fn closing_a_held_receipt_shifts_the_notes_of_the_later_ones() {
+        // Three receipts; the middle one (slot 1) is cancelled / sold -> slot 2 becomes slot 1.
+        let mut n = notes(&[(0, "piyozsiz"), (1, "achchiq"), (2, "sousiz")]);
+        drop_slot_notes(&mut n, 1, true);
+        assert_eq!(note_of(&n, 0), Some("piyozsiz"));
+        assert_eq!(note_of(&n, 1), Some("sousiz"), "the next receipt keeps ITS note, not the cancelled one");
+        assert_eq!(note_of(&n, 2), None);
+
+        // The only receipt is cleared in place: its notes go, nothing shifts.
+        let mut n = notes(&[(0, "piyozsiz")]);
+        drop_slot_notes(&mut n, 0, false);
+        assert!(n.is_empty());
+
+        // Last slot removed: earlier slots untouched.
+        let mut n = notes(&[(0, "piyozsiz"), (1, "achchiq")]);
+        drop_slot_notes(&mut n, 1, true);
+        assert_eq!((note_of(&n, 0), note_of(&n, 1)), (Some("piyozsiz"), None));
+    }
+
+    #[test]
+    fn slot_hooks_update_the_ui_thread_note_store() {
+        CART.with(|c| c.borrow_mut().notes = notes(&[(0, "a"), (1, "b"), (2, "c")]));
+        forget_slot_notes(0, 3);
+        CART.with(|c| {
+            let c = c.borrow();
+            assert_eq!((note_of(&c.notes, 0), note_of(&c.notes, 1), note_of(&c.notes, 2)), (Some("b"), Some("c"), None));
+        });
+        forget_all_notes();
+        CART.with(|c| assert!(c.borrow().notes.is_empty()));
+    }
+
+    fn sale(cafe: Option<CafeOrderRecord>) -> SaleRecord {
+        SaleRecord {
+            id: "s1".into(), receipt_number: 7, shift_id: String::new(), cashier_name: "k".into(),
+            payment_method: crate::db::sales::PaymentMethod::Cash, customer_name: String::new(),
+            subtotal_uzs: 32_000, discount_uzs: 2_000, total_uzs: 33_000, paid_uzs: 33_000, change_uzs: 0,
+            cash_uzs: 33_000, card_uzs: 0, debt_uzs: 0, total_cost_uzs: 0, net_profit_uzs: 0, is_refund: false,
+            created_at: crate::db::now_iso(), items: vec![], kassa_no: 0, cafe,
+        }
+    }
+
+    fn order(service: i64) -> CafeOrderRecord {
+        CafeOrderRecord {
+            id: "o1".into(), sale_id: "s1".into(), order_no: 12, order_day: "2026-12-26".into(),
+            order_type: TAKEAWAY.into(), table_label: String::new(), note: String::new(),
+            service_charge_uzs: service, kitchen_status: "pending".into(), created_at: crate::db::now_iso(), lines: vec![],
+        }
+    }
+
+    #[test]
+    fn on_screen_receipt_shows_order_and_service_charge_only_for_cafe_sales() {
+        let shop: [String; 4] = Default::default();
+        assert_eq!(receipt_cafe_texts(&sale(None)), shop);
+        assert_eq!(receipt_detail_extras(&sale(None)), (String::new(), String::new()));
+
+        let [order_text, kind, label, amount] = receipt_cafe_texts(&sale(Some(order(3_000))));
+        assert_eq!(order_text, "BUYURTMA #12");
+        assert_eq!(kind, "OLIB KETISH");
+        // Base = 32 000 - 2 000 = 30 000 -> 10 %, as on the printed receipt.
+        assert_eq!(label, "Xizmat haqi 10%");
+        assert_eq!(amount, format!("{} so'm", format_uzs(3_000)));
+        assert_eq!(receipt_detail_extras(&sale(Some(order(3_000)))).0, " · Buyurtma #12");
+
+        let [_, _, label, amount] = receipt_cafe_texts(&sale(Some(order(0))));
+        assert!(label.is_empty() && amount.is_empty(), "no service charge -> no line");
+    }
+}

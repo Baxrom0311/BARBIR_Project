@@ -170,8 +170,8 @@ impl Database {
                                       ELSE MAX(0, stock_qty) * cost_price END), 0),
                     COALESCE(SUM(CASE WHEN is_weighed = 1 THEN (MAX(0, stock_qty) * sale_price + 500) / 1000
                                       ELSE MAX(0, stock_qty) * sale_price END), 0),
-                    COALESCE(SUM(CASE WHEN stock_qty > 0 AND stock_qty <= min_stock_qty THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN stock_qty <= 0 THEN 1 ELSE 0 END), 0)
+                    COALESCE(SUM(CASE WHEN track_stock = 1 AND stock_qty > 0 AND stock_qty <= min_stock_qty THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN track_stock = 1 AND stock_qty <= 0 THEN 1 ELSE 0 END), 0)
                  FROM products WHERE is_active = 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
@@ -751,7 +751,7 @@ impl Database {
                                   JOIN sales s ON s.id = si.sale_id
                                   WHERE si.product_id = p.id AND s.is_refund = 0 AND s.created_at >= ?1), 0)
                  FROM products p
-                 WHERE p.is_active = 1
+                 WHERE p.is_active = 1 AND p.track_stock = 1
                  ORDER BY p.name COLLATE NOCASE",
             )?;
             let rows = stmt

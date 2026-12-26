@@ -47,6 +47,10 @@ class _DeliverySessionScreenState extends State<DeliverySessionScreen> {
 
   /// Adds one blok (or one dona for a product without a pack) of [p]; same product again adds on.
   ScanFeedback _addProduct(Product p) {
+    if (p.isDish) {
+      // Cafe dish: sold without stock, nothing to receive.
+      return ScanFeedback("${p.name}: taom (qoldiqsiz), kirim qilinmaydi", ok: false);
+    }
     if (p.isWeighed) {
       return ScanFeedback(
         "${p.name}: o'lchanadigan tovar, Ombor ro'yxatidan alohida kirim qiling",
@@ -293,7 +297,7 @@ class _DeliverySessionScreenState extends State<DeliverySessionScreen> {
     final matches = query.isEmpty
         ? const <Product>[]
         : _c.products
-              .where((p) => p.isActive && p.matchesQuery(query))
+              .where((p) => p.isActive && p.trackStock && p.matchesQuery(query))
               .take(8)
               .toList();
     final lines = _session.lines;

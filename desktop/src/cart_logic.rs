@@ -32,7 +32,12 @@ pub(crate) fn sync_carts_with_live_db(state: &mut AppState) -> bool {
                 line.sold_as_pack = false;
             }
             let used = *used_per_product.get(&line.product.id).unwrap_or(&0);
-            let avail = (line.product.stock_qty - used).max(0);
+            // Kafe: qoldiqsiz taom (track_stock = 0) qoldiqqa qisqartirilmaydi. Do'konda doim false.
+            let avail = if crate::callbacks::cafe::stockless(&state.db, &line.product.id) {
+                i64::MAX
+            } else {
+                (line.product.stock_qty - used).max(0)
+            };
             if line.base_qty() > avail {
                 adjusted = true;
                 if avail <= 0 {
@@ -83,7 +88,13 @@ pub(crate) fn cart_drift(db: &Database, cart: &[CartLine]) -> usize {
             line.qty
         };
         let already = *used.get(&live.id).unwrap_or(&0);
-        let avail = (live.stock_qty - already).max(0);
+        // Kafe: qoldiqsiz taom (track_stock = 0) qoldiq bo'yicha hech qachon "o'zgargan" hisoblanmaydi (do'konda doim false),
+        // aks holda checkout har bosishda savatni "yangilab" sotuvni to'xtatib qo'yardi.
+        let avail = if crate::callbacks::cafe::stockless(db, &live.id) {
+            i64::MAX
+        } else {
+            (live.stock_qty - already).max(0)
+        };
         let price_changed = live.sale_price != line.product.sale_price
             || live.effective_pack_sale_price() != line.product.effective_pack_sale_price();
         if as_pack != line.sold_as_pack || base > avail || price_changed {
@@ -157,10 +168,22 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
         set_toast(ui, state, &format!("Tovar topilmadi: {}", parsed.barcode), true);
         return;
     };
+    add_matched_product_to_cart(ui, state, scan_match, parsed.marking_code);
+}
+
+/// Adds a found product to the active cart (scanner / search / kafe menu tile): weight dialog, stock checks, merge.
+pub(crate) fn add_matched_product_to_cart(
+    ui: &MainWindow,
+    state: &mut AppState,
+    scan_match: crate::db::products::ScanMatch,
+    marking_code: Option<String>,
+) {
+    // Kafe: qoldiqsiz taom (track_stock = 0) qoldiq tekshiruvisiz qo'shiladi. Do'konda doim false.
+    let stockless = crate::callbacks::cafe::stockless(&state.db, &scan_match.product.id);
 
     // Weighed goods: ask for the weight instead of adding one piece.
     if scan_match.product.is_weighed {
-        if scan_match.product.stock_qty <= 0 {
+        if !stockless && scan_match.product.stock_qty <= 0 {
             set_toast(
                 ui,
                 state,
@@ -181,7 +204,7 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
         1
     };
     let already_in_cart = cart_base_qty_for_product(state.active_cart(), &scan_match.product.id);
-    if live_stock <= 0 {
+    if !stockless && live_stock <= 0 {
         set_toast(
             ui,
             state,
@@ -190,7 +213,7 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
         );
         return;
     }
-    if already_in_cart.saturating_add(add_base) > live_stock {
+    if !stockless && already_in_cart.saturating_add(add_base) > live_stock {
         set_toast(
             ui,
             state,
@@ -214,7 +237,7 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
 
     let cart = state.active_cart_mut();
     // If DataMatrix marking code is present, keep as separate line so each serial is tracked
-    if parsed.marking_code.is_none() {
+    if marking_code.is_none() {
         if let Some(pos) = cart
             .iter()
             .position(|l| l.product.id == scan_match.product.id && l.sold_as_pack == sold_as_pack && l.marking_code.is_none())
@@ -231,7 +254,7 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
         product: scan_match.product,
         sold_as_pack,
         qty: 1,
-        marking_code: parsed.marking_code,
+        marking_code,
     });
     state.last_scanned_idx = Some(cart.len().saturating_sub(1));
     refresh_cart_ui(ui, state);
@@ -244,6 +267,18 @@ pub(crate) fn apply_weight(
     target: &WeightTarget,
     live: &Product,
     grams: i64,
+) -> Result<usize, String> {
+    apply_weight_checked(cart, target, live, grams, true)
+}
+
+/// [`apply_weight`] with the stock limit optional: `check_stock = false` for a cafe stockless dish
+/// (`callbacks::cafe::stockless`, e.g. "Shashlik 1 kg" sold by weight without warehouse stock). Shops always check.
+pub(crate) fn apply_weight_checked(
+    cart: &mut Vec<CartLine>,
+    target: &WeightTarget,
+    live: &Product,
+    grams: i64,
+    check_stock: bool,
 ) -> Result<usize, String> {
     if !live.is_weighed {
         return Err(format!("{} tarozida tortiladigan tovar emas", live.name));
@@ -273,7 +308,7 @@ pub(crate) fn apply_weight(
         .filter(|(i, l)| l.product.id == live.id && Some(*i) != edited)
         .map(|(_, l)| l.base_qty())
         .fold(0i64, i64::saturating_add);
-    if others.saturating_add(grams) > live.stock_qty {
+    if check_stock && others.saturating_add(grams) > live.stock_qty {
         return Err(format!(
             "Omborda faqat {} bor: {} (savatda: {})",
             crate::weight::format_qty_stock(live.stock_qty, live.unit_code()),
@@ -338,7 +373,12 @@ pub(crate) fn open_weight_dialog(ui: &MainWindow, state: &mut AppState, product:
     ui.set_weight_title(product.name.clone().into());
     ui.set_weight_unit(product.unit_code().into());
     ui.set_weight_price_text(format!("{} so'm / {}", format_uzs(product.sale_price), product.unit_code()).into());
-    ui.set_weight_stock_text(format!("Omborda: {}", crate::weight::format_qty_stock(product.stock_qty, product.unit_code())).into());
+    let stock_text = if crate::callbacks::cafe::stockless(&state.db, &product.id) {
+        "Qoldiqsiz taom".to_string()
+    } else {
+        format!("Omborda: {}", crate::weight::format_qty_stock(product.stock_qty, product.unit_code()))
+    };
+    ui.set_weight_stock_text(stock_text.into());
     ui.set_weight_input(if initial_grams > 0 { crate::weight::kg_edit_text(initial_grams) } else { String::new() }.into());
     ui.set_weight_error("".into());
     refresh_weight_dialog(ui, state);
@@ -380,7 +420,9 @@ pub(crate) fn confirm_weight_dialog(ui: &MainWindow, state: &mut AppState) {
         ui.set_weight_error("Tovar topilmadi".into());
         return;
     };
-    let result = apply_weight(state.active_cart_mut(), &target, &live, grams);
+    // Kafe: qoldiqsiz taom (track_stock = 0) vazni qoldiq bilan cheklanmaydi. Do'konda doim false.
+    let stockless = crate::callbacks::cafe::stockless(&state.db, &live.id);
+    let result = apply_weight_checked(state.active_cart_mut(), &target, &live, grams, !stockless);
     match result {
         Ok(idx) => {
             state.last_scanned_idx = Some(idx);
@@ -419,7 +461,8 @@ fn add_scale_label_to_cart(ui: &MainWindow, state: &mut AppState, label: crate::
         return;
     }
     let target = WeightTarget::NewLine { product_id: product.id.clone() };
-    match apply_weight(state.active_cart_mut(), &target, &product, label.grams) {
+    let stockless = crate::callbacks::cafe::stockless(&state.db, &product.id);
+    match apply_weight_checked(state.active_cart_mut(), &target, &product, label.grams, !stockless) {
         Ok(idx) => {
             state.last_scanned_idx = Some(idx);
             ui.set_last_scanned_name(product.name.clone().into());
@@ -517,6 +560,20 @@ mod tests {
         // Absurd weight/price combos are rejected, never wrapped.
         let gold = product("g", true, crate::weight::MAX_WEIGHT_G, i64::MAX);
         assert!(apply_weight(&mut cart, &new_line("g"), &gold, 5_000).is_err());
+    }
+
+    #[test]
+    fn a_stockless_weighed_dish_skips_only_the_stock_limit() {
+        // "Shashlik 1 kg": weighed, no warehouse stock (cafe `track_stock = 0`).
+        let shashlik = product("s", true, 0, 120_000);
+        let mut cart: Vec<CartLine> = Vec::new();
+        assert!(apply_weight(&mut cart, &new_line("s"), &shashlik, 500).is_err(), "shops keep the stock limit");
+        assert_eq!(apply_weight_checked(&mut cart, &new_line("s"), &shashlik, 500, false), Ok(0));
+        assert_eq!(apply_weight_checked(&mut cart, &WeightTarget::EditLine { index: 0 }, &shashlik, 1_500, false), Ok(0));
+        assert_eq!((cart[0].qty, cart[0].line_total()), (1_500, 180_000));
+        // The other rules still apply.
+        assert!(apply_weight_checked(&mut cart, &new_line("s"), &shashlik, 0, false).is_err());
+        assert!(apply_weight_checked(&mut cart, &new_line("s"), &shashlik, crate::weight::MAX_WEIGHT_G + 1, false).is_err());
     }
 
     #[test]

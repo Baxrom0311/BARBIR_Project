@@ -163,6 +163,8 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("GET /api/v1/shifts/summary", a.requireAuth(a.handleShiftsSummary))
 	mux.HandleFunc("GET /api/v1/shifts/{id}", a.requireAuth(a.handleGetShift))
 	mux.HandleFunc("POST /api/v1/shifts/{id}/accept", a.requireAuth(a.handleAcceptShift))
+	mux.HandleFunc("GET /api/v1/shop/features", a.requireAuth(a.handleGetShopFeatures))
+	mux.HandleFunc("PUT /api/v1/shop/features", a.requireAuth(a.handlePutShopFeatures))
 
 	// Licensing: public (the POS has no token before activation) but IP rate-limited; admin needs LICENSE_ADMIN_TOKEN.
 	mux.HandleFunc("POST /api/v1/license/trial", a.handleLicenseTrial)

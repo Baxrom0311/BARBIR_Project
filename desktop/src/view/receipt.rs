@@ -171,6 +171,8 @@ pub(crate) fn populate_receipt_preview(ui: &MainWindow, store_name: &str, store_
         .into(),
     );
     ui.set_receipt_is_refund(sale.is_refund);
+    // Kafe: "BUYURTMA #N", buyurtma turi va "Xizmat haqi N%" (bosma chek bilan bir xil); do'kon chekida bo'sh.
+    crate::callbacks::cafe::fill_receipt_preview(ui, Some(sale));
 }
 
 /// Called right after a sale: fiscalizes it (even if it is never printed), shows the receipt in the
@@ -366,6 +368,7 @@ pub(crate) fn populate_shift_report_preview(
     ui.set_receipt_paid(format!("{} so'm", format_uzs(shift.actual_cash.unwrap_or(shift.expected_cash))).into());
     ui.set_receipt_change("".into());
     ui.set_receipt_is_refund(is_z_report);
+    crate::callbacks::cafe::fill_receipt_preview(ui, None);
 }
 
 pub(crate) fn start_synchronized_shift_report_print(

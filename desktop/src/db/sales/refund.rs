@@ -265,7 +265,7 @@ impl Database {
                     ],
                 )?;
                 tx.execute(
-                    "UPDATE products SET stock_qty = stock_qty + ?1 WHERE id = ?2",
+                    "UPDATE products SET stock_qty = stock_qty + ?1 WHERE id = ?2 AND track_stock = 1",
                     params![item.base_qty, item.product_id],
                 )?;
                 if let Some(code) = &item.marking_code {
@@ -360,6 +360,7 @@ impl Database {
                 created_at: now,
                 items: orig_items,
                 kassa_no,
+                cafe: None,
             };
 
             crate::db::remote::enqueue_sale_approved(&tx, &record, Some(approver.as_str()))?;

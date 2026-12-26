@@ -1,0 +1,396 @@
+// "Biznes turi va modullar" (V2): Do'kon / Fast-food / Kafe tanlovi, modullar, oshxona printeri, xizmat haqi.
+// Ombor > Sozlamalar > Kassa va printer dan ochiladi; birinchi ishga tushishda (sozlama yo'q) egasiga bir marta taklif qilinadi.
+import { Theme, ReceiptCfg } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { CafeState } from "cafe_state.slint";
+
+component TypeCard inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> on: false;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: 96px;
+    border-radius: 14px;
+    background: root.on ? Theme.k-green-soft : Theme.k-key-bg;
+    border-width: root.on ? 2.5px : 1.5px;
+    border-color: root.on ? Theme.k-green : Theme.k-border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 11px;
+                border-width: 2px;
+                border-color: root.on ? Theme.k-green : Theme.k-muted;
+                if root.on: Rectangle { x: 5px; y: 5px; width: 12px; height: 12px; border-radius: 6px; background: Theme.k-green; }
+            }
+            Text { text: root.title; font-size: 18px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+        }
+        Text { text: root.detail; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in property <bool> on: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 52px;
+    height: 30px;
+    border-radius: 15px;
+    opacity: root.enabled ? 1.0 : 0.4;
+    background: root.on ? Theme.k-green : (Theme.dark-mode ? #3F3F4A : #CBD2DC);
+    TouchArea { x: -6px; y: -9px; width: parent.width + 12px; height: parent.height + 18px; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: #FFFFFF;
+    }
+}
+
+component Stepper inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    callback minus();
+    callback plus();
+    spacing: 4px;
+    Text { text: root.label; font-size: 11px; font-weight: 700; color: Theme.k-muted; overflow: elide; }
+    HorizontalLayout {
+        height: 48px;
+        spacing: 6px;
+        Rectangle {
+            width: 48px;
+            border-radius: 12px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border;
+            TouchArea { mouse-cursor: pointer; clicked => { root.minus(); } }
+            Rectangle { width: 14px; height: 2.5px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; background: Theme.k-text; }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 12px;
+            background: Theme.k-field-bg;
+            Text { text: root.value; font-size: 18px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Rectangle {
+            width: 48px;
+            border-radius: 12px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border;
+            TouchArea { mouse-cursor: pointer; clicked => { root.plus(); } }
+            Text { text: "+"; font-size: 22px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked();
+    height: 48px;
+    border-radius: 12px;
+    background: root.primary ? Theme.k-green : Theme.k-key-bg;
+    border-width: root.primary ? 0px : 1.5px;
+    border-color: Theme.k-border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text {
+        text: root.label;
+        font-size: 14px;
+        font-weight: 800;
+        color: root.primary ? #FFFFFF : Theme.k-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component CafeSetup inherits Rectangle {
+    callback request-keyboard();
+
+    background: #131B26A6;
+    TouchArea { }
+
+    Rectangle {
+        width: Math.min(920px, parent.width - 24px);
+        height: Math.min(700px, parent.height - 16px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 18px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #131B2666;
+        clip: true;
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            // sarlavha
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Biznes turi va modullar"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                    Text {
+                        text: CafeState.first-run
+                            ? "Dastur qaysi biznes uchun? Keyin Ombor > Sozlamalar > Kassa va printer bo'limida o'zgartirish mumkin."
+                            : "Kerakli modullarni yoqing. Do'kon rejimida kassa avvalgidek ishlaydi.";
+                        font-size: 12px;
+                        color: Theme.k-muted;
+                        wrap: word-wrap;
+                    }
+                }
+                if !CafeState.first-run: Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: Theme.k-field-bg;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.setup-open = false; } }
+                    Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                }
+            }
+
+            // 3 ta katta karta
+            HorizontalLayout {
+                spacing: 12px;
+                TypeCard {
+                    title: "Do'kon";
+                    detail: "Shtrix-kod bilan savdo, ombor qoldig'i. Hozirgi rejim.";
+                    on: CafeState.business-type == "shop";
+                    clicked => { CafeState.choose-preset("shop"); }
+                }
+                TypeCard {
+                    title: "Fast-food";
+                    detail: "Menyu tugmalari, buyurtma raqami, oshxona printeri, olib ketish.";
+                    on: CafeState.business-type == "fastfood";
+                    clicked => { CafeState.choose-preset("fastfood"); }
+                }
+                TypeCard {
+                    title: "Kafe";
+                    detail: "Fast-food + xizmat haqi (10%, faqat \"Shu yerda\").";
+                    on: CafeState.business-type == "cafe";
+                    clicked => { CafeState.choose-preset("cafe"); }
+                }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 16px;
+
+                // modullar ro'yxati
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 14px;
+                    background: Theme.k-field-bg;
+                    clip: true;
+                    VerticalLayout {
+                        Text {
+                            height: 34px;
+                            text: "   MODULLAR";
+                            font-size: 11px;
+                            font-weight: 800;
+                            color: Theme.k-muted;
+                            vertical-alignment: center;
+                        }
+                        Flickable {
+                            vertical-stretch: 1;
+                            viewport-height: CafeState.modules.length * 58px + 8px;
+                            VerticalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: start;
+                                for m in CafeState.modules: Rectangle {
+                                    height: 58px;
+                                    opacity: m.soon || CafeState.business-type == "shop" ? 0.55 : 1.0;
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 1px;
+                                            Text { text: m.title; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                            Text { text: m.detail; font-size: 11px; color: Theme.k-muted; overflow: elide; }
+                                        }
+                                        if m.soon: Rectangle {
+                                            width: 84px;
+                                            height: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 13px;
+                                            background: Theme.k-key-bg;
+                                            border-width: 1px;
+                                            border-color: Theme.k-border;
+                                            Text { text: "Tez kunda"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                        if !m.soon: Toggle {
+                                            y: (parent.height - self.height) / 2;
+                                            on: m.on;
+                                            enabled: CafeState.business-type != "shop";
+                                            clicked => { CafeState.toggle-module(m.key); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // oshxona printeri + xizmat haqi
+                VerticalLayout {
+                    width: 340px;
+                    spacing: 8px;
+                    Text { text: "OSHXONA PRINTERI (WINDOWS NOMI)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
+                    Rectangle {
+                        height: 48px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        border-width: 1.5px;
+                        border-color: kp-in.has-focus ? Theme.k-green : Theme.k-border;
+                        TouchArea { clicked => { kp-in.focus(); root.request-keyboard(); } }
+                        if CafeState.kitchen-printer == "": Text {
+                            x: 14px;
+                            height: parent.height;
+                            text: "Masalan: XP-80C (oshxona)";
+                            font-size: 14px;
+                            color: Theme.k-muted;
+                            vertical-alignment: center;
+                        }
+                        kp-in := TextInput {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            height: parent.height;
+                            text <=> CafeState.kitchen-printer;
+                            font-size: 15px;
+                            color: Theme.k-text;
+                            vertical-alignment: center;
+                            single-line: true;
+                        }
+                    }
+                    // Windows'dagi printerlar (mavjud ro'yxat: "Printerlarni qidirish")
+                    Rectangle {
+                        height: 100px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        clip: true;
+                        if ReceiptCfg.printers.length == 0: Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            text: "Printerlar ro'yxati bo'sh. \"Printerlarni qidirish\" ni bosing.";
+                            font-size: 12px;
+                            color: Theme.k-muted;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if ReceiptCfg.printers.length > 0: Flickable {
+                            viewport-height: ReceiptCfg.printers.length * 46px + 6px;
+                            VerticalLayout {
+                                padding: 4px;
+                                spacing: 2px;
+                                alignment: start;
+                                for name in ReceiptCfg.printers: Rectangle {
+                                    height: 44px;
+                                    border-radius: 10px;
+                                    background: CafeState.kitchen-printer == name ? Theme.k-green : Theme.k-key-bg;
+                                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.kitchen-printer = name; } }
+                                    Text {
+                                        x: 12px;
+                                        width: parent.width - 24px;
+                                        height: parent.height;
+                                        text: name;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: CafeState.kitchen-printer == name ? #FFFFFF : Theme.k-text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SmallButton { horizontal-stretch: 1; label: "Printerlarni qidirish"; clicked => { ReceiptCfg.refresh-printers(); } }
+                        SmallButton { horizontal-stretch: 1; label: "Test chek (oshxona)"; clicked => { CafeState.test-kitchen(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Stepper {
+                            horizontal-stretch: 1;
+                            label: "OSHXONA NUSXASI";
+                            value: CafeState.kitchen-copies;
+                            minus => { CafeState.kitchen-copies = Math.max(1, CafeState.kitchen-copies - 1); }
+                            plus => { CafeState.kitchen-copies = Math.min(3, CafeState.kitchen-copies + 1); }
+                        }
+                        Stepper {
+                            horizontal-stretch: 1;
+                            label: "XIZMAT HAQI, %";
+                            value: CafeState.service-pct == 0 ? "o'chiq" : CafeState.service-pct + "%";
+                            minus => { CafeState.service-pct = Math.max(0, CafeState.service-pct - 1); }
+                            plus => { CafeState.service-pct = Math.min(30, CafeState.service-pct + 1); }
+                        }
+                    }
+                    Rectangle {
+                        height: 48px;
+                        opacity: CafeState.service-pct > 0 ? 1.0 : 0.5;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Xizmat haqi faqat \"Shu yerda\" buyurtmaga";
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: Theme.k-text;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            Toggle {
+                                y: (parent.height - self.height) / 2;
+                                on: CafeState.service-dine-in-only;
+                                clicked => { CafeState.service-dine-in-only = !CafeState.service-dine-in-only; }
+                            }
+                        }
+                    }
+                    if ReceiptCfg.status != "": Text {
+                        text: ReceiptCfg.status;
+                        font-size: 11px;
+                        color: Theme.k-muted;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            if CafeState.setup-status != "": Text {
+                text: CafeState.setup-status;
+                font-size: 13px;
+                font-weight: 700;
+                color: CafeState.setup-status-error ? Theme.danger : Theme.k-green;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                if CafeState.first-run: SmallButton { width: 200px; label: "Keyinroq (Do'kon)"; clicked => { CafeState.setup-later(); } }
+                if !CafeState.first-run: SmallButton { width: 200px; label: "Bekor qilish"; clicked => { CafeState.setup-open = false; } }
+                Rectangle { horizontal-stretch: 1; }
+                SmallButton { width: 240px; label: "SAQLASH"; primary: true; clicked => { CafeState.save-setup(); } }
+            }
+        }
+    }
+}

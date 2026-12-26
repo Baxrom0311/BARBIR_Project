@@ -303,7 +303,7 @@ fn route_protected_request(
                 .unwrap_or(2000)
                 .clamp(1, 5000);
             match db.search_products(q, ProductFilter::All, None, limit) {
-                Ok(list) => (200, "OK", serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())),
+                Ok(list) => (200, "OK", products_json_with_track_stock(db, &list)),
                 Err(err) => (500, "Internal Server Error", serde_json::json!({"error": err.to_string()}).to_string()),
             }
         }
@@ -361,6 +361,10 @@ fn route_protected_request(
                 })
                 .to_string(),
             )
+        }
+        ("GET", "/api/v1/shop/features") => (200, "OK", shop_features_json(db)),
+        ("PUT", "/api/v1/shop/features") => {
+            (405, "Method Not Allowed", r#"{"error":"method not allowed"}"#.to_string())
         }
         ("GET", "/api/v1/movements") => {
             let limit: i64 = qparams

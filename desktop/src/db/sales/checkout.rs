@@ -10,6 +10,21 @@ fn fmt_stock_qty(unit: &str, qty: i64) -> String {
     }
 }
 
+/// Cafe service charge: 0 <= charge <= 30% of the receipt after discount (`base`).
+pub(crate) fn validate_service_charge(charge: i64, base: i64) -> DbResult<()> {
+    if charge < 0 {
+        return Err(DbError::Validation("Xizmat haqi manfiy bo'lishi mumkin emas!".into()));
+    }
+    let max_pct = i128::from(crate::cafe::features::MAX_SERVICE_CHARGE_PCT);
+    if i128::from(charge) * 100 > i128::from(base.max(0)) * max_pct {
+        return Err(DbError::Validation(format!(
+            "Xizmat haqi ({} so'm) chek summasining {max_pct}% idan oshmasligi kerak!",
+            crate::db::format_uzs(charge)
+        )));
+    }
+    Ok(())
+}
+
 impl Database {
     /// Executes an atomic checkout transaction:
     /// 1. Verifies DataMatrix uniqueness in `sold_markings`
@@ -92,7 +107,7 @@ impl Database {
                 }
 
                 // Fetch current active product state & live stock inside transaction
-                let (name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit_raw): (
+                let (name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit_raw, track_stock): (
                     String,
                     String,
                     i64,
@@ -103,9 +118,10 @@ impl Database {
                     bool,
                     bool,
                     String,
+                    bool,
                 ) = tx
                     .query_row(
-                        "SELECT name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit
+                        "SELECT name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit, track_stock
                          FROM products WHERE id = ?1 AND is_active = 1",
                         params![item.product_id],
                         |r| {
@@ -120,6 +136,7 @@ impl Database {
                                 r.get::<_, i64>(7)? != 0,
                                 r.get::<_, i64>(8)? != 0,
                                 r.get(9)?,
+                                r.get::<_, i64>(10)? != 0,
                             ))
                         },
                     )
@@ -144,14 +161,15 @@ impl Database {
                     .entry(item.product_id.clone())
                     .or_insert_with(|| (name.clone(), stock_qty, 0));
                 entry.2 = entry.2.saturating_add(base_qty);
-                if entry.1 <= 0 {
+                // Cafe dishes (`track_stock = 0`) are sold without stock: no check here, no decrement below.
+                if track_stock && entry.1 <= 0 {
                     return Err(DbError::Validation(format!(
                         "Omborda qoldiq qolmagan: {} (0 {})",
                         entry.0,
                         unit_code
                     )));
                 }
-                if entry.2 > entry.1 {
+                if track_stock && entry.2 > entry.1 {
                     return Err(DbError::Validation(format!(
                         "Omborda yetarli qoldiq yo'q: {} (omborda: {}, so'raldi: {})",
                         entry.0,
@@ -271,7 +289,11 @@ impl Database {
                 }
             }
             let discount_uzs = input.discount_uzs;
-            let total_uzs = subtotal_uzs - discount_uzs;
+            // Cafe service charge: added on top of the total after discount. It is revenue with no cost, so it is
+            // part of net_profit_uzs (and of the shift totals through the payment split) but of no line_profit.
+            let service_charge_uzs = input.cafe.as_ref().map_or(0, |c| c.service_charge_uzs);
+            validate_service_charge(service_charge_uzs, subtotal_uzs - discount_uzs)?;
+            let total_uzs = subtotal_uzs - discount_uzs + service_charge_uzs;
             let net_profit_uzs = total_uzs - total_cost_uzs;
 
             let pay = resolve_payment(total_uzs, input.payment_method, input.paid_uzs, input.split)?;
@@ -334,7 +356,7 @@ impl Database {
                 )?;
 
                 tx.execute(
-                    "UPDATE products SET stock_qty = stock_qty - ?1 WHERE id = ?2",
+                    "UPDATE products SET stock_qty = stock_qty - ?1 WHERE id = ?2 AND track_stock = 1",
                     params![si.base_qty, si.product_id],
                 )?;
 
@@ -456,7 +478,7 @@ impl Database {
                 )?;
             }
 
-            let record = SaleRecord {
+            let mut record = SaleRecord {
                 id: sale_id.clone(),
                 receipt_number,
                 shift_id: input.shift_id,
@@ -477,7 +499,11 @@ impl Database {
                 created_at: now,
                 items: sale_items,
                 kassa_no,
+                cafe: None,
             };
+            if let Some(meta) = &input.cafe {
+                record.cafe = Some(crate::cafe::insert_order_tx(&tx, &sale_id, meta, &record.created_at)?);
+            }
 
             crate::db::remote::enqueue_sale(&tx, &record)?;
             tx.commit()?;

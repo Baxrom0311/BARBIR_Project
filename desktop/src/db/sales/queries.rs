@@ -59,6 +59,7 @@ impl Database {
                             cash_uzs: r.get(16)?,
                             card_uzs: r.get(17)?,
                             debt_uzs: r.get(18)?,
+                            cafe: None,
                         })
                     },
                 )
@@ -96,6 +97,7 @@ impl Database {
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
                 sale.items = items;
+                sale.cafe = crate::cafe::orders::order_by_sale_conn(conn, sale_id).unwrap_or(None);
             }
             Ok(sale_opt)
         })
@@ -160,6 +162,7 @@ impl Database {
                         cash_uzs: r.get(16)?,
                         card_uzs: r.get(17)?,
                         debt_uzs: r.get(18)?,
+                        cafe: None,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

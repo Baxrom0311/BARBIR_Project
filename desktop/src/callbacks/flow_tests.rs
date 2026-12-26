@@ -148,7 +148,7 @@ impl Harness {
         let st = self.state.borrow();
         let shift = st.db.open_shift_of(&self.staff_id(who)).ok().flatten().expect("open shift");
         st.db
-            .complete_sale(CheckoutInput {
+            .complete_sale(CheckoutInput { cafe: None,
                 split: None,
                 shift_id: shift.id,
                 cashier_name: who.into(),

@@ -75,6 +75,10 @@ import { OmborScreen } from "screens/ombor_screen.slint";
 import { KirimScreen } from "screens/kirim_screen.slint";
 import { ProductForm } from "screens/intake_modal.slint";
 import { AnalyticsScreen } from "screens/analytics_screen.slint";
+import { CafeState, CafeCategoryRow, CafeTileRow, CafeOrderRow, CafeModuleRow } from "cafe/cafe_state.slint";
+import { CafeMenuScreen } from "cafe/cafe_menu_screen.slint";
+import { CafeSetup } from "cafe/cafe_setup.slint";
+import { CafeMenuForm, CafeMenuOrderRow } from "cafe/cafe_menu_admin.slint";
 
 export {
     Theme,
@@ -112,6 +116,8 @@ export {
     CalendarDayCell,
 }
 export { DevicesState, DeviceRow, SyncHealth }
+export { CafeState, CafeCategoryRow, CafeTileRow, CafeOrderRow, CafeModuleRow }
+export { CafeMenuForm, CafeMenuOrderRow }
 export component MainWindow inherits Window {
     title: "Bari Biz! — POS & Ombor";
     icon: @image-url("../assets/baribiz_icon.png");
@@ -1116,7 +1122,36 @@ export component MainWindow inherits Window {
                 }
 
                 // KASSA SCREENS
-            if !Theme.is-ombor && root.kassa-tab == 0: KassaScreen {
+            // Kafe / fast-food: menyu plitkalari (do'kon rejimida CafeState.menu-grid = false, KassaScreen o'zgarmaydi).
+            if !Theme.is-ombor && root.kassa-tab == 0 && CafeState.menu-grid: CafeMenuScreen {
+                    vertical-stretch: 1;
+                    keyboard-open: root.any-keyboard-open;
+                    cart-items: root.cart-items;
+                    total-text: root.total-text;
+                    total-count-text: root.total-count-text;
+                    done-title: root.done-title;
+                    done-amount: root.done-amount;
+                    done-info: root.done-info;
+                    done-receipt: root.done-receipt;
+                    pay-error: root.pay-error;
+                    no-receipt: root.no-receipt;
+                    quick-cash <=> root.quick-cash;
+                    catalog-open <=> root.catalog-open;
+                    catalog-items: root.products;
+                    price-filter-text: root.price-filter-text;
+                    inc-qty(i) => { root.inc-qty(i); }
+                    dec-qty(i) => { root.dec-qty(i); }
+                    select-line(i) => { root.select-line(i); }
+                    edit-cart-weight(i) => { root.edit-cart-weight(i); }
+                    pay-cash-now => { root.pay-cash-now(); }
+                    pay-card-now => { root.pay-card-now(); }
+                    open-mixed => { root.mixed-open = true; }
+                    toggle-no-receipt => { root.toggle-no-receipt(); }
+                    add-from-catalog(bc) => { root.quick-add-barcode(bc); }
+                    catalog-dismissed => { root.catalog-dismissed(); }
+                    request-keyboard => { root.keyboard-numeric = false; root.keyboard-open = true; }
+                }
+            if !Theme.is-ombor && root.kassa-tab == 0 && !CafeState.menu-grid: KassaScreen {
                     window-width: root.width;
                     vertical-stretch: 1;
                     keyboard-open: root.any-keyboard-open;
@@ -2143,6 +2178,11 @@ export component MainWindow inherits Window {
     }
 
     // Built-in Instant 0ms POS Touch Keyboard + Numpad (works on 100% of inputs!)
+    // Kafe / fast-food: "Biznes turi va modullar" (Ombor > Sozlamalar yoki birinchi ishga tushishda egasiga bir marta).
+    if !root.splash-visible && (CafeState.setup-open || (CafeState.first-run && root.is-authenticated && root.is-owner-session)): CafeSetup {
+        request-keyboard => { root.keyboard-numeric = false; root.keyboard-open = true; }
+    }
+
     if root.keyboard-open && !root.splash-visible: TouchKeyboard {
         x: 0px;
         y: parent.height - self.height;

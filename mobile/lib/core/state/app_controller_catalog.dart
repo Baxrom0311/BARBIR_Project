@@ -59,6 +59,9 @@ extension AppControllerCatalog on AppController {
     int? packSalePrice,
     required bool isMarked,
     String? unit,
+    // Cafe mode only (the "Qoldiqsiz (taom)" switch was shown): sent as `track_stock`. Null = not sent,
+    // the product keeps what it had, so a shop's payload stays exactly as before.
+    bool? trackStock,
     int? baseStockQty,
   }) async {
     final cleanName = name.trim().replaceAll(RegExp(r'\s+'), ' ');
@@ -120,14 +123,17 @@ extension AppControllerCatalog on AppController {
       throw Exception("Qoldig'i bor tovarning birligini o'zgartirib bo'lmaydi");
     }
     final measured = isMeasuredUnit(newUnit);
+    // Cafe dish (no stock tracking): its stock is never edited by hand, so no `stock_adjust` is queued.
+    final tracksStock = trackStock ?? prev?.trackStock ?? true;
     // Manual stock correction of an existing product: the change is a signed delta against what the
     // form was showing, so a sale that arrived while the form was open is not overwritten.
-    final stockDelta = (prev != null && !measured)
+    final stockDelta = (prev != null && !measured && tracksStock)
         ? stockQty - (baseStockQty ?? prev.stockQty)
         : 0;
-    final newStock = (prev != null && !measured)
-        ? prev.stockQty + stockDelta
-        : stockQty;
+    final newStock = prev != null
+        ? (measured ? stockQty : prev.stockQty + stockDelta)
+        // A new cafe dish has no stock (no initial `stock_adjust`).
+        : (tracksStock ? stockQty : 0);
     final prodId = existingIdx >= 0
         ? products[existingIdx].id
         : (id ?? generateUniqueId('prod'));
@@ -161,6 +167,7 @@ extension AppControllerCatalog on AppController {
       unit: newUnit,
       expiryDate: prev?.expiryDate,
       expiryDays: prev?.expiryDays,
+      trackStock: tracksStock,
     );
 
     final isNewProduct = existingIdx < 0;
@@ -179,9 +186,12 @@ extension AppControllerCatalog on AppController {
         entityId: product.id,
         // Stock moves only through events (v2.1): a new product is sent with stock_qty 0 and its initial
         // stock follows as a `stock_adjust`; edits never carry stock_qty.
-        payload: isNewProduct
-            ? (_upsertPayload(product)..['stock_qty'] = 0)
-            : (_upsertPayload(product)..remove('stock_qty')),
+        payload: _withTrackStock(
+          isNewProduct
+              ? (_upsertPayload(product)..['stock_qty'] = 0)
+              : (_upsertPayload(product)..remove('stock_qty')),
+          trackStock,
+        ),
         createdAt: nowIso,
       ),
     );
@@ -275,10 +285,20 @@ extension AppControllerCatalog on AppController {
   }
 
   /// `product_upsert` payload: the expiry fields are derived by the server from deliveries, never sent.
+  /// `track_stock` is added only by [_withTrackStock] (absent = keep / true on the servers).
   Map<String, dynamic> _upsertPayload(Product p) =>
       p.toJson()
         ..remove('expiry_date')
-        ..remove('expiry_days');
+        ..remove('expiry_days')
+        ..remove('track_stock');
+
+  Map<String, dynamic> _withTrackStock(
+    Map<String, dynamic> payload,
+    bool? trackStock,
+  ) {
+    if (trackStock != null) payload['track_stock'] = trackStock;
+    return payload;
+  }
 
   Future<void> deleteProduct(Product product) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();

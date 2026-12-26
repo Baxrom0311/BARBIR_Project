@@ -30,7 +30,9 @@ func recordPendingStockMove(ctx context.Context, tx pgx.Tx, shop, productID, bar
 }
 
 // applyPendingStockMoves adds every parked delta that belongs to this product (same id, or same non-empty
-// barcode) to its stock and removes the parked rows. No-op when nothing is parked.
+// barcode) to its stock and removes the parked rows. No-op when nothing is parked. A product with
+// track_stock = false (cafe dish, migration 017) never gets stock: its parked rows are removed without effect
+// (a data-modifying CTE always runs, even when the UPDATE matches nothing).
 func applyPendingStockMoves(ctx context.Context, tx pgx.Tx, shop, productID, barcode string) error {
 	_, err := tx.Exec(ctx, `
 		WITH taken AS (
@@ -39,7 +41,7 @@ func applyPendingStockMoves(ctx context.Context, tx pgx.Tx, shop, productID, bar
 			RETURNING delta_base
 		)
 		UPDATE products SET stock_qty = stock_qty + (SELECT COALESCE(SUM(delta_base), 0)::bigint FROM taken)
-		WHERE shop_id = $1 AND id = $2 AND EXISTS (SELECT 1 FROM taken)
+		WHERE shop_id = $1 AND id = $2 AND track_stock AND EXISTS (SELECT 1 FROM taken)
 	`, shop, productID, strings.TrimSpace(barcode))
 	return err
 }

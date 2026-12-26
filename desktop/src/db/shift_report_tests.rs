@@ -24,7 +24,7 @@ fn product(db: &Database) -> String {
 }
 
 fn sell(db: &Database, pid: &str, shift_id: &str, qty: i64, split: Option<PaymentSplit>) -> sales::SaleRecord {
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { cafe: None,
         split,
         shift_id: shift_id.into(),
         cashier_name: "Dilnoza".into(),
@@ -170,6 +170,7 @@ fn nasiya_cash_without_a_shift_never_lands_in_a_drawer() {
         discount_uzs: 0,
         paid_uzs: 0,
         items: vec![CheckoutItemInput { product_id: pid, sold_as_pack: false, input_qty: 10, marking_code: None }],
+        cafe: None,
     })
     .unwrap();
     let cid = db.list_customers("", true).unwrap()[0].id.clone();

@@ -64,6 +64,9 @@ var pendingSyncSQL string
 //go:embed migrations/016_sku_unique_typed_ts.sql
 var skuTypedTsSQL string
 
+//go:embed migrations/017_cafe.sql
+var cafeSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -351,8 +354,8 @@ LIMIT 1
 			INSERT INTO products (
 				id, name, barcode, pack_barcode, category, pack_qty, stock_qty,
 				min_stock_qty, cost_price, sale_price, pack_sale_price,
-				is_marked, is_active, created_at, updated_at, shop_id, sku, is_weighed, unit
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$18,$19,$20,$23)
+				is_marked, is_active, created_at, updated_at, shop_id, sku, is_weighed, unit, track_stock
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$18,$19,$20,$23,$25)
 ON CONFLICT (shop_id, id) DO UPDATE SET
 				name = EXCLUDED.name,
 				barcode = EXCLUDED.barcode,
@@ -368,13 +371,15 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 				sku = CASE WHEN $21 THEN EXCLUDED.sku ELSE products.sku END,
 				is_weighed = CASE WHEN $22 THEN EXCLUDED.is_weighed ELSE products.is_weighed END,
 				unit = CASE WHEN $24 THEN EXCLUDED.unit ELSE products.unit END,
+				track_stock = CASE WHEN $26 THEN EXCLUDED.track_stock ELSE products.track_stock END,
 				updated_at = EXCLUDED.updated_at
 			WHERE COALESCE(baribiz_safe_ts(EXCLUDED.updated_at), '-infinity'::timestamptz)
 			   >= COALESCE(baribiz_safe_ts(products.updated_at), '-infinity'::timestamptz)
 		`, p.ID, p.Name, p.Barcode, p.PackBarcode, p.Category, p.PackQty, int64(0),
 			p.MinStockQty, p.CostPrice, p.SalePrice, p.PackSalePrice,
 			p.IsMarked, p.IsActive, p.CreatedAt, p.UpdatedAt, flags.costSet, flags.activeSet, shop,
-			p.SKU, p.IsWeighed, flags.skuSet, flags.weighedSet, p.Unit, flags.unitSet)
+			p.SKU, p.IsWeighed, flags.skuSet, flags.weighedSet, p.Unit, flags.unitSet,
+			p.TracksStock(), flags.trackSet)
 		if err != nil {
 			return err
 		}
@@ -422,6 +427,11 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 		if strings.TrimSpace(sale.ID) == "" {
 			return reject("sale without id")
 		}
+		if sale.Cafe != nil {
+			if err := sale.Cafe.Normalize(sale.ID, sale.CreatedAt); err != nil {
+				return reject("%v", err)
+			}
+		}
 		saleCash, saleCard, saleDebt := sale.Split()
 		saleTag, err := tx.Exec(ctx, `
 			INSERT INTO sales (
@@ -445,6 +455,11 @@ ON CONFLICT (shop_id, id) DO NOTHING
 		if saleTag.RowsAffected() != 1 {
 			effects.skipLog = true
 			return nil
+		}
+		if sale.Cafe != nil {
+			if err := insertCafeOrder(ctx, tx, shop, sale.Cafe); err != nil {
+				return err
+			}
 		}
 
 		for _, item := range sale.Items {
@@ -478,7 +493,7 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			var updated models.Product
 			err = tx.QueryRow(ctx, `
 					UPDATE products SET stock_qty = stock_qty + $1
-					WHERE shop_id = $3 AND id = $2
+					WHERE shop_id = $3 AND id = $2 AND track_stock
 					RETURNING id, name, barcode, pack_qty, stock_qty, min_stock_qty, is_weighed
 				`, delta, pid, shop).Scan(
 				&updated.ID, &updated.Name, &updated.Barcode,
@@ -817,6 +832,17 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			effects.skipLog = true // same ledger line replayed under a new event id
 		}
 
+	case "cafe_features":
+		// The kassa's feature profile (business_type + module switches): last pushed wins, always logged so
+		// the other kassas and phones pull it.
+		features, err := models.ValidateShopFeatures(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		if err := putShopFeatures(ctx, tx, shop, features, ev.CreatedAt); err != nil {
+			return err
+		}
+
 	default:
 		// Forward compatibility: a newer kassa / phone may emit event types this server does not know. They are
 		// accepted and kept verbatim in sync_log (relayed to the other devices) without any projection, so
@@ -870,7 +896,7 @@ func (s *Store) ListProductsPage(ctx context.Context, query string, limit int, a
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, barcode, pack_barcode, category, pack_qty, stock_qty,
 		       min_stock_qty, cost_price, sale_price, pack_sale_price,
-		       is_marked, is_active, created_at, updated_at, sku, is_weighed, unit,
+		       is_marked, is_active, created_at, updated_at, sku, is_weighed, unit, track_stock,
 		       COALESCE((SELECT i.expiry_date FROM stock_intakes i
 		                 WHERE i.shop_id = products.shop_id AND i.product_id = products.id
 		                   AND i.expiry_date IS NOT NULL AND i.expiry_date <> ''
@@ -892,14 +918,16 @@ LIMIT $2
 	for rows.Next() {
 		var p models.Product
 		var expiry string
+		var track bool
 		if err := rows.Scan(
 			&p.ID, &p.Name, &p.Barcode, &p.PackBarcode, &p.Category,
 			&p.PackQty, &p.StockQty, &p.MinStockQty, &p.CostPrice,
 			&p.SalePrice, &p.PackSalePrice, &p.IsMarked, &p.IsActive,
-			&p.CreatedAt, &p.UpdatedAt, &p.SKU, &p.IsWeighed, &p.Unit, &expiry,
+			&p.CreatedAt, &p.UpdatedAt, &p.SKU, &p.IsWeighed, &p.Unit, &track, &expiry,
 		); err != nil {
 			return nil, err
 		}
+		p.TrackStock = &track
 		p.Unit = models.NormalizeUnit(p.Unit, p.IsWeighed)
 		setProductExpiry(&p, expiry, now)
 		list = append(list, p)
@@ -911,7 +939,7 @@ func (s *Store) GetLowStockProducts(ctx context.Context) ([]models.Product, erro
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, barcode, pack_qty, stock_qty, min_stock_qty, cost_price, sale_price, is_weighed
 		FROM products
-		WHERE shop_id = $1 AND is_active = TRUE AND stock_qty <= min_stock_qty
+		WHERE shop_id = $1 AND is_active = TRUE AND track_stock AND stock_qty <= min_stock_qty
 ORDER BY stock_qty ASC
 LIMIT 25
 `, ShopFrom(ctx))

@@ -1,0 +1,288 @@
+//! Cafe orders: a row in `cafe_orders` (daily number, order type, note, service charge, kitchen status) and its
+//! kitchen lines, written in the SAME transaction as the sale.
+use crate::db::{new_id, tashkent_offset, Database, DbError, DbResult};
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+/// What the till sends with a cafe sale ([`crate::db::sales::CheckoutInput::cafe`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct CafeOrderMeta {
+    /// dine_in | takeaway | delivery
+    pub order_type: String,
+    pub table_label: String,
+    pub note: String,
+    /// Computed at the till; ADDED to the receipt total (0 <= charge <= 30% of the total after discount).
+    pub service_charge_uzs: i64,
+    /// Dish notes (product_id + qty + note).
+    pub lines: Vec<CafeLineMeta>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct CafeLineMeta {
+    pub product_id: String,
+    pub qty: i64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CafeOrderRecord {
+    pub id: String,
+    pub sale_id: String,
+    pub order_no: i64,
+    pub order_day: String,
+    pub order_type: String,
+    pub table_label: String,
+    pub note: String,
+    pub service_charge_uzs: i64,
+    pub kitchen_status: String,
+    pub created_at: String,
+    pub lines: Vec<CafeOrderLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CafeOrderLine {
+    pub product_id: String,
+    pub name: String,
+    pub qty: i64,
+    pub note: String,
+    pub to_kitchen: bool,
+}
+
+pub const ORDER_TYPES: [&str; 3] = ["dine_in", "takeaway", "delivery"];
+pub const KITCHEN_STATUSES: [&str; 4] = ["pending", "printed", "failed", "skipped"];
+
+const MAX_NOTE_CHARS: usize = 200;
+const MAX_TABLE_CHARS: usize = 40;
+
+/// Printed label of an order type (receipts and kitchen tickets).
+pub fn order_type_label(order_type: &str) -> &'static str {
+    match order_type {
+        "takeaway" => "OLIB KETISH",
+        "delivery" => "YETKAZIB BERISH",
+        _ => "SHU YERDA",
+    }
+}
+
+/// "Xizmat haqi 10%" label of a receipt (printed and on-screen): the percent is recomputed from the stored charge
+/// and the base (total after discount), rounded to the nearest whole percent. No base -> plain "Xizmat haqi".
+pub fn service_charge_label(service_uzs: i64, base_uzs: i64) -> String {
+    if base_uzs > 0 && service_uzs > 0 {
+        format!("Xizmat haqi {}%", (service_uzs.saturating_mul(100) + base_uzs / 2) / base_uzs)
+    } else {
+        "Xizmat haqi".to_string()
+    }
+}
+
+/// Unknown or empty order types are stored as `dine_in`.
+pub fn normalize_order_type(order_type: &str) -> &'static str {
+    match order_type.trim() {
+        "takeaway" => "takeaway",
+        "delivery" => "delivery",
+        _ => "dine_in",
+    }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    s.trim().chars().take(max).collect()
+}
+
+/// Local (Asia/Tashkent) calendar day `YYYY-MM-DD` of an RFC3339 timestamp; today when it cannot be parsed.
+/// Order numbers restart at 1 on every new local day.
+pub fn order_day_of(now: &str) -> String {
+    let tz = tashkent_offset();
+    match DateTime::parse_from_rfc3339(now) {
+        Ok(dt) => dt.with_timezone(&tz).format("%Y-%m-%d").to_string(),
+        Err(_) => Utc::now().with_timezone(&tz).format("%Y-%m-%d").to_string(),
+    }
+}
+
+/// Called INSIDE the checkout transaction (after the `sales` and `sale_items` rows are written, before the outbox).
+/// The kitchen lines are the sale's own items (in cart order); dish notes from `meta.lines` are matched to them by
+/// product (and quantity when several lines have the same product). `to_kitchen` comes from `cafe_menu_items`
+/// (no menu row = goes to the kitchen, the column default).
+pub fn insert_order_tx(
+    tx: &rusqlite::Transaction,
+    sale_id: &str,
+    meta: &CafeOrderMeta,
+    now: &str,
+) -> rusqlite::Result<CafeOrderRecord> {
+    let order_day = order_day_of(now);
+    let order_no: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(order_no), 0) + 1 FROM cafe_orders WHERE order_day = ?1",
+        params![order_day],
+        |r| r.get(0),
+    )?;
+    let id = new_id();
+    let order_type = normalize_order_type(&meta.order_type).to_string();
+    let table_label = clip(&meta.table_label, MAX_TABLE_CHARS);
+    let note = clip(&meta.note, MAX_NOTE_CHARS);
+    let service_charge_uzs = meta.service_charge_uzs.max(0);
+
+    let items: Vec<(String, String, i64, bool)> = {
+        let mut stmt = tx.prepare(
+            "SELECT si.product_id, si.product_name,
+                    CASE WHEN si.is_weighed = 1 THEN si.input_qty ELSE si.base_qty END,
+                    COALESCE(m.send_to_kitchen, 1)
+             FROM sale_items si
+             LEFT JOIN cafe_menu_items m ON m.product_id = si.product_id
+             WHERE si.sale_id = ?1
+             ORDER BY si.rowid",
+        )?;
+        let rows = stmt
+            .query_map(params![sale_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)? != 0))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+
+    let mut used = vec![false; meta.lines.len()];
+    let mut lines: Vec<CafeOrderLine> = Vec::with_capacity(items.len());
+    for (product_id, name, qty, to_kitchen) in items {
+        let pick = (0..meta.lines.len())
+            .find(|&i| !used[i] && meta.lines[i].product_id == product_id && meta.lines[i].qty == qty)
+            .or_else(|| (0..meta.lines.len()).find(|&i| !used[i] && meta.lines[i].product_id == product_id));
+        let line_note = match pick {
+            Some(i) => {
+                used[i] = true;
+                clip(&meta.lines[i].note, MAX_NOTE_CHARS)
+            }
+            None => String::new(),
+        };
+        lines.push(CafeOrderLine { product_id, name, qty, note: line_note, to_kitchen });
+    }
+
+    tx.execute(
+        "INSERT INTO cafe_orders (
+            id, sale_id, order_no, order_day, order_type, table_label, note,
+            service_charge_uzs, kitchen_status, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)",
+        params![id, sale_id, order_no, order_day, order_type, table_label, note, service_charge_uzs, now],
+    )?;
+    for line in &lines {
+        tx.execute(
+            "INSERT INTO cafe_order_lines (id, order_id, product_id, name, qty, note, to_kitchen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![new_id(), id, line.product_id, line.name, line.qty, line.note, i64::from(line.to_kitchen)],
+        )?;
+    }
+
+    Ok(CafeOrderRecord {
+        id,
+        sale_id: sale_id.to_string(),
+        order_no,
+        order_day,
+        order_type,
+        table_label,
+        note,
+        service_charge_uzs,
+        kitchen_status: "pending".into(),
+        created_at: now.to_string(),
+        lines,
+    })
+}
+
+const ORDER_COLS: &str = "id, sale_id, order_no, order_day, order_type, table_label, note,
+    service_charge_uzs, kitchen_status, created_at";
+
+fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CafeOrderRecord> {
+    Ok(CafeOrderRecord {
+        id: r.get(0)?,
+        sale_id: r.get(1)?,
+        order_no: r.get(2)?,
+        order_day: r.get(3)?,
+        order_type: r.get(4)?,
+        table_label: r.get(5)?,
+        note: r.get(6)?,
+        service_charge_uzs: r.get(7)?,
+        kitchen_status: r.get(8)?,
+        created_at: r.get(9)?,
+        lines: Vec::new(),
+    })
+}
+
+fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<CafeOrderLine>> {
+    let mut stmt = conn.prepare(
+        "SELECT product_id, name, qty, note, to_kitchen FROM cafe_order_lines
+         WHERE order_id = ?1 ORDER BY rowid",
+    )?;
+    let rows = stmt
+        .query_map(params![order_id], |r| {
+            Ok(CafeOrderLine {
+                product_id: r.get(0)?,
+                name: r.get(1)?,
+                qty: r.get(2)?,
+                note: r.get(3)?,
+                to_kitchen: r.get::<_, i64>(4)? != 0,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// The order of a sale (with lines), on an open connection. `None` for shop sales.
+pub(crate) fn order_by_sale_conn(conn: &Connection, sale_id: &str) -> rusqlite::Result<Option<CafeOrderRecord>> {
+    let order = conn
+        .query_row(
+            &format!("SELECT {ORDER_COLS} FROM cafe_orders WHERE sale_id = ?1"),
+            params![sale_id],
+            order_from_row,
+        )
+        .optional()?;
+    match order {
+        Some(mut o) => {
+            o.lines = load_lines(conn, &o.id)?;
+            Ok(Some(o))
+        }
+        None => Ok(None),
+    }
+}
+
+impl Database {
+    pub fn cafe_order_by_sale(&self, sale_id: &str) -> DbResult<Option<CafeOrderRecord>> {
+        self.with_conn(|conn| Ok(order_by_sale_conn(conn, sale_id)?))
+    }
+
+    /// Today's (Tashkent day) orders, newest first.
+    pub fn cafe_orders_today(&self, limit: i64) -> DbResult<Vec<CafeOrderRecord>> {
+        let day = order_day_of(&crate::db::now_iso());
+        self.with_conn(|conn| {
+            let mut orders = {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {ORDER_COLS} FROM cafe_orders WHERE order_day = ?1
+                     ORDER BY order_no DESC LIMIT ?2"
+                ))?;
+                let rows = stmt
+                    .query_map(params![day, limit.max(1)], order_from_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
+            for o in &mut orders {
+                o.lines = load_lines(conn, &o.id)?;
+            }
+            Ok(orders)
+        })
+    }
+
+    /// `pending` | `printed` | `failed` | `skipped`; `printed` also stamps `kitchen_printed_at`.
+    pub fn cafe_set_kitchen_status(&self, order_id: &str, status: &str) -> DbResult<()> {
+        if !KITCHEN_STATUSES.contains(&status) {
+            return Err(DbError::Validation(format!("Noma'lum oshxona holati: {status}")));
+        }
+        let now = crate::db::now_iso();
+        self.with_conn(|conn| {
+            let n = conn.execute(
+                "UPDATE cafe_orders
+                 SET kitchen_status = ?1,
+                     kitchen_printed_at = CASE WHEN ?1 = 'printed' THEN ?2 ELSE kitchen_printed_at END
+                 WHERE id = ?3",
+                params![status, now, order_id],
+            )?;
+            if n == 0 {
+                return Err(DbError::NotFound(format!("Buyurtma topilmadi: {order_id}")));
+            }
+            Ok(())
+        })
+    }
+}

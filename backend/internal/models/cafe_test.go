@@ -1,0 +1,155 @@
+package models
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const cafeSaleJSON = `{"id":"sale-1","total_uzs":55000,"created_at":"2026-12-26T09:05:00Z","items":[],
+	"cafe":{"id":"co-1","sale_id":"sale-1","order_no":27,"order_day":"2026-12-26","order_type":"takeaway",
+	"table_label":"","note":"tezroq","service_charge_uzs":5000,"kitchen_status":"printed","created_at":"2026-12-26T09:05:00Z",
+	"lines":[{"product_id":"p-lavash","name":"Lavash katta","qty":2,"note":"piyozsiz","to_kitchen":true},
+	         {"product_id":"p-cola","name":"Cola","qty":1,"note":"","to_kitchen":false}]}}`
+
+func TestSalePayloadWithCafeParses(t *testing.T) {
+	var s SaleRecord
+	if err := json.Unmarshal([]byte(cafeSaleJSON), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Cafe == nil {
+		t.Fatal("cafe object lost")
+	}
+	c := s.Cafe
+	if c.ID != "co-1" || c.OrderNo != 27 || c.OrderType != OrderTakeaway || c.ServiceChargeUZS != 5000 ||
+		c.KitchenStatus != "printed" || c.Note != "tezroq" || len(c.Lines) != 2 {
+		t.Fatalf("cafe = %+v", c)
+	}
+	if l := c.Lines[0]; l.ProductID != "p-lavash" || l.Name != "Lavash katta" || l.Qty != 2 || l.Note != "piyozsiz" || !l.ToKitchen {
+		t.Fatalf("line = %+v", l)
+	}
+	if c.Lines[1].ToKitchen {
+		t.Fatal("to_kitchen=false lost")
+	}
+	if err := c.Normalize(s.ID, s.CreatedAt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSalePayloadWithoutCafeUnchanged(t *testing.T) {
+	old := `{"id":"sale-2","receipt_number":3,"total_uzs":1500,"created_at":"2026-12-26T09:05:00Z","items":[]}`
+	var s SaleRecord
+	if err := json.Unmarshal([]byte(old), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Cafe != nil {
+		t.Fatal("old payload must not get a cafe object")
+	}
+	out, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "cafe") {
+		t.Fatalf("plain sale must serialize without a cafe key: %s", out)
+	}
+	// "cafe": null (a serde Option that was not skipped) is the same as absent
+	if err := json.Unmarshal([]byte(`{"id":"s","cafe":null}`), &s); err != nil || s.Cafe != nil {
+		t.Fatalf("cafe null: %+v %v", s.Cafe, err)
+	}
+}
+
+func TestCafeOrderNormalizeValidation(t *testing.T) {
+	ok := func() CafeOrder {
+		return CafeOrder{ID: "o", SaleID: "s", OrderNo: 1, OrderType: OrderDineIn, CreatedAt: "2026-12-26T20:30:00Z"}
+	}
+	bad := map[string]func(c *CafeOrder){
+		"no id":            func(c *CafeOrder) { c.ID = " " },
+		"order_no 0":       func(c *CafeOrder) { c.OrderNo = 0 },
+		"order_no <0":      func(c *CafeOrder) { c.OrderNo = -3 },
+		"unknown type":     func(c *CafeOrder) { c.OrderType = "pickup" },
+		"empty type":       func(c *CafeOrder) { c.OrderType = "" },
+		"negative charge":  func(c *CafeOrder) { c.ServiceChargeUZS = -1 },
+		"other sale":       func(c *CafeOrder) { c.SaleID = "other" },
+		"bad day":          func(c *CafeOrder) { c.OrderDay = "26.12.2026" },
+		"long note":        func(c *CafeOrder) { c.Note = strings.Repeat("x", 501) },
+		"long line note":   func(c *CafeOrder) { c.Lines = []CafeOrderLine{{Note: strings.Repeat("x", 501)}} },
+		"too many lines":   func(c *CafeOrder) { c.Lines = make([]CafeOrderLine, 501) },
+		"long table label": func(c *CafeOrder) { c.TableLabel = strings.Repeat("x", 501) },
+	}
+	for name, mut := range bad {
+		c := ok()
+		mut(&c)
+		if err := c.Normalize("s", ""); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for _, typ := range []string{OrderDineIn, OrderTakeaway, OrderDelivery} {
+		c := ok()
+		c.OrderType = typ
+		c.ServiceChargeUZS = 0
+		if err := c.Normalize("s", ""); err != nil {
+			t.Errorf("%s: %v", typ, err)
+		}
+	}
+	// derived fields: empty sale_id = the sale, empty order_day = created_at in Tashkent (20:30Z = 01:30 next day)
+	c := ok()
+	c.SaleID = ""
+	if err := c.Normalize("s", ""); err != nil {
+		t.Fatal(err)
+	}
+	if c.SaleID != "s" || c.OrderDay != "2026-12-27" {
+		t.Fatalf("derived sale_id=%q order_day=%q", c.SaleID, c.OrderDay)
+	}
+	// empty created_at falls back to the sale's
+	c = ok()
+	c.CreatedAt = ""
+	if err := c.Normalize("s", "2026-12-26T05:00:00Z"); err != nil || c.CreatedAt != "2026-12-26T05:00:00Z" || c.OrderDay != "2026-12-26" {
+		t.Fatalf("fallback created_at=%q day=%q err=%v", c.CreatedAt, c.OrderDay, err)
+	}
+}
+
+func TestCafeStatsAvgCheck(t *testing.T) {
+	var s CafeStats
+	if s.AvgCheckUZS() != 0 {
+		t.Fatal("avg without orders")
+	}
+	s.Add(OrderDineIn, 5000, 55000)
+	s.Add(OrderTakeaway, 0, 42000)
+	s.Add(OrderDelivery, 0, 48500)
+	if s.Orders != 3 || s.DineIn != 1 || s.Takeaway != 1 || s.Delivery != 1 || s.ServiceChargeUZS != 5000 || s.AvgCheckUZS() != 48500 {
+		t.Fatalf("stats = %+v avg=%d", s, s.AvgCheckUZS())
+	}
+}
+
+func TestValidateShopFeatures(t *testing.T) {
+	for _, good := range []string{`{}`, `{"business_type":"cafe","menu_grid":true,"future_flag":1}`, `{"business_type":"shop"}`, `{"business_type":"fastfood"}`} {
+		out, err := ValidateShopFeatures([]byte(good))
+		if err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
+		if good != `{}` && !strings.Contains(string(out), "business_type") {
+			t.Errorf("%s lost keys: %s", good, out)
+		}
+	}
+	for _, bad := range []string{``, `null`, `[]`, `"cafe"`, `{"business_type":"bar"}`, `{"business_type":1}`, `{` + strings.Repeat(" ", MaxShopFeaturesBytes) + `}`} {
+		if _, err := ValidateShopFeatures([]byte(bad)); err == nil {
+			t.Errorf("%.40q accepted", bad)
+		}
+	}
+	if BusinessType(nil) != BusinessShop || BusinessType(json.RawMessage(`{}`)) != BusinessShop || BusinessType(json.RawMessage(`{"business_type":"cafe"}`)) != BusinessCafe {
+		t.Fatal("BusinessType")
+	}
+}
+
+func TestProductTrackStockOptional(t *testing.T) {
+	var p Product
+	if err := json.Unmarshal([]byte(`{"id":"p"}`), &p); err != nil || p.TrackStock != nil || !p.TracksStock() {
+		t.Fatalf("absent track_stock: %+v %v", p.TrackStock, err)
+	}
+	if out, _ := json.Marshal(p); strings.Contains(string(out), "track_stock") {
+		t.Fatalf("absent track_stock must stay absent: %s", out)
+	}
+	if err := json.Unmarshal([]byte(`{"id":"p","track_stock":false}`), &p); err != nil || p.TrackStock == nil || p.TracksStock() {
+		t.Fatalf("track_stock false: %v", err)
+	}
+}

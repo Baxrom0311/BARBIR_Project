@@ -40,8 +40,10 @@ extension AppControllerStocktake on AppController {
     final code = parseStocktakeCode(raw);
     final key = code.markingKey;
     final counted = key != null && (stocktake?.hasMarking(key) ?? false);
+    // Cafe dishes have no stock to count.
+    final countable = stockTrackedProducts(products);
     for (final candidate in code.candidates) {
-      for (final p in products) {
+      for (final p in countable) {
         final isUnit = p.barcode == candidate;
         if (isUnit || p.packBarcode == candidate) {
           return StocktakeScan(
@@ -200,7 +202,7 @@ extension AppControllerStocktake on AppController {
     final payload = draft.toAuditPayload(
       title: title,
       auditorName: auditorName,
-      totalProducts: products.length,
+      totalProducts: stockTrackedProducts(products).length,
       createdAt: nowIso,
     );
 

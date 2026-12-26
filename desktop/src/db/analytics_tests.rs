@@ -24,7 +24,7 @@ fn product(db: &Database, name: &str, barcode: &str, cost: i64, price: i64) -> S
 
 fn sell(db: &Database, lines: &[(&str, i64)], split: Option<PaymentSplit>, method: PaymentMethod, discount: i64, who: &str) -> String {
     let shift = db.ensure_open_shift("Kassir", 0).expect("shift");
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { cafe: None,
         split,
         shift_id: shift.id,
         cashier_name: "Kassir".into(),

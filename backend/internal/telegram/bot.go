@@ -149,6 +149,7 @@ func (b *Bot) registerHandlers() {
 			formatUZS(sum.RevenueUZS),
 			formatUZS(sum.ProfitUZS),
 		)
+		msg += b.cafeLines(ctx, "")
 		return c.Send(msg)
 	}))
 
@@ -378,6 +379,11 @@ func (b *Bot) NotifyShiftClosed(sh models.Shift) {
 		formatUZS(sh.TotalCashSales), formatUZS(sh.TotalCardSales),
 		formatUZS(sh.TotalDebtSales), formatUZS(total), formatUZS(sh.NetProfit),
 	)
+	if b.bot != nil && b.store != nil && sh.ID != "" {
+		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		msg += b.cafeLines(ctx, sh.ID)
+		cancel()
+	}
 	b.sendAlert(msg)
 }
 
@@ -529,4 +535,44 @@ func formatIntakeQty(rec models.StockIntakeRecord) string {
 		return formatKg(rec.TotalBaseQty)
 	}
 	return fmt.Sprintf("%d blok + %d dona (Jami: %d dona)", rec.PacksQty, rec.UnitsQty, rec.TotalBaseQty)
+}
+
+// cafeLines returns the cafe block of /bugun (shiftID "") or of a shift's Z-report. Empty for a plain shop: no
+// cafe orders in the period and business_type shop (or no profile). Errors also yield "" (the report still goes).
+func (b *Bot) cafeLines(ctx context.Context, shiftID string) string {
+	cs, ok := b.store.(db.CafeStore)
+	if !ok {
+		return ""
+	}
+	var st models.CafeStats
+	var err error
+	if shiftID == "" {
+		st, err = cs.CafeStatsToday(ctx)
+	} else {
+		st, err = cs.CafeStatsForShift(ctx, shiftID)
+	}
+	if err != nil {
+		log.Printf("Telegram: kafe statistikasi olinmadi: %v", err)
+		return ""
+	}
+	if st.Orders == 0 {
+		f, ferr := cs.GetShopFeatures(ctx)
+		if ferr != nil || models.BusinessType(f.Features) == models.BusinessShop {
+			return ""
+		}
+	}
+	return formatCafeLines(st)
+}
+
+// formatCafeLines renders the cafe block appended to /bugun and the Z-report.
+func formatCafeLines(st models.CafeStats) string {
+	return fmt.Sprintf(
+		"\n-----------------\n"+
+			"Buyurtmalar: %d ta • O'rtacha chek: %s so'm\n"+
+			"Shu yerda: %d • Olib ketish: %d • Yetkazish: %d\n"+
+			"Xizmat haqi: %s so'm",
+		st.Orders, formatUZS(st.AvgCheckUZS()),
+		st.DineIn, st.Takeaway, st.Delivery,
+		formatUZS(st.ServiceChargeUZS),
+	)
 }

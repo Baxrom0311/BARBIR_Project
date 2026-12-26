@@ -18,10 +18,11 @@ Reply `{accepted_ids:[...], processed:n}`. Only ids in `accepted_ids` are synced
 Event ids are globally unique and are the idempotency key everywhere (desktop UUID v7; phones use `ev-<prefix>-<base36>-<rand>`; any opaque string is accepted).
 
 Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_close`, `writeoff`,
-`inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`
+`inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`,
+`cafe_features` (see "Cafe / fast-food")
 (authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
 not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
-to an older server without losing events.
+to an older server without losing events. (`cafe_features` is a KNOWN type: a malformed one is still rejected.)
 
 ## Pull (new): `GET /api/v1/sync/pull?cursor=<int64>&limit=<1..500>`
 - Server appends every accepted event (all types, raw payload) to `sync_log`
@@ -68,6 +69,31 @@ Old clients simply omit them; the server never requires them and never drops the
   A code that is already known as sold (another kassa sold it first) does not reject the event: stock still moves and the
   clash is returned as a warning (WARN crash-log entry). `sold_markings` itself is still not synced.
 - Backups (`tenantbackup`) copy whole rows, so the new columns are included; importing an older export fills the defaults above.
+
+## Cafe / fast-food (migration 017, all backwards compatible)
+Design: `docs/superpowers/specs/2026-12-26-cafe-fastfood-v2-design.md`. A plain shop sends none of this and nothing changes.
+- `product_upsert`: optional `track_stock` (bool). Absent = `true` for a new product, keep the stored value on an update.
+  `track_stock = false` (a dish): sales and refunds never move its stock on the server, it is never reported as low stock
+  (`/kam`, alerts). Kassas applying a remote `sale` must skip such products the same way. Stored in `products.track_stock`.
+  Changing `track_stock` is master data (newer `updated_at` wins, like every other product field). Stock effects parked for a
+  product the server did not know yet (out-of-order sync, migration 015) are DISCARDED when that product arrives with
+  `track_stock = false`, so a dish never gets stock.
+- `sale`: optional `cafe` object (desktop `CafeOrderRecord`, snake_case):
+  ```json
+  "cafe": {"id": "<uuid v7>", "sale_id": "<sale id>", "order_no": 27, "order_day": "2026-12-26",
+           "order_type": "dine_in|takeaway|delivery", "table_label": "", "note": "",
+           "service_charge_uzs": 5000, "kitchen_status": "printed", "created_at": "...",
+           "lines": [{"product_id": "...", "name": "Lavash", "qty": 2, "note": "piyozsiz", "to_kitchen": true}]}
+  ```
+  Stored in `cafe_orders` + `cafe_order_lines` in the SAME transaction as the sale (`ON CONFLICT DO NOTHING`; a replayed
+  sale never writes a second order). Validation (failure rejects the whole sale event -> `rejected_ids`): `id` required,
+  `order_no > 0`, `order_type` in `dine_in|takeaway|delivery`, `service_charge_uzs >= 0`, `sale_id` empty or equal to the
+  sale id, `order_day` empty (derived from `created_at` in Asia/Tashkent) or `YYYY-MM-DD`, text fields <= 500 bytes,
+  <= 500 lines. `service_charge_uzs` is already part of the sale `total_uzs`. `"cafe": null` equals absent.
+- `cafe_features`: payload = the desktop `CafeFeatures` JSON object (`business_type` `shop|fastfood|cafe` + module switches).
+  Stored per shop in `shop_features` (last pushed wins, `updated_at` = event `created_at`), always logged for pull, also
+  readable/writable over `GET/PUT /api/v1/shop/features`. Not an object or an unknown `business_type` -> rejected.
+  Kassas that do not know the type ignore it on pull.
 
 ## Applying remote events on a kassa (desktop)
 Idempotent by `event_id` (table of applied ids, shared with events that came from phones over LAN so
@@ -143,6 +169,7 @@ single-shop JSON store keeps no structured customers/suppliers and has no restor
 | Intakes (kirim), writeoffs, stock adjustments, inventory audits (+items) | `stock_intakes`, `stock_writeoffs`, `stock_adjustments`, `inventory_audits`, `inventory_audit_items` | Served only inside the daily backup / `sync_log`, not in `restore/snapshot` sections. |
 | Every accepted event, verbatim | `sync_log` (JSONB, per shop, append-only) and `sync_events` | `sync_log` is complete only from migration 003 on. Events rejected as malformed are not stored. |
 | Device registry (kassa numbers) | `devices` | |
+| Cafe orders (number, type, service charge, kitchen lines) and the feature profile | `cafe_orders`, `cafe_order_lines`, `shop_features` (migration 017) | Orders come back inside the `sales` snapshot section (`cafe`); the cafe menu layout (`cafe_menu_items`) is NOT synced. |
 | **Settings** (store name, kassa no, language, theme, ...) | NOT synced | Re-enter on a rebuilt kassa (kassa number comes from the licence/pairing step). |
 | **PIN hashes** (staff and owner) | Sent inside `staff_upsert` (server `staff.pin_hash`, never returned over HTTP) | A receiving kassa never overwrites an existing owner PIN from an event (see the `staff_upsert` trust rules); a rebuilt kassa gets the owner hash once. |
 | **Receipt config** (header/footer, paper width, printer, encoding) | NOT synced | |

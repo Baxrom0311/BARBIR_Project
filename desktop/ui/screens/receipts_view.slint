@@ -257,6 +257,7 @@ export component ReceiptsView inherits Rectangle {
                     VerticalLayout {
                         spacing: 2px;
                         if root.detail.discount-text != "": RvLine { label: "Chegirma"; value: root.detail.discount-text; }
+                        if root.detail.service-text != "": RvLine { label: "Xizmat haqi"; value: root.detail.service-text; }
                         if root.detail.cash-text != "": RvLine { label: "Naqd"; value: root.detail.cash-text; }
                         if root.detail.card-text != "": RvLine { label: "Karta/QR"; value: root.detail.card-text; }
                         if root.detail.debt-text != "": RvLine { label: "Nasiya"; value: root.detail.debt-text; }

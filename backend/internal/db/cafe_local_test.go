@@ -1,0 +1,143 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Vafoyev/baribr-backend/internal/models"
+)
+
+// cafeSale builds a sale payload created now; cafe == "" gives a plain shop sale.
+func cafeSale(id, shift string, total int64, items, cafe string) string {
+	s := `{"id":"` + id + `","shift_id":"` + shift + `","total_uzs":` + itoa(int(total)) + `,"created_at":"` + nowISO() + `","items":[` + items + `]`
+	if cafe != "" {
+		s += `,"cafe":` + cafe
+	}
+	return s + "}"
+}
+
+func cafeOrder(id, saleID, typ string, no, charge int) string {
+	return `{"id":"` + id + `","sale_id":"` + saleID + `","order_no":` + itoa(no) + `,"order_day":"` + todayTashkent() +
+		`","order_type":"` + typ + `","table_label":"","note":"","service_charge_uzs":` + itoa(charge) +
+		`,"kitchen_status":"printed","created_at":"` + nowISO() + `","lines":[{"product_id":"dish","name":"Lavash","qty":1,"note":"piyozsiz","to_kitchen":true}]}`
+}
+
+const (
+	dishUpsert  = `{"id":"dish","name":"Lavash","barcode":"","sale_price":30000,"track_stock":false}`
+	colaUpsert  = `{"id":"cola","name":"Cola","barcode":"478","sale_price":8000,"min_stock_qty":2}`
+	dishItem    = `{"id":"i-%s","product_id":"dish","base_qty":1}`
+	colaItemTpl = `{"id":"c-%s","product_id":"cola","barcode":"478","base_qty":1}`
+)
+
+func item(tpl, id string) string { return strings.Replace(tpl, "%s", id, 1) }
+
+func TestLocalCafeSaleStatsAndTrackStock(t *testing.T) {
+	st, err := OpenLocal(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		ev("p1", "product_upsert", dishUpsert),
+		ev("p2", "product_upsert", colaUpsert),
+		ev("a1", "stock_adjust", `{"id":"adj1","product_id":"cola","delta_base":10,"reason":"initial"}`),
+		ev("s1", "sale", cafeSale("sale1", "sh1", 55000, item(dishItem, "1")+","+item(colaItemTpl, "1"), cafeOrder("o1", "sale1", "dine_in", 1, 5000))),
+		ev("s2", "sale", cafeSale("sale2", "sh1", 30000, item(dishItem, "2"), cafeOrder("o2", "", "takeaway", 2, 0))),
+		ev("s3", "sale", cafeSale("sale3", "sh2", 8000, item(colaItemTpl, "3"), "")), // plain shop sale
+		ev("bad1", "sale", cafeSale("sale4", "sh1", 1, "", cafeOrder("o4", "sale4", "pickup", 3, 0))),
+		ev("bad2", "sale", cafeSale("sale5", "sh1", 1, "", cafeOrder("o5", "sale5", "dine_in", 0, 0))),
+		ev("bad3", "sale", cafeSale("sale6", "sh1", 1, "", cafeOrder("o6", "sale6", "dine_in", 1, -5))),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(eff.RejectedIDs, ",") != "bad1,bad2,bad3" {
+		t.Fatalf("rejected = %v", eff.RejectedIDs)
+	}
+	if len(eff.AcceptedIDs) != 6 {
+		t.Fatalf("accepted = %v", eff.AcceptedIDs)
+	}
+
+	// the dish never moves (and is never low stock), cola does
+	if dish := st.data.Products["dish"]; dish.StockQty != 0 || dish.TracksStock() {
+		t.Fatalf("dish = %+v", dish)
+	}
+	if cola := st.data.Products["cola"]; cola.StockQty != 8 || !cola.TracksStock() {
+		t.Fatalf("cola stock = %d", cola.StockQty)
+	}
+	for _, p := range eff.LowStock {
+		if p.ID == "dish" {
+			t.Fatal("dish reported as low stock")
+		}
+	}
+	low, _ := st.GetLowStockProducts(ctx)
+	for _, p := range low {
+		if p.ID == "dish" {
+			t.Fatal("dish listed by /kam")
+		}
+	}
+
+	// an upsert without track_stock keeps false; an explicit true switches it back
+	if _, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{ev("p3", "product_upsert", `{"id":"dish","name":"Lavash XL","barcode":"","sale_price":32000}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if st.data.Products["dish"].TracksStock() {
+		t.Fatal("track_stock lost on an upsert without the field")
+	}
+
+	today, _ := st.CafeStatsToday(ctx)
+	if today.Orders != 2 || today.DineIn != 1 || today.Takeaway != 1 || today.ServiceChargeUZS != 5000 || today.AvgCheckUZS() != 42500 {
+		t.Fatalf("today = %+v", today)
+	}
+	if sh, _ := st.CafeStatsForShift(ctx, "sh2"); sh.Orders != 0 {
+		t.Fatalf("plain shift has cafe stats: %+v", sh)
+	}
+	if sh, _ := st.CafeStatsForShift(ctx, "sh1"); sh.Orders != 2 {
+		t.Fatalf("sh1 = %+v", sh)
+	}
+	// the stored sale kept its normalized order (sale_id filled)
+	if c := st.data.Sales["sale2"].Cafe; c == nil || c.SaleID != "sale2" {
+		t.Fatalf("stored cafe = %+v", c)
+	}
+}
+
+func TestLocalShopFeatures(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.json")
+	st, err := OpenLocal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	f, _ := st.GetShopFeatures(ctx)
+	if string(f.Features) != `{}` || f.UpdatedAt != "" {
+		t.Fatalf("empty = %+v", f)
+	}
+	at := time.Now().UTC().Format(time.RFC3339)
+	feat := models.OutboxEvent{ID: "f1", EventType: "cafe_features", EntityID: "cafe_features", CreatedAt: at,
+		Payload: json.RawMessage(`{"business_type":"fastfood","menu_grid":true}`)}
+	bad := ev("f2", "cafe_features", `{"business_type":"bar"}`)
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{feat, bad})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eff.AcceptedIDs) != 1 || len(eff.RejectedIDs) != 1 {
+		t.Fatalf("accepted=%v rejected=%v", eff.AcceptedIDs, eff.RejectedIDs)
+	}
+	reopened, err := OpenLocal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ = reopened.GetShopFeatures(ctx)
+	if models.BusinessType(f.Features) != "fastfood" || f.UpdatedAt != at {
+		t.Fatalf("persisted = %s %q", f.Features, f.UpdatedAt)
+	}
+	// other kassas pull it
+	r, _ := reopened.PullEvents(ctx, "k2", 0, 50)
+	if len(r.Events) != 1 || r.Events[0].EventType != "cafe_features" {
+		t.Fatalf("pull = %+v", r.Events)
+	}
+}

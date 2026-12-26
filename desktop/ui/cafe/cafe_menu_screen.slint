@@ -1,0 +1,681 @@
+// Fast-food kassa (V2): chapda kategoriyalar, o'rtada menyu plitkalari, o'ngda buyurtma (savat) va to'lov.
+// Faqat `CafeState.menu-grid` yoqilganda Sotuv (kassa-tab 0) da KassaScreen o'rnida ko'rinadi.
+// Savat, to'lov, aralash/nasiya oynasi va shtrix-kod skaneri mavjud kassa callback'lari orqali ishlaydi.
+import { Theme, CartItemRow, ProductRow } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { CafeState } from "cafe_state.slint";
+import { CafeOrdersView } from "cafe_orders_view.slint";
+
+// "Shu yerda | Olib ketish | Yetkazish" segmenti.
+component Seg inherits Rectangle {
+    in property <string> label;
+    in property <bool> on: false;
+    callback clicked();
+    horizontal-stretch: 1;
+    border-radius: 10px;
+    background: root.on ? Theme.k-green : transparent;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text {
+        text: root.label;
+        font-size: 14px;
+        font-weight: 800;
+        color: root.on ? #FFFFFF : Theme.k-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component NoteChip inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: 48px;
+    border-radius: 24px;
+    background: nc-ta.pressed ? Theme.k-green-soft : Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: Theme.k-border;
+    nc-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text { text: root.label; font-size: 14px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    border-radius: 12px;
+    background: root.primary ? (root.enabled ? Theme.k-green : Theme.k-off-bg) : Theme.k-key-bg;
+    border-width: root.primary ? 0px : 1.5px;
+    border-color: Theme.k-border;
+    TouchArea { mouse-cursor: pointer; enabled: root.enabled; clicked => { root.clicked(); } }
+    Text {
+        text: root.label;
+        font-size: 14px;
+        font-weight: 800;
+        color: root.primary ? (root.enabled ? #FFFFFF : Theme.k-muted) : Theme.k-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component CafeMenuScreen inherits Rectangle {
+    in property <[CartItemRow]> cart-items: [];
+    in property <string> total-text: "0";
+    in property <string> total-count-text: "";
+    in property <string> done-title: "";
+    in property <string> done-amount: "";
+    in property <string> done-info: "";
+    in property <string> done-receipt: "";
+    in property <string> pay-error: "";
+    in property <bool> no-receipt: false;
+    in-out property <int> quick-cash: 0;
+    in property <bool> keyboard-open: false;
+    // Nom bo'yicha qidiruv natijalari (ichimliklar va boshqa tovarlar) — kassadagi katalog bilan bir xil ma'lumot.
+    in-out property <bool> catalog-open: false;
+    in property <[ProductRow]> catalog-items: [];
+    in property <string> price-filter-text: "";
+
+    callback inc-qty(int);
+    callback dec-qty(int);
+    callback select-line(int);
+    callback edit-cart-weight(int);
+    callback pay-cash-now();
+    callback pay-card-now();
+    callback open-mixed();
+    callback toggle-no-receipt();
+    callback add-from-catalog(string);
+    callback catalog-dismissed();
+    callback request-keyboard();
+
+    background: Theme.canvas-bg;
+
+    // Har safar ekran ochilganda (Sotuvga qaytish, Ombordan chiqish) menyu yangidan o'qiladi.
+    init => { CafeState.reload-menu(); }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        spacing: 10px;
+
+        // A) kategoriyalar (vertikal)
+        Rectangle {
+            width: 104px;
+            border-radius: 16px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border-soft;
+            clip: true;
+            Flickable {
+                viewport-height: CafeState.categories.length * 62px + 12px;
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 6px;
+                    alignment: start;
+                    for c in CafeState.categories: Rectangle {
+                        height: 56px;
+                        border-radius: 10px;
+                        background: c.active ? Theme.k-green : Theme.k-field-bg;
+                        clip: true;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeState.select-category(c.name); } }
+                        Rectangle { x: 0px; y: 0px; width: 5px; height: parent.height; background: c.tint; }
+                        Text {
+                            x: 12px;
+                            width: parent.width - 18px;
+                            height: parent.height;
+                            text: c.label;
+                            font-size: 13px;
+                            font-weight: 800;
+                            color: c.active ? #FFFFFF : Theme.k-text;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // B) buyurtma turi + menyu plitkalari
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 300px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                height: 52px;
+                spacing: 8px;
+                if CafeState.order-types: Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 12px;
+                    background: Theme.k-key-bg;
+                    border-width: 1.5px;
+                    border-color: Theme.k-border;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 3px;
+                        Seg { label: "Shu yerda"; on: CafeState.order-type == "dine_in"; clicked => { CafeState.set-order-type("dine_in"); } }
+                        Seg { label: "Olib ketish"; on: CafeState.order-type == "takeaway"; clicked => { CafeState.set-order-type("takeaway"); } }
+                        if CafeState.delivery: Seg { label: "Yetkazish"; on: CafeState.order-type == "delivery"; clicked => { CafeState.set-order-type("delivery"); } }
+                    }
+                }
+                if !CafeState.order-types: Text {
+                    horizontal-stretch: 1;
+                    text: "MENYU";
+                    font-size: 13px;
+                    font-weight: 800;
+                    color: Theme.k-muted;
+                    vertical-alignment: center;
+                }
+                // Oshxona cheki chiqmadi: keyingi muvaffaqiyatli chekkacha qizil belgi. Bosilsa — Buyurtmalar (qayta chop).
+                if CafeState.kitchen-error != "": Rectangle {
+                    width: 128px;
+                    border-radius: 12px;
+                    background: #DC2626;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.open-orders(); } }
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text: CafeState.kitchen-error;
+                        font-size: 12px;
+                        font-weight: 800;
+                        color: #FFFFFF;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                }
+                Rectangle {
+                    width: 132px;
+                    border-radius: 12px;
+                    background: Theme.k-key-bg;
+                    border-width: 1.5px;
+                    border-color: Theme.k-border;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeState.open-orders(); } }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Icon { name: "receipt"; size: 16px; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                        Text { text: "Buyurtmalar"; font-size: 13px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                if CafeState.tiles.length == 0: Text {
+                    width: parent.width - 32px;
+                    x: 16px;
+                    height: parent.height;
+                    text: "Menyuda taom yo'q. Omborchi mahsulot qo'shadi (Ombor > Mahsulotlar).";
+                    font-size: 14px;
+                    color: Theme.k-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                if CafeState.tiles.length > 0: Flickable {
+                    viewport-height: ceil(CafeState.tiles.length / 4.0) * 108px;
+                    for t[i] in CafeState.tiles: Rectangle {
+                        x: mod(i, 4) * ((parent.width - 24px) / 4 + 8px);
+                        y: floor(i / 4) * 108px;
+                        width: (parent.width - 24px) / 4;
+                        height: 100px;
+                        border-radius: 14px;
+                        background: tile-ta.pressed ? Theme.k-green-soft : Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: Theme.k-border;
+                        opacity: t.unavailable ? 0.45 : 1.0;
+                        clip: true;
+                        tile-ta := TouchArea { mouse-cursor: pointer; clicked => { CafeState.tile-clicked(t.product-id); } }
+                        Rectangle { x: 0px; y: 0px; width: parent.width; height: 6px; background: t.tint; }
+                        VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            padding-top: 14px;
+                            padding-bottom: 10px;
+                            spacing: 2px;
+                            Text {
+                                vertical-stretch: 1;
+                                text: t.name;
+                                font-size: 14px;
+                                font-weight: 800;
+                                color: Theme.k-text;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: t.unavailable ? "Tugagan" : t.price-text;
+                                font-size: 15px;
+                                font-weight: 800;
+                                color: t.unavailable ? Theme.danger : (Theme.dark-mode ? #34D399 : #047857);
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // C) buyurtma (savat) + to'lov
+        Rectangle {
+            width: 300px;
+            border-radius: 16px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border-soft;
+            clip: true;
+
+            VerticalLayout {
+                Rectangle {
+                    height: 40px;
+                    background: Theme.k-field-bg;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        Text { horizontal-stretch: 1; text: "BUYURTMA"; font-size: 11px; font-weight: 800; color: Theme.k-muted; vertical-alignment: center; }
+                        Text { text: root.total-count-text; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                }
+
+                // Sotuvdan keyin: qaytim katta ko'rinib turadi (keyingi taom bosilguncha).
+                if root.cart-items.length == 0 && root.done-amount != "": VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 12px;
+                    spacing: 8px;
+                    alignment: start;
+                    Rectangle {
+                        border-radius: 14px;
+                        background: Theme.k-green-soft;
+                        border-width: 2px;
+                        border-color: Theme.k-green;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 4px;
+                            Text { text: root.done-title; font-size: 12px; font-weight: 700; color: Theme.dark-mode ? #A7F3D0 : #065F46; }
+                            Text { text: root.done-amount + " so'm"; font-size: 34px; font-weight: 800; color: Theme.dark-mode ? #A7F3D0 : #065F46; overflow: elide; }
+                            Text { text: root.done-info; font-size: 12px; color: Theme.k-text2; wrap: word-wrap; }
+                        }
+                    }
+                    Text { text: root.done-receipt; font-size: 13px; font-weight: 700; color: Theme.k-text2; wrap: word-wrap; }
+                }
+
+                if root.cart-items.length == 0 && root.done-amount == "": Rectangle {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: center;
+                        padding: 16px;
+                        spacing: 6px;
+                        Text { text: "Buyurtma bo'sh"; font-size: 16px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; }
+                        Text {
+                            text: "Taomni bosing yoki ichimlik shtrix-kodini skanerlang";
+                            font-size: 12px;
+                            color: Theme.k-muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if root.cart-items.length > 0: Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: root.cart-items.length * 80px + 4px;
+                    VerticalLayout {
+                        alignment: start;
+                        for item[idx] in root.cart-items: Rectangle {
+                            height: 80px;
+                            background: item.is-last-scanned ? Theme.k-green-soft : transparent;
+                            TouchArea { clicked => { root.select-line(idx); } }
+                            if item.is-last-scanned: Rectangle { x: 0px; width: 4px; background: Theme.k-green; }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                            VerticalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    height: 22px;
+                                    spacing: 6px;
+                                    Text { horizontal-stretch: 1; text: item.name; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                    Text { text: item.line-total-text; font-size: 14px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                                }
+                                HorizontalLayout {
+                                    height: 40px;
+                                    spacing: 6px;
+                                    if CafeState.item-notes: Rectangle {
+                                        horizontal-stretch: 1;
+                                        border-radius: 10px;
+                                        background: CafeState.line-notes[idx] != "" ? Theme.k-amber-bg : Theme.k-field-bg;
+                                        border-width: 1.5px;
+                                        border-color: CafeState.line-notes[idx] != "" ? #F59E0B : Theme.k-border;
+                                        TouchArea { mouse-cursor: pointer; clicked => { CafeState.open-note(idx); } }
+                                        Text {
+                                            x: 10px;
+                                            width: parent.width - 16px;
+                                            height: parent.height;
+                                            text: CafeState.line-notes[idx] != "" ? "! " + CafeState.line-notes[idx] : "+ Izoh";
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: CafeState.line-notes[idx] != "" ? (Theme.dark-mode ? #FCD34D : #92400E) : Theme.k-muted;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    if !CafeState.item-notes: Text {
+                                        horizontal-stretch: 1;
+                                        text: item.unit-price-text;
+                                        font-size: 12px;
+                                        color: Theme.k-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if !item.is-weighed: HorizontalLayout {
+                                        spacing: 2px;
+                                        Rectangle {
+                                            width: 42px;
+                                            border-radius: 10px;
+                                            background: Theme.k-key-bg;
+                                            border-width: 1.5px;
+                                            border-color: Theme.k-border;
+                                            TouchArea { mouse-cursor: pointer; clicked => { root.dec-qty(idx); } }
+                                            Rectangle { width: 12px; height: 2.5px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; border-radius: 1px; background: Theme.k-text; }
+                                        }
+                                        Text { width: 30px; text: item.qty; font-size: 16px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                                        Rectangle {
+                                            width: 42px;
+                                            border-radius: 10px;
+                                            background: Theme.k-key-bg;
+                                            border-width: 1.5px;
+                                            border-color: Theme.k-border;
+                                            TouchArea { mouse-cursor: pointer; clicked => { root.inc-qty(idx); } }
+                                            Text { text: "+"; font-size: 20px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                    }
+                                    if item.is-weighed: Rectangle {
+                                        width: 116px;
+                                        border-radius: 10px;
+                                        background: Theme.k-green-soft;
+                                        border-width: 1.5px;
+                                        border-color: Theme.k-green;
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.edit-cart-weight(idx); } }
+                                        Text { text: item.qty-text; font-size: 14px; font-weight: 800; color: Theme.dark-mode ? #A7F3D0 : #065F46; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.k-border-soft; }
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 6px;
+
+                    if CafeState.service-text != "": HorizontalLayout {
+                        height: 18px;
+                        Text { horizontal-stretch: 1; text: "Taomlar"; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; }
+                        Text { text: CafeState.subtotal-text; font-size: 13px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
+                    }
+                    if CafeState.service-text != "": HorizontalLayout {
+                        height: 18px;
+                        Text { horizontal-stretch: 1; text: CafeState.service-label; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; }
+                        Text { text: CafeState.service-text; font-size: 13px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        height: 42px;
+                        spacing: 4px;
+                        Text { horizontal-stretch: 1; text: "JAMI"; font-size: 12px; font-weight: 800; color: Theme.k-muted; vertical-alignment: bottom; }
+                        Text { text: root.total-text; font-size: 32px; font-weight: 800; color: root.cart-items.length == 0 ? #8B97A8 : Theme.k-text; vertical-alignment: bottom; }
+                        Text { text: "so'm"; font-size: 13px; font-weight: 600; color: Theme.k-muted; vertical-alignment: bottom; }
+                    }
+                    if root.pay-error != "" && root.cart-items.length > 0: Text {
+                        text: root.pay-error;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: Theme.danger;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        height: 44px;
+                        spacing: 6px;
+                        opacity: root.cart-items.length > 0 ? 1.0 : 0.45;
+                        for amt in [0, 50000, 100000]: Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 12px;
+                            background: root.quick-cash == amt ? Theme.k-green-soft : Theme.k-key-bg;
+                            border-width: 1.5px;
+                            border-color: root.quick-cash == amt ? Theme.k-green : Theme.k-border;
+                            TouchArea { mouse-cursor: pointer; clicked => { root.quick-cash = amt; } }
+                            Text {
+                                text: amt == 0 ? "Aniq" : (amt == 50000 ? "50 000" : "100 000");
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: root.quick-cash == amt ? (Theme.dark-mode ? #A7F3D0 : #065F46) : Theme.k-text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 60px;
+                        spacing: 6px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 16px;
+                            background: root.cart-items.length > 0 ? Theme.k-green : Theme.k-off-bg;
+                            TouchArea { mouse-cursor: pointer; enabled: root.cart-items.length > 0; clicked => { root.pay-cash-now(); } }
+                            Text { text: "NAQD"; font-size: 18px; font-weight: 800; color: root.cart-items.length > 0 ? #FFFFFF : Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 16px;
+                            background: root.cart-items.length > 0 ? #1D4ED8 : Theme.k-off-bg;
+                            TouchArea { mouse-cursor: pointer; enabled: root.cart-items.length > 0; clicked => { root.pay-card-now(); } }
+                            Text { text: "KARTA"; font-size: 18px; font-weight: 800; color: root.cart-items.length > 0 ? #FFFFFF : Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 48px;
+                        spacing: 6px;
+                        PillButton { horizontal-stretch: 1; label: "Aralash / Nasiya"; clicked => { root.open-mixed(); } }
+                        Rectangle {
+                            width: 112px;
+                            border-radius: 12px;
+                            background: root.no-receipt ? Theme.k-green-soft : Theme.k-key-bg;
+                            border-width: 1.5px;
+                            border-color: root.no-receipt ? Theme.k-green : Theme.k-border;
+                            TouchArea { mouse-cursor: pointer; clicked => { root.toggle-no-receipt(); } }
+                            Text {
+                                width: parent.width - 12px;
+                                x: 6px;
+                                height: parent.height;
+                                text: "Chek kerak emas";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: Theme.k-text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Nom bo'yicha qidiruv natijalari (masalan ichimlik nomi yozilganda). Kirim narxi yoki foyda ko'rsatilmaydi.
+    if root.catalog-open: Rectangle {
+        background: #131B268C;
+        TouchArea { clicked => { root.catalog-open = false; root.catalog-dismissed(); } }
+        Rectangle {
+            width: Math.min(600px, parent.width - 32px);
+            height: Math.min(520px, parent.height - 32px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 16px;
+            drop-shadow-color: #131B2659;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                HorizontalLayout {
+                    height: 64px;
+                    padding-left: 20px;
+                    padding-right: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: root.price-filter-text != "" ? "Narx bo'yicha" : "Qidiruv"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                        Text { text: root.price-filter-text != "" ? root.price-filter-text : "Tovarni bosing: buyurtmaga 1 dona qo'shiladi"; font-size: 12px; color: Theme.k-muted; }
+                    }
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 24px;
+                        background: Theme.k-field-bg;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.catalog-open = false; root.catalog-dismissed(); } }
+                        Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.k-border-soft; }
+                if root.catalog-items.length == 0: Rectangle {
+                    vertical-stretch: 1;
+                    Text { text: "Tovar topilmadi"; font-size: 15px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                if root.catalog-items.length > 0: Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: root.catalog-items.length * 62px + 12px;
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-top: 8px;
+                        spacing: 6px;
+                        alignment: start;
+                        for prod in root.catalog-items: Rectangle {
+                            height: 56px;
+                            border-radius: 12px;
+                            background: Theme.k-key-bg;
+                            border-width: 1.5px;
+                            border-color: Theme.k-border;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.add-from-catalog(prod.barcode);
+                                    root.catalog-open = false;
+                                    root.catalog-dismissed();
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: prod.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                    Text { text: prod.barcode + " · " + prod.stock-total-text; font-size: 11px; color: Theme.k-muted; overflow: elide; }
+                                }
+                                Text { text: prod.sale-unit-text; min-width: 96px; font-size: 14px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Taomga izoh: tezkor tugmalar + erkin matn (ekran klaviaturasi bilan).
+    if CafeState.note-open: Rectangle {
+        background: #131B268C;
+        TouchArea { clicked => { CafeState.cancel-note(); } }
+        Rectangle {
+            width: Math.min(540px, parent.width - 32px);
+            height: 304px;
+            x: (parent.width - self.width) / 2;
+            y: root.keyboard-open ? 8px : (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 16px;
+            drop-shadow-color: #131B2659;
+            TouchArea { }
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: "Taomga izoh"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                        Text { text: CafeState.note-title; font-size: 13px; color: Theme.k-muted; overflow: elide; }
+                    }
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: 24px;
+                        background: Theme.k-field-bg;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeState.cancel-note(); } }
+                        Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                    }
+                }
+                Rectangle {
+                    height: 52px;
+                    border-radius: 12px;
+                    background: Theme.k-field-bg;
+                    border-width: 1.5px;
+                    border-color: note-in.has-focus ? Theme.k-green : Theme.k-border;
+                    TouchArea { clicked => { note-in.focus(); root.request-keyboard(); } }
+                    if CafeState.note-text == "": Text {
+                        x: 14px;
+                        height: parent.height;
+                        text: "Masalan: piyozsiz, tezroq";
+                        font-size: 15px;
+                        color: Theme.k-muted;
+                        vertical-alignment: center;
+                    }
+                    note-in := TextInput {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        height: parent.height;
+                        text <=> CafeState.note-text;
+                        font-size: 16px;
+                        color: Theme.k-text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accepted => { CafeState.save-note(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for chip in ["piyozsiz", "achchiq", "sousiz", "ko'p sous"]: NoteChip {
+                        label: chip;
+                        clicked => { CafeState.note-chip(chip); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 52px;
+                    spacing: 8px;
+                    PillButton { horizontal-stretch: 1; label: "Tozalash"; clicked => { CafeState.note-text = ""; } }
+                    PillButton { horizontal-stretch: 2; label: "Saqlash"; primary: true; clicked => { CafeState.save-note(); } }
+                }
+            }
+        }
+    }
+
+    if CafeState.orders-open: CafeOrdersView { }
+}

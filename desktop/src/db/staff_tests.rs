@@ -33,7 +33,7 @@ fn product(db: &Database) -> String {
 }
 
 fn sell_cash(db: &Database, pid: &str, shift: &Shift, name: &str, qty: i64) -> sales::SaleRecord {
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { cafe: None,
         split: None,
         shift_id: shift.id.clone(),
         cashier_name: name.into(),
@@ -557,6 +557,7 @@ fn sell_with_discount(db: &Database, pid: &str, shift: &Shift, discount: i64) ->
         discount_uzs: discount,
         paid_uzs: 0,
         items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: 10, marking_code: None }],
+        cafe: None,
     })
 }
 

@@ -372,3 +372,83 @@ fn test_phone_product_edit_and_cloud_copy_commit_atomically() {
     assert_eq!(db.fetch_pending_outbox(50).unwrap().iter().filter(|e| e.id == "phone-ev-1").count(), 1);
     assert_eq!(db.fetch_pending_outbox(50).unwrap().len(), before);
 }
+
+// ---- cafe mode over Wi-Fi (inert for shops) ----
+
+#[test]
+fn test_wifi_products_carry_track_stock_and_shop_features_route() {
+    let db = Database::open_in_memory().expect("db");
+    let sync_state = SyncState::new(0);
+    let started = Instant::now();
+    let shop_item = sample_product(&db, 10);
+
+    // Shop: every product tracked, features document never saved -> {}.
+    let (code, _, body) = route_protected_request("GET", "/api/v1/products", "", b"", &db, &sync_state, started);
+    assert_eq!(code, 200);
+    let list: serde_json::Value = serde_json::from_str(&body).expect("json list");
+    assert_eq!(list[0]["id"].as_str(), Some(shop_item.id.as_str()));
+    assert_eq!(list[0]["track_stock"], serde_json::json!(true));
+    let (code, _, body) = route_protected_request("GET", "/api/v1/shop/features", "", b"", &db, &sync_state, started);
+    assert_eq!(code, 200);
+    let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v, serde_json::json!({"features": {}, "updated_at": ""}));
+    let (code, _, _) = route_protected_request("PUT", "/api/v1/shop/features", "", b"{}", &db, &sync_state, started);
+    assert_eq!(code, 405);
+
+    // Cafe: a stockless dish and saved features (the local kitchen printer name is never sent).
+    db.set_track_stock(&shop_item.id, false).expect("track_stock");
+    let mut f = crate::cafe::features::CafeFeatures::preset("fastfood");
+    f.kitchen_printer_name = "Oshxona XP".into();
+    f.save(&db).expect("save features");
+    let (_, _, body) = route_protected_request("GET", "/api/v1/products", "", b"", &db, &sync_state, started);
+    let list: serde_json::Value = serde_json::from_str(&body).expect("json list");
+    assert_eq!(list[0]["track_stock"], serde_json::json!(false));
+    let (_, _, body) = route_protected_request("GET", "/api/v1/shop/features", "", b"", &db, &sync_state, started);
+    let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v["features"]["business_type"], serde_json::json!("fastfood"));
+    assert_eq!(v["features"]["sell_without_stock"], serde_json::json!(true));
+    assert!(v["features"].get("kitchen_printer_name").is_none(), "{v}");
+    assert_eq!(v["updated_at"], serde_json::json!(""));
+}
+
+#[test]
+fn test_wifi_phone_product_edit_applies_and_forwards_track_stock() {
+    let db = Database::open_in_memory().expect("db");
+    let prod = sample_product(&db, 10);
+    let ids: Vec<String> = db.fetch_pending_outbox(50).unwrap().into_iter().map(|e| e.id).collect();
+    db.mark_outbox_synced(&ids).unwrap();
+    let tracks = |db: &Database| db.product_tracks_stock(&prod.id).unwrap();
+
+    let edit = |ev_id: &str, track: Option<bool>| {
+        let mut payload = serde_json::to_value(db.get_product_by_id(&prod.id).unwrap()).unwrap();
+        payload.as_object_mut().unwrap().remove("stock_qty");
+        if let Some(t) = track {
+            payload["track_stock"] = serde_json::Value::from(t);
+        }
+        new_event(ev_id, "product_upsert", payload)
+    };
+
+    // A shop edit (no field): stays tracked, the cloud copy has no `track_stock`.
+    let mut changed = false;
+    assert!(apply_mobile_event(&db, &edit("ph-1", None), &mut changed));
+    assert!(tracks(&db));
+    let pending = db.fetch_pending_outbox(50).unwrap();
+    let copy = pending.iter().find(|e| e.id == "ph-1").expect("cloud copy");
+    assert!(copy.payload.get("track_stock").is_none(), "{:?}", copy.payload);
+
+    // The phone marks it as a dish: applied locally and forwarded (stock never travels).
+    assert!(apply_mobile_event(&db, &edit("ph-2", Some(false)), &mut changed));
+    assert!(!tracks(&db));
+    assert_eq!(db.get_product_by_id(&prod.id).unwrap().stock_qty, 10, "stock untouched");
+    let pending = db.fetch_pending_outbox(50).unwrap();
+    let copy = pending.iter().find(|e| e.id == "ph-2").expect("cloud copy");
+    assert_eq!(copy.event_type, "product_upsert");
+    assert_eq!(copy.payload["track_stock"], serde_json::json!(false));
+    assert_eq!(copy.payload["stock_qty"], serde_json::json!(0));
+
+    // Absent field keeps the dish; an explicit true turns stock tracking back on.
+    assert!(apply_mobile_event(&db, &edit("ph-3", None), &mut changed));
+    assert!(!tracks(&db));
+    assert!(apply_mobile_event(&db, &edit("ph-4", Some(true)), &mut changed));
+    assert!(tracks(&db));
+}

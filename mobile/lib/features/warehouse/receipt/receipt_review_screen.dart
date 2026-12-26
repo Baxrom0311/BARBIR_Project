@@ -59,7 +59,7 @@ class _ReceiptReviewScreenState extends State<ReceiptReviewScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       builder: (_) => _ProductPicker(
-        products: widget.controller.products,
+        products: stockTrackedProducts(widget.controller.products),
         suggestions: l.matches,
         initialQuery: l.product == null ? l.name : '',
       ),

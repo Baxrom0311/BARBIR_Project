@@ -186,6 +186,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_clear_cart(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 let mut st = st_rc.borrow_mut();
+                // Kafe: yopilgan chekning taom izohlari keyingi chekka o'tib qolmasin (do'konda inert).
+                crate::callbacks::cafe::forget_slot_notes(st.active_slot, st.carts.len());
                 st.finish_active_cart();
                 ui.set_discount_input("".into());
                 reset_pay_inputs(&ui);
@@ -277,11 +279,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     return;
                 }
                 if let Some((pid, name, step, _)) = check {
-                    let live_stock = st
-                        .db
-                        .get_product_by_id(&pid)
-                        .map(|p| p.stock_qty)
-                        .unwrap_or(0);
+                    let live_stock = if crate::callbacks::cafe::stockless(&st.db, &pid) {
+                        i64::MAX
+                    } else {
+                        st.db.get_product_by_id(&pid).map(|p| p.stock_qty).unwrap_or(0)
+                    };
                     let cur_total = cart_base_qty_for_product(st.active_cart(), &pid);
                     if cur_total.saturating_add(step) > live_stock {
                         if let Some(line) = st.active_cart_mut().get_mut(line_idx) {
@@ -518,7 +520,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                                 return;
                             }
                         };
-                        match apply_weight(st.active_cart_mut(), &WeightTarget::EditLine { index: idx }, &live, grams) {
+                        let stockless = crate::callbacks::cafe::stockless(&st.db, &live.id);
+                        match apply_weight_checked(st.active_cart_mut(), &WeightTarget::EditLine { index: idx }, &live, grams, !stockless) {
                             Ok(_) => refresh_cart_ui(&ui, &st),
                             Err(msg) => set_toast(&ui, &mut st, &msg, true),
                         }
@@ -536,7 +539,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         return;
                     }
                     let step = if line.sold_as_pack { line.product.pack_qty.max(1) } else { 1 };
-                    let live_stock = st.db.get_product_by_id(&line.product.id).map(|p| p.stock_qty).unwrap_or(0);
+                    let live_stock = if crate::callbacks::cafe::stockless(&st.db, &line.product.id) {
+                        i64::MAX
+                    } else {
+                        st.db.get_product_by_id(&line.product.id).map(|p| p.stock_qty).unwrap_or(0)
+                    };
                     let others = cart_base_qty_for_product(st.active_cart(), &line.product.id) - line.qty * step;
                     if others.saturating_add(qty.saturating_mul(step)) > live_stock {
                         set_toast(
@@ -686,6 +693,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_cancel_check(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut st = st_rc.borrow_mut();
+            // Kafe: bekor qilingan chekning taom izohlari o'chadi, keyingi cheklarniki bittaga suriladi (do'konda inert).
+            crate::callbacks::cafe::forget_slot_notes(st.active_slot, st.carts.len());
             if st.carts.len() > 1 {
                 let slot = st.active_slot;
                 st.carts.remove(slot);
@@ -810,7 +819,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 /// Receipt total after the typed discount.
 fn current_total(ui: &MainWindow, st: &AppState) -> i64 {
     let subtotal = st.subtotal();
-    subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal)
+    let after_discount = subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
+    after_discount + crate::callbacks::cafe::service_charge(&st.db, after_discount)
 }
 
 fn get_pay_field(ui: &MainWindow, i: i32) -> String {

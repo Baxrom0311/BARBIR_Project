@@ -264,6 +264,9 @@ impl Database {
             let tx = conn.transaction()?;
             tx.execute_batch(
                 "
+                DELETE FROM cafe_order_lines;
+                DELETE FROM cafe_orders;
+                DELETE FROM cafe_menu_items;
                 DELETE FROM sale_items;
                 DELETE FROM sold_markings;
                 DELETE FROM remote_markings;

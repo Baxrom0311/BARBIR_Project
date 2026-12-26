@@ -147,7 +147,9 @@ fn apply_effect(tx: &rusqlite::Connection, ev: &MobileOutboxEvent, retry: bool) 
             }
             // Catalog edits from Mobile must never reset live stock (stock moves only via delta events).
             // Local merge + cloud copy (outbox, under the phone's own event id) are in the caller's transaction.
-            let (_, warnings) = Database::merge_phone_product_edit_in(tx, &prod, &ev.id)?;
+            // Cafe: optional `track_stock` (absent = keep the local value); the cloud copy carries it too.
+            let track_stock = ev.payload.get("track_stock").and_then(serde_json::Value::as_bool);
+            let (_, warnings) = Database::merge_phone_product_edit_in(tx, &prod, &ev.id, track_stock)?;
             Ok(Effect { changed: true, warnings })
         }
         "stock_intake" => {

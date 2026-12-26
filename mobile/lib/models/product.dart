@@ -16,6 +16,12 @@ List<Product> expiringProducts(
   return out;
 }
 
+/// Products whose stock is counted (everything except cafe dishes): stocktake, intake pickers, low-stock lists.
+List<Product> stockTrackedProducts(Iterable<Product> products) => [
+  for (final p in products)
+    if (p.trackStock) p,
+];
+
 class Product {
   const Product({
     required this.id,
@@ -38,6 +44,7 @@ class Product {
     String? unit,
     this.expiryDate,
     this.expiryDays,
+    this.trackStock = true,
   }) : _unit = unit;
 
   final String id;
@@ -72,6 +79,12 @@ class Product {
 
   /// Days until [expiryDate] as sent by the server (used when the date itself is missing).
   final int? expiryDays;
+
+  /// Cafe mode: false = a dish (`taom`) sold without stock. JSON `track_stock`, absent = true (every shop product).
+  final bool trackStock;
+
+  /// A cafe dish: no stock, no intake, no stocktake, never low stock.
+  bool get isDish => !trackStock;
 
   /// Days until the latest delivery expires (negative = expired), null when unknown.
   int? daysToExpiry([DateTime? now]) =>
@@ -136,8 +149,9 @@ class Product {
     return v.length >= 10 ? v.substring(0, 10) : null;
   }
 
-  bool get isOutOfStock => stockQty <= 0;
-  bool get isLowStock => stockQty > 0 && stockQty <= minStockQty;
+  // Dishes have no stock: never "tugagan" or "kam qolgan".
+  bool get isOutOfStock => trackStock && stockQty <= 0;
+  bool get isLowStock => trackStock && stockQty > 0 && stockQty <= minStockQty;
   int get effectivePackQty => packQty < 1 ? 1 : packQty;
   int get effectivePackCostPrice => costPrice * effectivePackQty;
   int get effectivePackSalePrice =>
@@ -150,6 +164,7 @@ class Product {
     bool? isActive,
     String? updatedAt,
     String? expiryDate,
+    bool? trackStock,
   }) {
     return Product(
       id: id,
@@ -172,6 +187,7 @@ class Product {
       unit: _unit,
       expiryDate: expiryDate ?? this.expiryDate,
       expiryDays: expiryDate != null ? null : expiryDays,
+      trackStock: trackStock ?? this.trackStock,
     );
   }
 
@@ -207,6 +223,7 @@ class Product {
       unit: unit,
       expiryDate: _cleanDate(json['expiry_date']),
       expiryDays: (json['expiry_days'] as num?)?.toInt(),
+      trackStock: json['track_stock'] != false && json['track_stock'] != 0,
     );
   }
 
@@ -232,6 +249,8 @@ class Product {
       'unit': unit,
       if (expiryDate != null) 'expiry_date': expiryDate,
       if (expiryDays != null) 'expiry_days': expiryDays,
+      // Only dishes carry it, so a shop product serializes exactly as before (absent = true).
+      if (!trackStock) 'track_stock': false,
     };
   }
 }

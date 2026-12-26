@@ -2,6 +2,7 @@
 
 mod applog;
 mod backup;
+mod cafe;
 mod calculator;
 mod db;
 mod fsutil;

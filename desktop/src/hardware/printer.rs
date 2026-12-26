@@ -72,6 +72,13 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
         format!("SAVDO CHEKI {}", sale.display_number(cfg.kassa_no))
     };
     push_ascii_line(&mut buf, &title);
+    if let Some(order) = &sale.cafe {
+        // Cafe sale: big order number (double width + height) and the order type.
+        buf.extend_from_slice(&[0x1D, 0x21, 0x11]);
+        push_ascii_line(&mut buf, &format!("BUYURTMA #{}", order.order_no));
+        buf.extend_from_slice(&[0x1D, 0x21, 0x00]);
+        push_ascii_line(&mut buf, crate::cafe::order_type_label(&order.order_type));
+    }
     buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
 
     // Left align (ESC a 0)
@@ -102,9 +109,17 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
     }
 
     push_ascii_line(&mut buf, &dash);
-    if sale.discount_uzs > 0 {
+    let service = sale.cafe.as_ref().map_or(0, |o| o.service_charge_uzs);
+    if sale.discount_uzs > 0 || service > 0 {
         push_ascii_line(&mut buf, &pad_lr("Oraliq jami:", &format!("{} so'm", format_uzs(sale.subtotal_uzs)), w));
-        push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(sale.discount_uzs)), w));
+        if sale.discount_uzs > 0 {
+            push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(sale.discount_uzs)), w));
+        }
+    }
+    if service > 0 {
+        let base = sale.subtotal_uzs - sale.discount_uzs;
+        let label = format!("{}:", crate::cafe::service_charge_label(service, base));
+        push_ascii_line(&mut buf, &pad_lr(&label, &format!("{} so'm", format_uzs(service)), w));
     }
     // Bold ON + double height for JAMI TO'LOV
     buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
@@ -563,6 +578,31 @@ fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> Pri
             fallback_used: false,
             message: format!("Mock print: {} bayt ({})", data.len(), printer_name),
         }
+    }
+}
+
+/// A second printer by its Windows queue name (the cafe kitchen printer). Unlike [`send_raw_to_printer`] it never
+/// takes the USB-direct path (that writes to the first USB printer, i.e. the receipt printer) and sends the bytes
+/// as they are (the caller picks ESC/POS or TSPL). Never panics.
+pub fn send_raw_to_named_printer(printer_name: &str, data: &[u8]) -> PrintOutcome {
+    #[cfg(target_os = "windows")]
+    {
+        match send_raw_windows(printer_name, data) {
+            Ok(written) => PrintOutcome {
+                sent_to_hardware: true,
+                fallback_used: false,
+                message: format!("{printer_name} ga yuborildi ({written} bayt)"),
+            },
+            Err(err) => {
+                warn!(printer = printer_name, error = %err, "Ikkinchi printerga yuborib bo'lmadi");
+                PrintOutcome { sent_to_hardware: false, fallback_used: false, message: format!("Printer ulanmagan ({printer_name}): {err}") }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        info!(printer = printer_name, bytes = data.len(), "Mock print (non-Windows)");
+        PrintOutcome { sent_to_hardware: false, fallback_used: false, message: format!("Mock print: {} bayt ({})", data.len(), printer_name) }
     }
 }
 

@@ -84,12 +84,13 @@ var snapshotSQL = map[string]string{
 			'id', id, 'name', name, 'barcode', barcode, 'pack_barcode', pack_barcode, 'category', category,
 			'pack_qty', pack_qty, 'stock_qty', stock_qty, 'min_stock_qty', min_stock_qty, 'cost_price', cost_price,
 			'sale_price', sale_price, 'pack_sale_price', pack_sale_price, 'is_marked', is_marked, 'is_active', is_active,
-			'sku', sku, 'is_weighed', is_weighed, 'unit', unit, 'created_at', created_at, 'updated_at', updated_at)::text
+			'sku', sku, 'is_weighed', is_weighed, 'unit', unit, 'track_stock', track_stock,
+			'created_at', created_at, 'updated_at', updated_at)::text
 		FROM products WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
 		ORDER BY id LIMIT $5`,
 
 	SectionSales: `
-		SELECT 0 AS ord, s.id, jsonb_build_object(
+		SELECT 0 AS ord, s.id, (jsonb_build_object(
 			'id', s.id, 'receipt_number', s.receipt_number, 'shift_id', s.shift_id, 'cashier_name', s.cashier_name,
 			'payment_method', s.payment_method, 'customer_name', s.customer_name, 'subtotal_uzs', s.subtotal_uzs,
 			'discount_uzs', s.discount_uzs, 'total_uzs', s.total_uzs, 'paid_uzs', s.paid_uzs, 'change_uzs', s.change_uzs,
@@ -101,7 +102,17 @@ var snapshotSQL = map[string]string{
 				'barcode', i.barcode, 'sold_as_pack', i.sold_as_pack, 'pack_qty', i.pack_qty, 'input_qty', i.input_qty,
 				'base_qty', i.base_qty, 'unit_price', i.unit_price, 'unit_cost', i.unit_cost, 'line_total', i.line_total,
 				'line_profit', i.line_profit, 'marking_code', i.marking_code) ORDER BY i.id)
-				FROM sale_items i WHERE i.shop_id = s.shop_id AND i.sale_id = s.id), '[]'::jsonb))::text
+				FROM sale_items i WHERE i.shop_id = s.shop_id AND i.sale_id = s.id), '[]'::jsonb))
+			-- cafe sales only: plain shop sales keep exactly the old shape (no "cafe" key)
+			|| COALESCE((SELECT jsonb_build_object('cafe', jsonb_build_object(
+				'id', o.id, 'sale_id', o.sale_id, 'order_no', o.order_no, 'order_day', o.order_day,
+				'order_type', o.order_type, 'table_label', o.table_label, 'note', o.note,
+				'service_charge_uzs', o.service_charge_uzs, 'kitchen_status', o.kitchen_status, 'created_at', o.created_at,
+				'lines', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+					'product_id', l.product_id, 'name', l.name, 'qty', l.qty, 'note', l.note, 'to_kitchen', l.to_kitchen)
+					ORDER BY l.line_no)
+					FROM cafe_order_lines l WHERE l.shop_id = o.shop_id AND l.order_id = o.id), '[]'::jsonb)))
+				FROM cafe_orders o WHERE o.shop_id = s.shop_id AND o.sale_id = s.id), '{}'::jsonb))::text
 		FROM sales s WHERE s.shop_id = $1 AND s.kassa_no = $2::int AND (0, s.id) > ($3::int, $4::text)
 		ORDER BY s.id LIMIT $5`,
 

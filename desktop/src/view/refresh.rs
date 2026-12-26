@@ -165,7 +165,8 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
             is_weighed: line.is_weighed(),
             qty_text: if line.is_weighed() { crate::weight::format_qty_receipt(line.qty, line.unit_code()) } else { line.qty.to_string() }.into(),
             stock_text: crate::weight::stock_label_unit(line.unit_code(), line.product.stock_qty, 1).into(),
-            low_stock: line.product.is_low_stock() || line.product.is_out_of_stock(),
+            low_stock: (line.product.is_low_stock() || line.product.is_out_of_stock())
+                && !crate::callbacks::cafe::stockless(&state.db, &line.product.id),
             is_marked: line.product.is_marked,
             has_marking: line.marking_code.is_some(),
             is_last_scanned: state.last_scanned_idx == Some(i),
@@ -235,8 +236,10 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
 
     let subtotal = state.subtotal();
     let discount = parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
-    let total = subtotal - discount;
+    // Kafe: xizmat haqi jamiga qo'shiladi (do'konda 0).
+    let total = subtotal - discount + crate::callbacks::cafe::service_charge(&state.db, subtotal - discount);
     ui.set_total_text(format_uzs(total).into());
+    crate::callbacks::cafe::refresh_cart_side(ui, state, subtotal - discount);
 
     refresh_pay_ui(ui, total);
 }
@@ -543,6 +546,8 @@ pub(crate) fn refresh_products_only(ui: &MainWindow, state: &AppState, query: &s
             }
         })
         .collect();
+    // Kafe rejimi: qoldiqsiz taomlar "Taom" (do'konda qatorlar o'zgarmaydi).
+    let rows = crate::callbacks::cafe_menu_admin::mark_dish_rows(&state.db, state.ombor_filter, rows);
 
     ui.set_products(ModelRc::new(VecModel::from(rows)));
 }
@@ -751,15 +756,18 @@ pub(crate) fn fill_receipt_detail(ui: &MainWindow, state: &AppState, sale_id: &s
         })
         .collect();
     let discount = if sale.discount_uzs != 0 { format!("{} so'm", format_uzs(sale.discount_uzs.abs())) } else { String::new() };
+    // Kafe sotuvi: " · Buyurtma #N" va xizmat haqi; do'konda ikkalasi "".
+    let (order_suffix, service) = crate::callbacks::cafe::receipt_detail_extras(&sale);
     ui.set_receipt_detail(ReceiptDetail {
         id: sale.id.clone().into(),
-        number: format!("Chek {}", sale.display_number(kassa_no)).into(),
+        number: format!("Chek {}{order_suffix}", sale.display_number(kassa_no)).into(),
         time_text: format_tashkent_time(&sale.created_at, true).into(),
         cashier: sale.cashier_name.clone().into(),
         customer: sale.customer_name.clone().into(),
         is_refund: sale.is_refund,
         subtotal_text: format!("{} so'm", format_uzs(sale.subtotal_uzs)).into(),
         discount_text: discount.into(),
+        service_text: service.into(),
         total_text: format!("{} so'm", format_uzs(sale.total_uzs)).into(),
         cash_text: money(cash).into(),
         card_text: money(card).into(),

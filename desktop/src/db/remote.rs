@@ -548,6 +548,7 @@ fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Va
         "supplier_tx" => apply_supplier_tx(conn, &ev.payload),
         "staff_upsert" => super::staff::apply_staff_event(conn, &ev.payload),
         "handover_accept" => super::staff::apply_handover_event(conn, &ev.payload),
+        "cafe_features" => crate::cafe::features::apply_remote(conn, &ev.payload),
         // shift_open / shift_close / cash_op are for the server and the phone; unknown types must never block the cursor.
         _ => Ok(RemoteOutcome::Ignored),
     }
@@ -684,6 +685,7 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
                         i64::from(p.is_marked), p.updated_at, id, new_sku, i64::from(new_weighed), new_unit
                     ],
                 )?;
+                crate::cafe::menu::apply_remote_track_stock(conn, payload, &id)?;
             }
             Ok(RemoteOutcome::Applied { catalog_changed: true, warnings })
         }
@@ -718,6 +720,7 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
                     i64::from(p.is_marked), created, updated, new_sku, i64::from(weighed_new), unit_new
                 ],
             )?;
+            crate::cafe::menu::apply_remote_track_stock(conn, payload, &id)?;
             Ok(RemoteOutcome::Applied { catalog_changed: true, warnings })
         }
     }
@@ -936,7 +939,10 @@ fn apply_sale(conn: &Connection, v: &Value, defer: &mut Vec<Value>) -> DbResult<
             continue;
         };
         // Refund payloads carry the original (positive) quantities; the stock goes back.
-        add_stock(conn, &pid, if is_refund { qty.abs() } else { -qty.abs() })?;
+        // Cafe dishes (track_stock = 0) never move stock, same as checkout.
+        if crate::cafe::menu::tracks_stock(conn, &pid)? {
+            add_stock(conn, &pid, if is_refund { qty.abs() } else { -qty.abs() })?;
+        }
         changed = true;
     }
     if unknown.is_empty() {
@@ -1307,6 +1313,7 @@ mod tests {
                 input_qty: 1,
                 marking_code: Some("CODE-X".into()),
             }],
+            cafe: None,
         });
         assert!(matches!(res, Err(DbError::DuplicateMarking(_))));
         // a refund event frees the code
@@ -1501,7 +1508,7 @@ mod tests {
             payment_method: crate::db::sales::PaymentMethod::Cash, customer_name: String::new(),
             subtotal_uzs: 1, discount_uzs: 0, total_uzs: 1, paid_uzs: 1, change_uzs: 0, total_cost_uzs: 0,
             cash_uzs: 1, card_uzs: 0, debt_uzs: 0,
-            net_profit_uzs: 1, is_refund: false, created_at: now_iso(), items: vec![], kassa_no: 0,
+            net_profit_uzs: 1, is_refund: false, created_at: now_iso(), items: vec![], kassa_no: 0, cafe: None,
         };
         db.with_conn(|c| {
             let tx = c.transaction()?;
@@ -1615,7 +1622,7 @@ mod tests {
         a.set_setting(SETTING_KASSA_NO, "2").unwrap();
         let p = product(&a, "Fanta", "9100", 50);
         let shift = a.ensure_open_shift("Kassir", 0).unwrap();
-        a.complete_sale(CheckoutInput { split: None,
+        a.complete_sale(CheckoutInput { cafe: None, split: None,
             shift_id: shift.id.clone(),
             cashier_name: "Kassir".into(),
             payment_method: PaymentMethod::Debt,

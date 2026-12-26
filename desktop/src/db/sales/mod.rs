@@ -245,6 +245,9 @@ pub struct CheckoutInput {
     pub discount_uzs: i64,
     pub paid_uzs: i64,
     pub items: Vec<CheckoutItemInput>,
+    /// Cafe / fast-food order (order type, notes, service charge). `None` for shops: nothing changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cafe: Option<crate::cafe::CafeOrderMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -325,6 +328,9 @@ pub struct SaleRecord {
     /// Kassa number the receipt was issued under (0 = unknown, an old row: show the current setting).
     #[serde(default)]
     pub kassa_no: i64,
+    /// Cafe order of this sale. Only cafe sales carry it, so shop sale payloads are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cafe: Option<crate::cafe::CafeOrderRecord>,
 }
 
 impl SaleRecord {

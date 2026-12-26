@@ -508,6 +508,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       value: c.darkMode,
                       onChanged: (_) => c.toggleDarkMode(),
                     ),
+                    if (c.isCafeMode) ...[
+                      const Divider(height: 1),
+                      ListTile(
+                        key: const Key('business_type_tile'),
+                        leading: const Icon(
+                          Icons.restaurant_menu_rounded,
+                          color: BariBizColors.omborOrange,
+                        ),
+                        title: Text(
+                          'Biznes turi: ${c.shopFeatures.businessTypeLabel}',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        subtitle: const Text(
+                          "Kassadagi sozlamalarda o'zgartiriladi",
+                          style: TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                    ],
                     const Divider(height: 1),
                     SwitchListTile(
                       key: const Key('ai_consent_switch'),

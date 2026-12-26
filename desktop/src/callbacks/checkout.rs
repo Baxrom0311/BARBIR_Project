@@ -77,7 +77,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     }
                 }
                 // Naqd / karta / nasiya amounts from the keypad. The summary validates them against the total.
-                let total_now = st.subtotal() - discount.clamp(0, st.subtotal());
+                let after_discount = st.subtotal() - discount.clamp(0, st.subtotal());
+                // Kafe: xizmat haqi jamiga qo'shiladi; do'konda 0 va `cafe: None`.
+                let total_now = after_discount + crate::callbacks::cafe::service_charge(&st.db, after_discount);
+                let cafe = crate::callbacks::cafe::checkout_meta(&st, after_discount);
                 let pay = crate::view::pay_entry::summarize(
                     total_now,
                     &ui.get_cash_input(),
@@ -121,6 +124,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     discount_uzs: discount,
                     paid_uzs: paid,
                     items,
+                    cafe,
                 }) {
                     Ok(sale) => {
                         info!(receipt = sale.receipt_number, total = sale.total_uzs, "Sotuv yakunlandi");
@@ -172,6 +176,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                             );
                         }
                         // Clear cart immediately for high-speed next customer & re-sync the other held cart slot!
+                        // Kafe: sotilgan chekning taom izohlari o'chadi, keyingi cheklarniki suriladi (do'konda inert).
+                        crate::callbacks::cafe::forget_slot_notes(st.active_slot, st.carts.len());
                         st.finish_active_cart();
                         let held_adjusted = sync_carts_with_live_db(&mut st);
                         ui.set_discount_input("".into());
@@ -184,6 +190,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         refresh_nasiya_customers(&ui, &st);
                         refresh_analytics_and_suppliers(&ui, &st);
                         st.sync_state.trigger_now();
+                        // Kafe: buyurtma raqami, izohlarni tozalash, oshxona cheki (fon oqimida). Do'konda hech narsa.
+                        crate::callbacks::cafe::after_sale(&ui, &st, &sale);
                         // The card stays until the receipt on screen changes (next scan, another slot, sign-out).
                         st.done_card_sig.set(Some(st.active_cart_signature()));
 

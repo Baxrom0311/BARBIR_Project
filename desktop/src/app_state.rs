@@ -204,6 +204,8 @@ impl AppState {
 
     /// Fresh, empty receipts (a new session).
     pub(crate) fn reset_carts(&mut self) {
+        // Kafe: xotiradagi taom izohlari ham yangidan (do'konda bo'sh — inert).
+        crate::callbacks::cafe::forget_all_notes();
         self.carts = vec![Vec::new()];
         self.held_at.clear();
         self.active_slot = 0;

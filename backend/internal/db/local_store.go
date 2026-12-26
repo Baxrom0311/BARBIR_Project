@@ -60,6 +60,8 @@ type localSnapshot struct {
 	SyncLog []models.PullEvent       `json:"sync_log,omitempty"`
 	NextSeq int64                    `json:"next_seq,omitempty"`
 	Devices map[string]models.Device `json:"devices,omitempty"`
+	// ShopFeatures is the feature profile (cafe mode); nil = never set.
+	ShopFeatures *models.ShopFeatures `json:"shop_features,omitempty"`
 }
 
 // LocalStore provides an atomic, zero-dependency embedded datastore for All-in-One POS monoblocks
@@ -186,6 +188,7 @@ type parsedLocalEvent struct {
 	writeoff       *models.WriteoffRecord
 	inventoryAudit *models.InventoryAuditRecord
 	stockAdjust    *models.StockAdjustRecord
+	features       json.RawMessage
 }
 
 // productUpsertFlags records which optional fields the payload explicitly carried.
@@ -196,6 +199,8 @@ type productUpsertFlags struct {
 	weighedSet bool
 	// unitSet: the payload carried a unit (or is_weighed, which implies one); otherwise the stored unit is kept.
 	unitSet bool
+	// trackSet: the payload carried track_stock; otherwise a new product tracks stock and an existing one keeps its value.
+	trackSet bool
 }
 
 // ClampDiscountPct limits a staff member's maximum discount to 0..100 (percent).
@@ -226,7 +231,7 @@ func parseProductUpsert(raw []byte) (models.Product, productUpsertFlags, error) 
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return p, productUpsertFlags{}, err
 	}
-	flags := productUpsertFlags{costSet: probe.CostPrice != nil, activeSet: probe.IsActive != nil, skuSet: probe.SKU != nil, weighedSet: probe.IsWeighed != nil}
+	flags := productUpsertFlags{costSet: probe.CostPrice != nil, activeSet: probe.IsActive != nil, skuSet: probe.SKU != nil, weighedSet: probe.IsWeighed != nil, trackSet: p.TrackStock != nil}
 	flags.unitSet = flags.weighedSet || (probe.Unit != nil && strings.TrimSpace(*probe.Unit) != "")
 	// A known unit decides (measured units always mean is_weighed); an old client sends only is_weighed.
 	p.Unit = models.NormalizeUnit(p.Unit, p.IsWeighed)
@@ -293,6 +298,13 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
 				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
 				continue
+			}
+			if sale.Cafe != nil {
+				if err := sale.Cafe.Normalize(sale.ID, sale.CreatedAt); err != nil {
+					log.Printf("[sync] %s event %s rejected: %v", ev.EventType, ev.ID, err)
+					effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+					continue
+				}
 			}
 			item.sale = &sale
 		case "stock_intake":
@@ -364,6 +376,14 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				continue
 			}
 			item.stockAdjust = &adj
+		case "cafe_features":
+			features, err := models.ValidateShopFeatures(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.features = features
 		case "customer_debt_tx", "supplier_tx":
 			// POS-local ledgers: accepted (recorded as processed) so terminals stop retrying them.
 		default:
@@ -434,6 +454,9 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				if !item.productFlags.unitSet {
 					p.Unit = models.NormalizeUnit(old.Unit, old.IsWeighed)
 				}
+				if !item.productFlags.trackSet {
+					p.TrackStock = old.TrackStock
+				}
 			}
 			l.data.Products[p.ID] = p
 			// Relay the stored cost_price / is_active when the sender left them out (kassas need both).
@@ -455,7 +478,7 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				logIt = true
 				l.data.Sales[sale.ID] = sale
 				for _, si := range sale.Items {
-					if key, ok := l.findProductKeyLocked(si.ProductID, si.Barcode); ok {
+					if key, ok := l.findProductKeyLocked(si.ProductID, si.Barcode); ok && l.data.Products[key].TracksStock() {
 						p := l.data.Products[key]
 						if sale.IsRefund {
 							p.StockQty += si.BaseQty
@@ -558,6 +581,10 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				}
 				effects.InventoryAudits = append(effects.InventoryAudits, fx)
 			}
+		}
+
+		if item.features != nil {
+			l.data.ShopFeatures = &models.ShopFeatures{Features: item.features, UpdatedAt: ev.CreatedAt}
 		}
 
 		if item.stockAdjust != nil {
@@ -715,7 +742,7 @@ func (l *LocalStore) GetLowStockProducts(_ context.Context) ([]models.Product, e
 
 	out := make([]models.Product, 0, 25)
 	for _, p := range l.data.Products {
-		if p.IsActive && p.StockQty <= p.MinStockQty {
+		if p.IsActive && p.TracksStock() && p.StockQty <= p.MinStockQty {
 			out = append(out, p)
 		}
 	}

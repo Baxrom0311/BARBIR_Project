@@ -159,3 +159,19 @@ asks for a short Uzbek summary + action list over the computed insight facts (sh
 rejects the AI text if any number is not in the facts (within rounding) or a ref is unknown; then, and on any AI failure, quota
 or plan denial, the template narrative is returned with `narrative.ai_status`. Privacy: no photos, receipts, customers, phones,
 suppliers or ids leave the server in these calls.
+
+### Cafe / fast-food mode
+
+- `GET /api/v1/shop/features` -> `{"features": {...}, "updated_at": "..."}`: the shop's feature profile (the desktop
+  `CafeFeatures` JSON: `business_type` = `shop|fastfood|cafe`, `menu_grid`, `order_types`, `service_charge_pct`, ...).
+  Never set = `{"features": {}, "updated_at": ""}`, which means `business_type: shop`.
+- `PUT /api/v1/shop/features`: the body is the feature object itself (JSON object, at most 16 KiB, unknown keys kept,
+  `business_type` must be `shop|fastfood|cafe` when present; `400 invalid_features`, `413 features_too_large`). It is applied
+  as a `cafe_features` sync event, so kassas and phones receive it through `GET /sync/pull`; last write wins. Same bearer
+  auth as the other shop endpoints; `X-Device-ID` optional.
+- Products carry `track_stock` (bool, always present in `GET /products` and the `products` snapshot section).
+- A cafe sale carries an optional `cafe` object (the order: number, type, service charge, kitchen lines), see SYNC_PROTOCOL.md
+  "Cafe / fast-food". The `sales` snapshot section returns it for cafe sales only.
+- Telegram: for a shop with cafe orders in the period (or `business_type` other than `shop`), `/bugun` and the Z-report alert
+  add `Buyurtmalar: N ta • O'rtacha chek: X so'm`, `Shu yerda: a • Olib ketish: b • Yetkazish: c`, `Xizmat haqi: Y so'm`.
+  Refund sales are not counted. Plain shops get exactly the old text.

@@ -133,6 +133,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     ui.set_intake_is_weighed(p.is_weighed);
                     ui.set_intake_unit(p.unit_code().into());
                     load_tax_into_ui(&ui, &st.db, Some(&p.id));
+                    crate::callbacks::cafe_menu_admin::load_form(&ui, &st.db, Some(&p.id));
                     ui.set_intake_error("".into());
                     ui.set_kirim_return(false);
                     crate::callbacks::kirim::prepare_form(&ui, &st, Some(&p));
@@ -383,6 +384,7 @@ pub(crate) fn begin_new_product(ui: &MainWindow, st: &AppState, barcode: &str) {
     ui.set_intake_is_weighed(false);
     ui.set_intake_unit("dona".into());
     load_tax_into_ui(ui, &st.db, None);
+    crate::callbacks::cafe_menu_admin::load_form(ui, &st.db, None);
     ui.set_intake_error("".into());
     crate::callbacks::kirim::prepare_form(ui, st, None);
 }
@@ -556,6 +558,8 @@ fn save_product_impl(ui: &MainWindow, st_rc: &Rc<RefCell<AppState>>, then_kirim:
                 // Kind of pack and the usual supplier stay on this kassa (not part of the synced product).
                 let kind = if form_weighed { "Qadoqsiz".to_string() } else { ui.get_intake_pack_kind().to_string() };
                 let _ = st.db.set_product_form_meta(&p.id, &kind, &supplier_name);
+                // Kafe / fast-food: menyu sozlamasi va qoldiqsiz taom (do'konda None, hech narsa yozilmaydi).
+                let cafe_err = crate::callbacks::cafe_menu_admin::save_form(ui, &st.db, &p.id);
                 if link_supplier_intake {
                     let intake_res = st.db.record_intake(IntakeInput {
                         supplier_id: None,
@@ -615,7 +619,10 @@ fn save_product_impl(ui: &MainWindow, st_rc: &Rc<RefCell<AppState>>, then_kirim:
                         p.name
                     );
                 }
-                set_toast(&ui, &mut st, &toast_msg, tax_save_failed);
+                if let Some(err) = &cafe_err {
+                    toast_msg = format!("{} saqlandi, LEKIN kafe menyusi sozlamasi saqlanmadi: {err}", p.name);
+                }
+                set_toast(&ui, &mut st, &toast_msg, tax_save_failed || cafe_err.is_some());
                 // "Saqlash va kirim qilish", or the form was opened from Kirim for an unknown barcode: back to Kirim
                 if then_kirim || ui.get_kirim_return() {
                     ui.set_kirim_return(false);

@@ -2,6 +2,8 @@
 pub(crate) mod assistant;
 mod auth;
 mod cart;
+pub(crate) mod cafe;
+pub(crate) mod cafe_menu_admin;
 mod checkout;
 mod devices;
 mod keyboard;
@@ -30,6 +32,8 @@ use crate::*;
 pub(crate) fn register_all(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     auth::register(ui, state);
     cart::register(ui, state);
+    cafe::register(ui, state);
+    cafe_menu_admin::register(ui, state);
     checkout::register(ui, state);
     devices::register(ui, state);
     keyboard::register(ui, state);

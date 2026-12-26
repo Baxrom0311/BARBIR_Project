@@ -51,7 +51,13 @@ type Product struct {
 	ExpiryDays *int    `json:"expiry_days"`
 	CreatedAt  string  `json:"created_at"`
 	UpdatedAt  string  `json:"updated_at"`
+	// TrackStock: false = a dish sold without stock (cafe mode). Optional on the wire: absent (nil) means true
+	// for a new product and keeps the stored value on an update.
+	TrackStock *bool `json:"track_stock,omitempty"`
 }
+
+// TracksStock reports whether sales move this product's stock (nil = true).
+func (p Product) TracksStock() bool { return p.TrackStock == nil || *p.TrackStock }
 
 // Product units.
 const (
@@ -155,6 +161,8 @@ type SaleRecord struct {
 	Items        []SaleItemRecord `json:"items"`
 	// KassaNo is the kassa the receipt was issued under (0 = unknown / old sender).
 	KassaNo int `json:"kassa_no,omitempty"`
+	// Cafe is the order of a cafe / fast-food sale (absent on plain shop sales).
+	Cafe *CafeOrder `json:"cafe,omitempty"`
 }
 
 // Split returns (cash, card, debt). Old senders (no split fields) are read from the single payment_method.

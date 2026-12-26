@@ -61,7 +61,7 @@ fn test_full_offline_pos_workflow() {
     // Open shift and complete a sale of 1 pack (6 units) with DataMatrix marking
     let shift = db.ensure_open_shift("Madina", 100_000).expect("open shift");
     let sale = db
-        .complete_sale(CheckoutInput { split: None,
+        .complete_sale(CheckoutInput { cafe: None, split: None,
             shift_id: shift.id.clone(),
             cashier_name: "Madina".into(),
             payment_method: PaymentMethod::Cash,
@@ -84,7 +84,7 @@ fn test_full_offline_pos_workflow() {
     assert_eq!(sale.net_profit_uzs, 9_000);
 
     // Duplicate DataMatrix code must be rejected offline!
-    let dup_err = db.complete_sale(CheckoutInput { split: None,
+    let dup_err = db.complete_sale(CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Madina".into(),
         payment_method: PaymentMethod::Cash,
@@ -116,7 +116,7 @@ fn test_full_offline_pos_workflow() {
     assert_eq!(analytics.total_supplier_debt, 35_000);
 
     // Duplicate DataMatrix code within the SAME cart must return DbError::DuplicateMarking!
-    let same_cart_dup = db.complete_sale(CheckoutInput { split: None,
+    let same_cart_dup = db.complete_sale(CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Madina".into(),
         payment_method: PaymentMethod::Cash,
@@ -347,7 +347,7 @@ fn test_delete_product_soft_deletes_and_frees_barcode() {
         .product;
 
     // Sell 1 unit so sale_items references this product (foreign key check!)
-    db.complete_sale(sales::CheckoutInput { split: None,
+    db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id,
         cashier_name: "Kassir".into(),
         payment_method: sales::PaymentMethod::Cash,
@@ -421,7 +421,7 @@ fn test_nasiya_customer_debt_repayment_and_z_report_history() {
     let shift = db.ensure_open_shift("Isobek", 0).expect("open shift");
 
     // Nasiya sale without customer name must be rejected
-    let missing_name = db.complete_sale(sales::CheckoutInput { split: None,
+    let missing_name = db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Isobek".into(),
         payment_method: sales::PaymentMethod::Debt,
@@ -440,7 +440,7 @@ fn test_nasiya_customer_debt_repayment_and_z_report_history() {
 
     // Valid Nasiya sale with Full Name + Phone creates customer & adds debt
     let sale = db
-        .complete_sale(sales::CheckoutInput { split: None,
+        .complete_sale(sales::CheckoutInput { cafe: None, split: None,
             shift_id: shift.id.clone(),
             cashier_name: "Isobek".into(),
             payment_method: sales::PaymentMethod::Debt,
@@ -553,7 +553,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
     // Soft-deleted product cannot be sold in checkout
     db.delete_product(&p1.id).expect("delete p1");
     let shift = db.ensure_open_shift("Admin", 0).expect("open shift");
-    let sell_deleted = db.complete_sale(sales::CheckoutInput { split: None,
+    let sell_deleted = db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Admin".into(),
         payment_method: sales::PaymentMethod::Cash,
@@ -594,7 +594,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
         .expect("create 15-stock product");
 
     // Attempting 10 bloks (60 dona) when only 15 exist must be rejected cleanly
-    let over_pack = db.complete_sale(sales::CheckoutInput { split: None,
+    let over_pack = db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Admin".into(),
         payment_method: sales::PaymentMethod::Cash,
@@ -613,7 +613,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
     assert_eq!(db.get_product_by_id(&limited.id).unwrap().stock_qty, 15);
 
     // Attempting 2 bloks (12) + 4 dona (4) = 16 > 15 across two cart lines must also be rejected!
-    let over_split = db.complete_sale(sales::CheckoutInput { split: None,
+    let over_split = db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Admin".into(),
         payment_method: sales::PaymentMethod::Cash,
@@ -640,7 +640,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
     assert_eq!(db.get_product_by_id(&limited.id).unwrap().stock_qty, 15);
 
     // Selling exact 15 dona (2 bloks + 3 dona) succeeds -> leaves 0 dona!
-    db.complete_sale(sales::CheckoutInput { split: None,
+    db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Admin".into(),
         payment_method: sales::PaymentMethod::Cash,
@@ -667,7 +667,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
     assert_eq!(db.get_product_by_id(&limited.id).unwrap().stock_qty, 0);
 
     // Selling 1 more when 0 left must fail!
-    let zero_err = db.complete_sale(sales::CheckoutInput { split: None,
+    let zero_err = db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Admin".into(),
         payment_method: sales::PaymentMethod::Cash,
@@ -770,7 +770,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
     }).expect("valid intake");
     assert!(db.record_writeoff(&limited.id, 6, "Singan", "Admin").is_err());
 
-    let underpaid_cash = db.complete_sale(sales::CheckoutInput { split: None,
+    let underpaid_cash = db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Admin".into(),
         payment_method: sales::PaymentMethod::Cash,
@@ -787,7 +787,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
     });
     assert!(underpaid_cash.is_err());
 
-    let over_discount = db.complete_sale(sales::CheckoutInput { split: None,
+    let over_discount = db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id,
         cashier_name: "Admin".into(),
         payment_method: sales::PaymentMethod::Cash,
@@ -859,7 +859,7 @@ fn test_deep_business_logic_accounting_invariants() {
 
     // 3. Partially-repaid Nasiya sale -> full Vozvrat reverses unpaid debt AND deducts repaid cash from drawer
     let shift = db.ensure_open_shift("Kassir", 0).expect("open shift");
-    let sale = db.complete_sale(sales::CheckoutInput { split: None,
+    let sale = db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Kassir".into(),
         payment_method: sales::PaymentMethod::Debt,
@@ -1031,7 +1031,7 @@ fn test_marked_product_requires_datamatrix_when_enforced() {
         })
         .expect("upsert");
     let shift = db.ensure_open_shift("Madina", 0).expect("shift");
-    let make = |code: Option<&str>| CheckoutInput { split: None,
+    let make = |code: Option<&str>| CheckoutInput { cafe: None, split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Madina".into(),
         payment_method: PaymentMethod::Cash,
@@ -1067,7 +1067,7 @@ fn test_two_customers_with_the_same_name_do_not_share_a_debt_ledger() {
         .expect("product");
     let shift = db.ensure_open_shift("K", 0).expect("shift");
     let sell = |name: &str, phone: &str| {
-        db.complete_sale(sales::CheckoutInput { split: None,
+        db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
             shift_id: shift.id.clone(), cashier_name: "K".into(), payment_method: sales::PaymentMethod::Debt,
             customer_name: name.into(), customer_phone: phone.into(), discount_uzs: 0, paid_uzs: 0,
             items: vec![sales::CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 1, marking_code: None }],
@@ -1096,7 +1096,7 @@ fn test_refund_without_open_shift_is_refused_and_closed_shift_untouched() {
         .expect("product");
     let shift = db.ensure_open_shift("K", 0).expect("shift");
     let sale = db
-        .complete_sale(sales::CheckoutInput { split: None,
+        .complete_sale(sales::CheckoutInput { cafe: None, split: None,
             shift_id: shift.id.clone(), cashier_name: "K".into(), payment_method: sales::PaymentMethod::Cash,
             customer_name: String::new(), customer_phone: String::new(), discount_uzs: 0, paid_uzs: 2_000,
             items: vec![sales::CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 1, marking_code: None }],

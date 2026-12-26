@@ -429,7 +429,7 @@ fn dev_shift_world(ui: &MainWindow, state: &Rc<RefCell<AppState>>, world: DevWor
     let product = st.db.resolve_scanned_code("4780000000011").ok().flatten().map(|m| m.product.id);
     let sell = |st: &AppState, shift: &crate::db::sales::Shift, who: &str, qty: i64| {
         if let Some(pid) = &product {
-            let _ = st.db.complete_sale(CheckoutInput {
+            let _ = st.db.complete_sale(CheckoutInput { cafe: None,
                 split: None,
                 shift_id: shift.id.clone(),
                 cashier_name: who.into(),

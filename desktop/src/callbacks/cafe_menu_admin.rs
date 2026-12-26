@@ -1,0 +1,170 @@
+//! Kafe menyusi boshqaruvi (V2): Ombor mahsulot formasidagi "Kafe menyusi" bo'limi (menyuda ko'rsatish,
+//! oshxonaga yuborish, qoldiqsiz taom, plitka rangi), "Menyu tartibi" ro'yxati va Ombor jadvalidagi "Taom" qatori.
+//!
+//! Do'kon rejimida (`business_type == "shop"`) hammasi inert: `CafeMenuForm.enabled = false` (bo'lim ko'rinmaydi),
+//! `save_form` hech narsa yozmaydi, `mark_dish_rows` qatorlarni o'zgartirmaydi.
+use crate::cafe::CafeMenuItemInput;
+use crate::callbacks::cafe::features;
+use crate::*;
+
+/// Mahsulot formasi ochilganda (`load_tax_into_ui` yonida): `product_id = None` yangi mahsulot.
+pub(crate) fn load_form(ui: &MainWindow, db: &Database, product_id: Option<&str>) {
+    let f = features(db);
+    let g = ui.global::<CafeMenuForm>();
+    g.set_order_open(false);
+    g.set_enabled(f.is_cafe());
+    if !f.is_cafe() {
+        return;
+    }
+    match product_id {
+        Some(id) => {
+            let item = match db.cafe_menu_item(id) {
+                Ok(v) => v.unwrap_or_default(),
+                Err(err) => {
+                    tracing::warn!(error = %err, "kafe menyu sozlamasini o'qib bo'lmadi");
+                    CafeMenuItemInput::default()
+                }
+            };
+            let tracked = db.product_tracks_stock(id).unwrap_or(true);
+            g.set_show_in_menu(item.is_visible);
+            g.set_to_kitchen(item.send_to_kitchen);
+            g.set_stockless(!tracked);
+            g.set_tile_color(item.tile_color.trim().to_ascii_uppercase().into());
+        }
+        None => {
+            // Yangi mahsulot kafe rejimida: menyuda, oshxonaga, "Qoldiqsiz taomlar" moduli yoqilgan bo'lsa qoldiqsiz.
+            g.set_show_in_menu(true);
+            g.set_to_kitchen(true);
+            g.set_stockless(f.sell_without_stock);
+            g.set_tile_color("".into());
+        }
+    }
+}
+
+/// Mahsulot saqlangandan keyin (id ma'lum): menyu sozlamasi va `track_stock` yoziladi, kassa menyusi qayta o'qiladi.
+/// Xato bo'lsa matni qaytadi (chaqiruvchi toast'da ko'rsatadi); mahsulotning o'zi baribir saqlangan.
+pub(crate) fn save_form(ui: &MainWindow, db: &Database, product_id: &str) -> Option<String> {
+    let g = ui.global::<CafeMenuForm>();
+    if !g.get_enabled() || !features(db).is_cafe() {
+        return None;
+    }
+    let mut errors: Vec<String> = Vec::new();
+    // Tartib raqami saqlanib qoladi ("Menyu tartibi" da o'zgaradi).
+    let sort_order = match db.cafe_menu_item(product_id) {
+        Ok(v) => v.map_or(0, |i| i.sort_order),
+        Err(err) => {
+            errors.push(err.to_string());
+            0
+        }
+    };
+    if errors.is_empty() {
+        let item = CafeMenuItemInput {
+            product_id: product_id.to_string(),
+            sort_order,
+            tile_color: g.get_tile_color().to_string(),
+            is_visible: g.get_show_in_menu(),
+            send_to_kitchen: g.get_to_kitchen(),
+        };
+        if let Err(err) = db.cafe_menu_upsert(&item) {
+            errors.push(err.to_string());
+        }
+    }
+    let track = !g.get_stockless();
+    let current = db.product_tracks_stock(product_id).unwrap_or(true);
+    // Qoldiqsiz taom har saqlashda qayta yuboriladi: oddiy product_upsert hodisasida `track_stock` yo'q.
+    if track != current || !track {
+        if let Err(err) = db.set_track_stock(product_id, track) {
+            errors.push(err.to_string());
+        }
+    }
+    // Kassa menyusi keyingi aylanishda qayta o'qiladi (callback o'zi Timer bilan kechiktiradi).
+    ui.global::<CafeState>().invoke_reload_menu();
+    if errors.is_empty() {
+        None
+    } else {
+        Some(errors.join("; "))
+    }
+}
+
+/// Ombor jadvali (kafe rejimi): qoldiqsiz taomlar qoldiq o'rniga "Taom" deb ko'rsatiladi, "Kam" / "Tugagan"
+/// filtrlariga va ogohlantirishlariga tushmaydi. Do'konda qatorlar o'zgarmaydi.
+pub(crate) fn mark_dish_rows(db: &Database, filter: ProductFilter, rows: Vec<ProductRow>) -> Vec<ProductRow> {
+    if !features(db).is_cafe() {
+        return rows;
+    }
+    let dishes = match db.stockless_product_ids() {
+        Ok(d) if !d.is_empty() => d,
+        _ => return rows,
+    };
+    let stock_filter = matches!(filter, ProductFilter::LowStock | ProductFilter::OutOfStock);
+    rows.into_iter()
+        .filter_map(|mut r| {
+            if !dishes.contains(r.id.as_str()) {
+                return Some(r);
+            }
+            if stock_filter {
+                return None;
+            }
+            r.stock_status = 0;
+            r.stock_plain = "Taom".into();
+            r.total_plain = "".into();
+            r.stock_packs_text = "Taom".into();
+            r.stock_total_text = "".into();
+            Some(r)
+        })
+        .collect()
+}
+
+/// "Menyu tartibi" ro'yxati (faqat menyuda ko'rinadigan tovarlar, kassadagi tartibda).
+fn load_order_rows(ui: &MainWindow, db: &Database) -> Result<(), String> {
+    let tiles = db.cafe_menu().map_err(|e| e.to_string())?;
+    let rows: Vec<CafeMenuOrderRow> = tiles
+        .iter()
+        .enumerate()
+        .map(|(i, t)| CafeMenuOrderRow {
+            product_id: t.product_id.clone().into(),
+            name: t.name.clone().into(),
+            category: t.category.clone().into(),
+            first: i == 0 || tiles[i - 1].category != t.category,
+            last: tiles.get(i + 1).map_or(true, |n| n.category != t.category),
+        })
+        .collect();
+    ui.global::<CafeMenuForm>().set_order_rows(ModelRc::new(VecModel::from(rows)));
+    Ok(())
+}
+
+pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    {
+        let ui_weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<CafeMenuForm>().on_open_order(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Ok(mut st) = st_rc.try_borrow_mut() else { return };
+            st.touch_activity();
+            match load_order_rows(&ui, &st.db) {
+                Ok(()) => ui.global::<CafeMenuForm>().set_order_open(true),
+                Err(err) => set_toast(&ui, &mut st, &format!("Menyuni o'qib bo'lmadi: {err}"), true),
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<CafeMenuForm>().on_move_item(move |product_id, up| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Ok(mut st) = st_rc.try_borrow_mut() else { return };
+            st.touch_activity();
+            match st.db.cafe_menu_move(product_id.as_str(), up) {
+                Ok(true) => {
+                    if let Err(err) = load_order_rows(&ui, &st.db) {
+                        set_toast(&ui, &mut st, &format!("Menyuni o'qib bo'lmadi: {err}"), true);
+                    }
+                    ui.global::<CafeState>().invoke_reload_menu();
+                }
+                Ok(false) => {}
+                Err(err) => set_toast(&ui, &mut st, &format!("Tartibni saqlab bo'lmadi: {err}"), true),
+            }
+        });
+    }
+}
