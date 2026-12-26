@@ -23,6 +23,7 @@ class TodayScreen extends StatefulWidget {
     required this.onJump,
     this.source,
     this.clock,
+    this.reportFetcher,
   });
 
   final AppController controller;
@@ -32,6 +33,10 @@ class TodayScreen extends StatefulWidget {
 
   /// Shifts data source; defaults to the controller (tests pass a fake).
   final ShiftsSource? source;
+
+  /// Fetches `/reports/today`; defaults to the controller when no custom [source] is given. A failure (or
+  /// no fetcher) means the shifts-based approximation is shown with a "taxminiy" marker.
+  final Future<ShiftsResult<TodayReport>> Function()? reportFetcher;
 
   /// Injected "now" for tests.
   final DateTime Function()? clock;
@@ -46,9 +51,24 @@ class TodayScreenState extends State<TodayScreen> {
   String? _error;
   TodaySummary _today = TodaySummary.empty;
   ShiftsSummary? _shiftsSummary;
+  TodayReport? _report;
 
   ShiftsSource get _source => widget.source ?? widget.controller.shiftsSource;
   DateTime _now() => (widget.clock ?? DateTime.now)();
+
+  Future<ShiftsResult<TodayReport>> Function()? get _reportFetch =>
+      widget.reportFetcher ??
+      (widget.source == null ? widget.controller.fetchTodayReport : null);
+
+  Future<ShiftsResult<TodayReport>> _loadReport() async {
+    final f = _reportFetch;
+    if (f == null) return const ShiftsResult.fail(ShiftsError.notAvailable);
+    try {
+      return await f();
+    } on Object {
+      return const ShiftsResult.fail(ShiftsError.network);
+    }
+  }
 
   @override
   void initState() {
@@ -67,17 +87,28 @@ class TodayScreenState extends State<TodayScreen> {
     final results = await Future.wait<Object>([
       _source.fetchShifts(),
       _source.fetchShiftsSummary(),
+      _loadReport(),
     ]);
     if (!mounted) return;
     final list = results[0] as ShiftsResult<ShiftsPage>;
     final sum = results[1] as ShiftsResult<ShiftsSummary>;
+    final rep = results[2] as ShiftsResult<TodayReport>;
     setState(() {
       _loading = false;
       _loadedOnce = true;
-      if (list.ok) {
-        _today = computeToday(list.value!.shifts, _now());
+      final shiftsBased = list.ok
+          ? computeToday(list.value!.shifts, _now())
+          : TodaySummary.empty;
+      if (rep.ok) {
+        _report = rep.value;
+        _today = summaryFromReport(rep.value!, shiftsBased);
       } else {
-        _error = list.message;
+        _report = null;
+        if (list.ok) {
+          _today = shiftsBased;
+        } else {
+          _error = list.message;
+        }
       }
       if (sum.ok) _shiftsSummary = sum.value;
     });
@@ -113,6 +144,8 @@ class TodayScreenState extends State<TodayScreen> {
       letterSpacing: 0.6,
     );
     final t = _today;
+    final rep = _report;
+    final approx = _loadedOnce && _error == null && rep == null;
     return Container(
       key: const Key('today-card'),
       padding: const EdgeInsets.all(16),
@@ -126,6 +159,18 @@ class TodayScreenState extends State<TodayScreen> {
           Row(
             children: [
               const Text('BUGUN SAVDO', style: label),
+              if (approx) ...[
+                const SizedBox(width: 8),
+                const Text(
+                  'taxminiy',
+                  key: Key('today-approx'),
+                  style: TextStyle(
+                    color: Color(0xFFFBBF24),
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
               const Spacer(),
               Container(
                 width: 8,
@@ -193,6 +238,7 @@ class TodayScreenState extends State<TodayScreen> {
                 ),
               ],
             ),
+            if (rep != null) ..._reportDetails(rep),
           ],
           if (_loading) ...[
             const SizedBox(height: 10),
@@ -201,6 +247,75 @@ class TodayScreenState extends State<TodayScreen> {
         ],
       ),
     );
+  }
+
+  /// Refunds, cash / card / nasiya split, per-kassa lines and the missing-cost note.
+  List<Widget> _reportDetails(TodayReport r) {
+    const small = TextStyle(
+      color: Color(0xFFCBD5E1),
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+    );
+    final note = costMissingNote(r.costMissingLines);
+    return [
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          Expanded(
+            child: _miniStat(
+              'NAQD',
+              formatUzs(r.cashTotal),
+              Colors.white,
+              const Key('today-cash'),
+            ),
+          ),
+          Expanded(
+            child: _miniStat(
+              'KARTA',
+              formatUzs(r.cardTotal),
+              Colors.white,
+              const Key('today-card'),
+            ),
+          ),
+          Expanded(
+            child: _miniStat(
+              'NASIYA',
+              formatUzs(r.nasiyaTotal),
+              Colors.white,
+              const Key('today-nasiya'),
+            ),
+          ),
+        ],
+      ),
+      if (r.refundCount > 0 || r.refunds > 0) ...[
+        const SizedBox(height: 8),
+        Text(
+          "Qaytarilgan: ${formatUzs(r.refunds)} so'm (${r.refundCount} ta)",
+          key: const Key('today-refunds'),
+          style: small,
+        ),
+      ],
+      for (final k in r.byKassa) ...[
+        const SizedBox(height: 6),
+        Text(
+          "Kassa ${k.kassaNo}: ${k.receipts} ta chek, ${formatUzs(k.salesTotal)} so'm",
+          key: Key('today-kassa-${k.kassaNo}'),
+          style: small,
+        ),
+      ],
+      if (note != null) ...[
+        const SizedBox(height: 8),
+        Text(
+          note,
+          key: const Key('today-cost-missing'),
+          style: const TextStyle(
+            color: Color(0xFFFBBF24),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
+    ];
   }
 
   Widget _miniStat(String title, String value, Color color, Key key) {

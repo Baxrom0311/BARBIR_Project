@@ -255,6 +255,95 @@ class ShiftsPage {
   final String? nextCursor;
 }
 
+/// One kassa's share of today (`by_kassa` of `GET /api/v1/reports/today`).
+class KassaToday {
+  const KassaToday({
+    required this.kassaNo,
+    required this.receipts,
+    required this.salesTotal,
+    required this.refunds,
+    required this.profit,
+    required this.cashTotal,
+    required this.cardTotal,
+    required this.nasiyaTotal,
+  });
+  final int kassaNo;
+  final int receipts;
+  final int salesTotal;
+  final int refunds;
+  final int profit;
+  final int cashTotal;
+  final int cardTotal;
+  final int nasiyaTotal;
+
+  factory KassaToday.fromJson(Map<String, dynamic> j) => KassaToday(
+    kassaNo: _i(j['kassa_no']),
+    receipts: _i(j['receipts']),
+    salesTotal: _i(j['sales_total']),
+    refunds: _i(j['refunds']),
+    profit: _i(j['profit']),
+    cashTotal: _i(j['cash_total']),
+    cardTotal: _i(j['card_total']),
+    nasiyaTotal: _i(j['nasiya_total']),
+  );
+}
+
+/// `GET /api/v1/reports/today`: the server's own figures for the Tashkent calendar day.
+class TodayReport {
+  const TodayReport({
+    required this.date,
+    required this.timezone,
+    required this.salesTotal,
+    required this.receipts,
+    required this.refunds,
+    required this.refundCount,
+    required this.netTotal,
+    required this.profit,
+    required this.costMissingLines,
+    required this.cashTotal,
+    required this.cardTotal,
+    required this.nasiyaTotal,
+    required this.byKassa,
+  });
+  final String date;
+  final String timezone;
+  final int salesTotal;
+  final int receipts;
+
+  /// Positive amount refunded today.
+  final int refunds;
+  final int refundCount;
+  final int netTotal;
+  final int profit;
+
+  /// Sold lines whose purchase cost is unknown (the profit ignores them).
+  final int costMissingLines;
+  final int cashTotal;
+  final int cardTotal;
+  final int nasiyaTotal;
+  final List<KassaToday> byKassa;
+
+  /// Null when [j] is not a report (no `sales_total`), so the caller falls back.
+  static TodayReport? tryParse(Map<String, dynamic> j) {
+    if (j['sales_total'] is! num) return null;
+    return TodayReport(
+      date: _s(j['date']),
+      timezone: _s(j['timezone']),
+      salesTotal: _i(j['sales_total']),
+      receipts: _i(j['receipts']),
+      refunds: _i(j['refunds']),
+      refundCount: _i(j['refund_count']),
+      netTotal: _i(j['net_total']),
+      profit: _i(j['profit']),
+      costMissingLines: _i(j['cost_missing_lines']),
+      cashTotal: _i(j['cash_total']),
+      cardTotal: _i(j['card_total']),
+      nasiyaTotal: _i(j['nasiya_total']),
+      byKassa: [for (final k in _l(j['by_kassa'])) KassaToday.fromJson(k)],
+    );
+  }
+}
+
 // ---------------------------------------------------------------- requests
 
 Map<String, String> _headers(String token, String deviceId) => {
@@ -433,6 +522,23 @@ Future<ShiftsResult<ShiftView>> acceptHandoverRequest({
     parse: (b) => ShiftView.fromJson(
       b['shift'] is Map && !b.containsKey('id') ? _m(b['shift']) : b,
     ),
+  );
+}
+
+/// `GET /api/v1/reports/today`. 404 / 501 (old server) come back as a failure; the caller then falls back
+/// to the shifts-based approximation.
+Future<ShiftsResult<TodayReport>> fetchTodayReportRequest({
+  required http.Client client,
+  required String baseUrl,
+  required String token,
+  required String deviceId,
+}) {
+  return _send<TodayReport>(
+    call: () => client.get(
+      _uri(baseUrl, '/api/v1/reports/today'),
+      headers: _headers(token, deviceId),
+    ),
+    parse: TodayReport.tryParse,
   );
 }
 

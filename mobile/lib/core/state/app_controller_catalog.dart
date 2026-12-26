@@ -181,7 +181,9 @@ extension AppControllerCatalog on AppController {
         // stock follows as a `stock_adjust`; edits never carry stock_qty.
         payload: isNewProduct
             ? (_upsertPayload(product)..['stock_qty'] = 0)
-            : (_upsertPayload(product)..remove('stock_qty')),
+            // An edit sends is_active only when it really changes it (reactivating an archived product);
+            // otherwise a stale phone could un-archive a product another device archived.
+            : _editPayload(product, reactivates: prev != null && !prev.isActive),
         createdAt: nowIso,
       ),
     );
@@ -279,6 +281,17 @@ extension AppControllerCatalog on AppController {
       p.toJson()
         ..remove('expiry_date')
         ..remove('expiry_days');
+
+  /// `product_upsert` payload of an edit of an existing product: no `stock_qty`, and `is_active` only when
+  /// the edit really changes it (reactivation).
+  Map<String, dynamic> _editPayload(
+    Product product, {
+    required bool reactivates,
+  }) {
+    final m = _upsertPayload(product)..remove('stock_qty');
+    if (!reactivates) m.remove('is_active');
+    return m;
+  }
 
   Future<void> deleteProduct(Product product) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();

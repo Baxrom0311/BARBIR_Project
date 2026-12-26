@@ -74,6 +74,22 @@ TodaySummary computeToday(List<ShiftView> shifts, DateTime now) {
   );
 }
 
+/// Today's headline figures from the server's own report (`/reports/today`). The open-shift numbers are
+/// not part of that report, so they come from the shifts-based [shifts] summary.
+TodaySummary summaryFromReport(TodayReport r, TodaySummary shifts) =>
+    TodaySummary(
+      sales: r.salesTotal,
+      salesCount: r.receipts,
+      profit: r.profit,
+      openShifts: shifts.openShifts,
+      cashInDrawers: shifts.cashInDrawers,
+      shiftCount: shifts.shiftCount,
+    );
+
+/// "N qatorda tannarx yo'q" note, or null when every sold line has a cost.
+String? costMissingNote(int lines) =>
+    lines > 0 ? "$lines qatorda tannarx yo'q" : null;
+
 /// The attention chips of the dashboard.
 enum TodayAlertKind {
   low,
