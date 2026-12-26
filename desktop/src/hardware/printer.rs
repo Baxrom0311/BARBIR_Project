@@ -203,6 +203,30 @@ pub fn build_basket_slip_escpos(
     time: &str,
     cfg: &ReceiptConfig,
 ) -> Vec<u8> {
+    build_basket_slip_escpos_with_extras(store_name, lines, &BasketSlipExtras { total, ..Default::default() }, cashier, time, cfg)
+}
+
+/// Totals of the basket list: `total` is what the customer will pay (after the discount, plus the cafe service
+/// charge), the same amount the kassa screen shows. `discount` / `service` lines print only when > 0.
+#[derive(Debug, Clone, Default)]
+pub struct BasketSlipExtras {
+    pub total: i64,
+    pub discount: i64,
+    pub service: i64,
+    /// e.g. `Xizmat haqi 10%`
+    pub service_label: String,
+}
+
+/// [`build_basket_slip_escpos`] with the discount and service charge lines before `JAMI`.
+pub fn build_basket_slip_escpos_with_extras(
+    store_name: &str,
+    lines: &[BasketSlipLine],
+    extras: &BasketSlipExtras,
+    cashier: &str,
+    time: &str,
+    cfg: &ReceiptConfig,
+) -> Vec<u8> {
+    let total = extras.total;
     let _enc = EncGuard::set(cfg.encoding);
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let w = cfg.width_chars();
@@ -225,6 +249,13 @@ pub fn build_basket_slip_escpos(
         push_ascii_line(&mut buf, &pad_lr(&left, &format_uzs(l.line_total), w));
     }
     push_ascii_line(&mut buf, &dash);
+    if extras.discount > 0 {
+        push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(extras.discount)), w));
+    }
+    if extras.service > 0 {
+        let label = if extras.service_label.trim().is_empty() { "Xizmat haqi" } else { extras.service_label.trim() };
+        push_ascii_line(&mut buf, &pad_lr(&format!("{label}:"), &format!("{} so'm", format_uzs(extras.service)), w));
+    }
     buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
     push_ascii_line(&mut buf, &pad_lr("JAMI:", &format!("{} so'm", format_uzs(total)), w));
     buf.extend_from_slice(&[0x1D, 0x21, 0x00, 0x1B, 0x45, 0x00]);
@@ -965,6 +996,19 @@ mod basket_slip_tests {
         }
         assert!(bytes.ends_with(&[0x1D, 0x56, 0x42, 0x00]), "ends with the cut command");
         assert!(!bytes.windows(2).any(|w| w == [0x1B, 0x70]), "never kicks the drawer");
+    }
+
+    #[test]
+    fn slip_total_matches_the_screen_with_discount_and_service_lines() {
+        let cfg = ReceiptConfig { encoding: TextEnc::Translit, ..ReceiptConfig::default() };
+        // 34 000 - 4 000 discount = 30 000, + 10 % service = 33 000 (what the kassa screen shows)
+        let extras = BasketSlipExtras { total: 33_000, discount: 4_000, service: 3_000, service_label: "Xizmat haqi 10%".into() };
+        let text = String::from_utf8_lossy(&build_basket_slip_escpos_with_extras("K", &lines(), &extras, "A", "t", &cfg)).to_string();
+        for want in ["Chegirma:", "-4 000 so'm", "Xizmat haqi 10%:", "3 000 so'm", "33 000 so'm"] {
+            assert!(text.contains(want), "missing {want:?}: {text}");
+        }
+        let plain = String::from_utf8_lossy(&build_basket_slip_escpos("K", &lines(), 34_000, "A", "t", &cfg)).to_string();
+        assert!(!plain.contains("Chegirma") && !plain.contains("Xizmat haqi"), "no extras -> no extra lines");
     }
 
     #[test]

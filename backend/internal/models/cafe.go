@@ -204,6 +204,51 @@ func BusinessType(features json.RawMessage) string {
 	return probe.BusinessType
 }
 
+// FeaturesUpdatedAt returns the profile's own "updated_at" (RFC3339, set by the kassa that saved it). "" when the
+// profile has none (older clients) or it is unreadable.
+func FeaturesUpdatedAt(features json.RawMessage) string {
+	var probe struct {
+		UpdatedAt string `json:"updated_at"`
+	}
+	if len(features) == 0 || json.Unmarshal(features, &probe) != nil {
+		return ""
+	}
+	return strings.TrimSpace(probe.UpdatedAt)
+}
+
+// FeaturesNewer reports whether a pushed profile stamped incoming should replace the stored one stamped stored
+// (both from FeaturesUpdatedAt). Last writer wins by updated_at: an unstamped profile (older client) or an
+// unstamped stored one always applies; equal or older timestamps do not.
+func FeaturesNewer(incoming, stored string) bool {
+	if incoming == "" || stored == "" {
+		return true
+	}
+	in, errIn := time.Parse(time.RFC3339Nano, incoming)
+	st, errSt := time.Parse(time.RFC3339Nano, stored)
+	if errIn == nil && errSt == nil {
+		return in.After(st)
+	}
+	return incoming > stored
+}
+
+// StampFeatures sets "updated_at" on a validated profile object when it has none (a direct PUT from the admin
+// panel), so it takes part in last-writer-wins like the kassas' own saves.
+func StampFeatures(features json.RawMessage, now string) (json.RawMessage, error) {
+	if FeaturesUpdatedAt(features) != "" {
+		return features, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(features, &obj); err != nil || obj == nil {
+		return nil, errors.New("features must be a JSON object")
+	}
+	ts, err := json.Marshal(now)
+	if err != nil {
+		return nil, err
+	}
+	obj["updated_at"] = ts
+	return json.Marshal(obj)
+}
+
 // Cafe configuration kinds (event cafe_config, migration 018). Desktop: desktop/src/cafe/config_sync.rs.
 const (
 	CafeConfigMenuItem      = "menu_item"

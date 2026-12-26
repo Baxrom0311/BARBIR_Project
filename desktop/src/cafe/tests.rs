@@ -95,7 +95,12 @@ fn features_defaults_corrupt_json_and_presets() {
     let v = CafeFeatures::version();
     cafe.save(&db).unwrap();
     assert!(CafeFeatures::version() > v);
-    assert_eq!(CafeFeatures::load(&db), cafe);
+    let unstamped = |mut f: CafeFeatures| {
+        assert!(!f.updated_at.is_empty(), "save stamps updated_at");
+        f.updated_at.clear();
+        f
+    };
+    assert_eq!(unstamped(CafeFeatures::load(&db)), cafe);
 
     let mut bad = CafeFeatures::preset("fastfood");
     bad.service_charge_pct = 31;
@@ -106,11 +111,55 @@ fn features_defaults_corrupt_json_and_presets() {
     bad.kitchen_copies = 1;
     bad.business_type = "bar".into();
     assert!(bad.save(&db).is_err());
-    assert_eq!(CafeFeatures::load(&db), cafe, "a rejected save keeps the stored features");
+    assert_eq!(unstamped(CafeFeatures::load(&db)), cafe, "a rejected save keeps the stored features");
 
     assert_eq!(cafe.service_charge_for(45_000, "dine_in"), 4_500);
     assert_eq!(cafe.service_charge_for(45_000, "takeaway"), 0, "dine-in only");
     assert_eq!(CafeFeatures::default().service_charge_for(45_000, "dine_in"), 0);
+}
+
+#[test]
+fn service_charge_rounds_down_so_the_30_pct_cap_never_rejects_the_sale() {
+    let mut f = CafeFeatures::preset("cafe");
+    f.service_charge_pct = 30;
+    for base in [1_i64, 3, 5, 7, 45_001, 33_335, 99_999] {
+        let charge = f.service_charge_for(base, "dine_in");
+        assert!(charge * 100 <= base * 30, "base {base}: charge {charge} over the cap");
+        assert!((charge + 1) * 100 > base * 30, "base {base}: charge {charge} is the floor");
+    }
+    assert_eq!(f.service_charge_for(45_001, "dine_in"), 13_500, "13 500.3 -> 13 500");
+    f.service_charge_pct = 10;
+    assert_eq!(f.service_charge_for(45_005, "dine_in"), 4_500, "4 500.5 -> 4 500 (down, not half up)");
+    assert_eq!(f.service_charge_for(9, "dine_in"), 0);
+}
+
+#[test]
+fn kitchen_printer_language_is_saved_normalized_and_validated() {
+    let db = Database::open_in_memory().unwrap();
+    let mut f = CafeFeatures::preset("fastfood");
+    assert!(!f.kitchen_tspl(), "ESC/POS is the default");
+    f.kitchen_printer_language = "TSPL".into();
+    assert!(f.kitchen_tspl());
+    f.save(&db).unwrap();
+    assert_eq!(CafeFeatures::load(&db).kitchen_printer_language, "tspl");
+    f.kitchen_printer_language = "escpos".into();
+    f.save(&db).unwrap();
+    assert_eq!(CafeFeatures::load(&db).kitchen_printer_language, "", "escpos is stored as the default");
+    f.kitchen_printer_language = "zpl".into();
+    assert!(f.save(&db).is_err());
+    db.set_setting(KEY_CAFE_FEATURES, r#"{"business_type":"cafe","kitchen_printer_language":"zpl"}"#).unwrap();
+    assert_eq!(CafeFeatures::load(&db).kitchen_printer_language, "", "unknown stored value -> ESC/POS");
+}
+
+#[test]
+fn remote_features_last_writer_wins_by_updated_at() {
+    use super::features::remote_features_newer;
+    assert!(remote_features_newer("", "2026-12-26T10:00:00+00:00"), "older client: accepted");
+    assert!(remote_features_newer("2026-12-26T09:00:00Z", ""));
+    assert!(remote_features_newer("2026-12-26T10:00:01Z", "2026-12-26T10:00:00+00:00"));
+    assert!(!remote_features_newer("2026-12-26T10:00:00Z", "2026-12-26T10:00:00+00:00"), "tie: ignored");
+    assert!(!remote_features_newer("2026-12-26T09:59:59Z", "2026-12-26T10:00:00Z"));
+    assert!(remote_features_newer("2026-12-26T15:00:01+05:00", "2026-12-26T10:00:00Z"), "offsets compared as instants");
 }
 
 // ---- schema ----
@@ -397,6 +446,51 @@ fn drink_only_order_or_missing_printer_is_skipped() {
     assert!(db.cafe_set_kitchen_status("missing", "printed").is_err());
 }
 
+#[test]
+fn reprint_prints_the_whole_order_marked_and_never_downgrades_a_printed_status() {
+    use super::kitchen::{build_kitchen_reprint_escpos, has_kitchen_lines, has_reprint_lines, reprint_status};
+    let line = |name: &str, qty: i64, sent: i64, to_kitchen: bool| CafeOrderLine {
+        product_id: name.to_lowercase(),
+        name: name.into(),
+        qty,
+        note: String::new(),
+        to_kitchen,
+        kitchen_sent_qty: sent,
+    };
+    // A table order whose every dish was already sent in unpaid rounds.
+    let order = CafeOrderRecord {
+        id: "o1".into(),
+        sale_id: "s1".into(),
+        order_no: 31,
+        order_day: "2026-12-26".into(),
+        order_type: "dine_in".into(),
+        table_label: "5".into(),
+        note: String::new(),
+        service_charge_uzs: 0,
+        kitchen_status: "printed".into(),
+        created_at: crate::db::now_iso(),
+        lines: vec![line("Lavash", 3, 3, true), line("Somsa", 2, 2, true), line("Cola", 1, 0, false)],
+    };
+    assert!(!has_kitchen_lines(&order), "the normal ticket has nothing left");
+    assert!(has_reprint_lines(&order), "a reprint still has the dishes");
+    let text = String::from_utf8_lossy(&build_kitchen_reprint_escpos(
+        &order,
+        "Ali",
+        &ReceiptConfig::default(),
+        &std::collections::HashSet::new(),
+    ))
+    .to_string();
+    for want in ["QAYTA CHOP", "BUYURTMA #31", " 3 x  Lavash", " 2 x  Somsa"] {
+        assert!(text.contains(want), "missing {want:?}: {text}");
+    }
+    assert!(!text.contains("Cola") && !text.contains("QO'SHIMCHA"), "{text}");
+
+    assert_eq!(reprint_status("printed", true), Some("printed"));
+    assert_eq!(reprint_status("printed", false), None, "a failed reprint keeps printed");
+    assert_eq!(reprint_status("failed", false), Some("failed"));
+    assert_eq!(reprint_status("skipped", true), Some("printed"));
+}
+
 // ---- sync: cafe_features push/pull, remote track_stock and remote dish sales ----
 
 fn remote(event_type: &str, payload: serde_json::Value) -> crate::db::remote::RemoteEvent {
@@ -433,6 +527,24 @@ fn features_save_is_queued_and_a_pulled_document_is_applied_without_requeue() {
     assert_eq!(now.kitchen_printer_name, "Oshxona XP", "the local printer name stays");
     let queued = db.fetch_pending_outbox(500).unwrap().into_iter().filter(|e| e.event_type == "cafe_features").count();
     assert_eq!(queued, 1, "a pulled document is not pushed back");
+    assert!(!events[0].payload["updated_at"].as_str().unwrap_or_default().is_empty(), "the pushed profile is stamped");
+
+    // last writer wins: a stamped profile, then an older and an equally old one are ignored
+    let mut newer = CafeFeatures::preset("cafe");
+    newer.service_charge_pct = 15;
+    newer.kitchen_printer_language = "tspl".into();
+    newer.updated_at = "2100-01-01T10:00:00+00:00".into();
+    db.apply_remote_event(&remote("cafe_features", serde_json::to_value(&newer).unwrap()), "me").unwrap();
+    assert_eq!(CafeFeatures::load(&db).service_charge_pct, 15);
+    assert_eq!(CafeFeatures::load(&db).kitchen_printer_language, "", "the local kitchen printer language stays");
+    for (pct, at) in [(20, "2099-12-31T10:00:00Z"), (25, "2100-01-01T10:00:00Z")] {
+        let mut stale = CafeFeatures::preset("cafe");
+        stale.service_charge_pct = pct;
+        stale.updated_at = at.into();
+        let out = db.apply_remote_event(&remote("cafe_features", serde_json::to_value(&stale).unwrap()), "me").unwrap();
+        assert_eq!(out, crate::db::remote::RemoteOutcome::Ignored, "{at}");
+        assert_eq!(CafeFeatures::load(&db).service_charge_pct, 15, "{at}: stale profile ignored");
+    }
 
     // invalid document: malformed, local features unchanged
     let out = db

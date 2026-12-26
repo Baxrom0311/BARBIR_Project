@@ -191,3 +191,36 @@ func TestLocalCafeConfigLastWriterWins(t *testing.T) {
 		t.Fatalf("relayed = %v", ids)
 	}
 }
+
+func TestLocalShopFeaturesLastWriterWinsByUpdatedAt(t *testing.T) {
+	st, err := OpenLocal(filepath.Join(t.TempDir(), "lww.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	push := func(id, payload string) {
+		t.Helper()
+		e := models.OutboxEvent{ID: id, EventType: "cafe_features", EntityID: "cafe_features",
+			CreatedAt: time.Now().UTC().Format(time.RFC3339), Payload: json.RawMessage(payload)}
+		if _, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push("n1", `{"business_type":"cafe","updated_at":"2026-12-26T10:00:00Z"}`)
+	push("n2", `{"business_type":"fastfood","updated_at":"2026-12-26T09:00:00Z"}`)  // older: ignored
+	push("n3", `{"business_type":"shop","updated_at":"2026-12-26T10:00:00+00:00"}`) // tie: ignored
+	f, _ := st.GetShopFeatures(ctx)
+	if models.BusinessType(f.Features) != "cafe" || f.UpdatedAt != "2026-12-26T10:00:00Z" {
+		t.Fatalf("stale profile won: %s %q", f.Features, f.UpdatedAt)
+	}
+	r, _ := st.PullEvents(ctx, "k2", 0, 50)
+	if len(r.Events) != 1 || r.Events[0].EventID != "n1" {
+		t.Fatalf("only the winning profile is relayed: %+v", r.Events)
+	}
+	push("n4", `{"business_type":"fastfood","updated_at":"2026-12-26T11:00:00Z"}`) // newer
+	push("n5", `{"business_type":"shop"}`)                                         // older client: accepted
+	f, _ = st.GetShopFeatures(ctx)
+	if models.BusinessType(f.Features) != "shop" {
+		t.Fatalf("unstamped profile from an older client is accepted: %s", f.Features)
+	}
+}

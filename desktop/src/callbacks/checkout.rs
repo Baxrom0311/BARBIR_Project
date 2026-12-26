@@ -79,7 +79,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 // Naqd / karta / nasiya amounts from the keypad. The summary validates them against the total.
                 let after_discount = st.subtotal() - discount.clamp(0, st.subtotal());
                 // Kafe: xizmat haqi jamiga qo'shiladi; do'konda 0 va `cafe: None`.
-                let total_now = after_discount + crate::callbacks::cafe::service_charge(&st.db, after_discount);
+                let total_now = after_discount + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount);
                 let cafe = crate::callbacks::cafe::checkout_meta(&st, after_discount);
                 let pay = crate::view::pay_entry::summarize(
                     total_now,

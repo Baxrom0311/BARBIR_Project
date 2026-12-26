@@ -34,6 +34,9 @@ pub struct CafeFeatures {
     pub kitchen_printer: bool,
     /// Windows printer name ('' = off).
     pub kitchen_printer_name: String,
+    /// Kitchen printer language: "" = ESC/POS (default), "tspl" = TSPL-only printer. Independent of the receipt
+    /// printer's global `printer_language`. Like the printer name it describes THIS computer's printer.
+    pub kitchen_printer_language: String,
     /// 1..3
     pub kitchen_copies: u32,
     /// 0..30, 0 = off.
@@ -46,6 +49,9 @@ pub struct CafeFeatures {
     pub tables: bool,
     pub waiter_app: bool,
     pub recipes: bool,
+    /// When this profile was saved (RFC3339, set by [`CafeFeatures::save`]). Pulled profiles older than (or as old
+    /// as) the stored one are ignored, so the kassas converge on the newest save. "" = unstamped (older client).
+    pub updated_at: String,
 }
 
 impl Default for CafeFeatures {
@@ -59,6 +65,7 @@ impl Default for CafeFeatures {
             item_notes: false,
             kitchen_printer: false,
             kitchen_printer_name: String::new(),
+            kitchen_printer_language: String::new(),
             kitchen_copies: 1,
             service_charge_pct: 0,
             service_charge_dine_in_only: false,
@@ -67,6 +74,7 @@ impl Default for CafeFeatures {
             tables: false,
             waiter_app: false,
             recipes: false,
+            updated_at: String::new(),
         }
     }
 }
@@ -93,6 +101,8 @@ impl CafeFeatures {
         self.validate()?;
         let mut clean = self.clone();
         clean.kitchen_printer_name = clean.kitchen_printer_name.trim().to_string();
+        clean.kitchen_printer_language = normalize_printer_language(&clean.kitchen_printer_language).to_string();
+        clean.updated_at = crate::db::now_iso();
         db.with_conn(|conn| {
             let tx = conn.transaction()?;
             store_setting(&tx, &clean)?;
@@ -128,6 +138,11 @@ impl CafeFeatures {
         }
     }
 
+    /// True when the kitchen tickets go out as TSPL pages (`kitchen_printer_language == "tspl"`).
+    pub fn kitchen_tspl(&self) -> bool {
+        normalize_printer_language(&self.kitchen_printer_language) == "tspl"
+    }
+
     /// True for fast-food and cafe (anything but the default shop).
     pub fn is_cafe(&self) -> bool {
         self.business_type != "shop"
@@ -138,14 +153,15 @@ impl CafeFeatures {
         VERSION.load(Ordering::Relaxed)
     }
 
-    /// Service charge for a receipt of `base` so'm (after discount), rounded to the nearest so'm.
+    /// Service charge for a receipt of `base` so'm (after discount), rounded DOWN to the so'm: at the 30 % cap a
+    /// rounded-up charge would exceed `base * 30 / 100` and the sale would be refused (`validate_service_charge`).
     /// 0 when the charge is off, or when it is dine-in only and the order is not `dine_in`.
     pub fn service_charge_for(&self, base: i64, order_type: &str) -> i64 {
         let pct = self.service_charge_pct.min(MAX_SERVICE_CHARGE_PCT) as i64;
         if pct == 0 || base <= 0 || (self.service_charge_dine_in_only && order_type != "dine_in") {
             return 0;
         }
-        let v = (base as i128 * pct as i128 + 50) / 100;
+        let v = (base as i128 * pct as i128) / 100;
         i64::try_from(v).unwrap_or(0)
     }
 
@@ -162,6 +178,9 @@ impl CafeFeatures {
         if self.kitchen_printer_name.trim().chars().count() > 128 {
             return Err("Oshxona printeri nomi juda uzun".into());
         }
+        if !matches!(self.kitchen_printer_language.trim().to_ascii_lowercase().as_str(), "" | "escpos" | "tspl") {
+            return Err("Oshxona printeri tili noma'lum (ESC/POS yoki TSPL)".into());
+        }
         Ok(())
     }
 
@@ -171,7 +190,31 @@ impl CafeFeatures {
         }
         self.kitchen_copies = self.kitchen_copies.clamp(1, 3);
         self.service_charge_pct = self.service_charge_pct.min(MAX_SERVICE_CHARGE_PCT);
+        self.kitchen_printer_language = normalize_printer_language(&self.kitchen_printer_language).to_string();
         self
+    }
+}
+
+/// "tspl" stays "tspl"; anything else (incl. "escpos" and unknown values) is the ESC/POS default "".
+fn normalize_printer_language(lang: &str) -> &'static str {
+    if lang.trim().eq_ignore_ascii_case("tspl") {
+        "tspl"
+    } else {
+        ""
+    }
+}
+
+/// Last writer wins by `updated_at`: `true` when a pulled profile stamped `incoming` should replace the stored one
+/// stamped `stored`. An unstamped pulled profile (older client) or an unstamped stored one always applies; equal or
+/// older timestamps do not. Timestamps are compared as instants (RFC3339, any offset), text order as a fallback.
+pub(crate) fn remote_features_newer(incoming: &str, stored: &str) -> bool {
+    let (incoming, stored) = (incoming.trim(), stored.trim());
+    if incoming.is_empty() || stored.is_empty() {
+        return true;
+    }
+    match (chrono::DateTime::parse_from_rfc3339(incoming), chrono::DateTime::parse_from_rfc3339(stored)) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => incoming > stored,
     }
 }
 
@@ -186,19 +229,26 @@ fn store_setting(conn: &Connection, features: &CafeFeatures) -> DbResult<()> {
 }
 
 /// Pulled `cafe_features` event (another kassa / the server): stored like [`CafeFeatures::save`] but NOT queued
-/// again. An invalid document is reported as malformed (the cursor moves on, the local features stay).
+/// again. An invalid document is reported as malformed (the cursor moves on, the local features stay). A profile
+/// that is not newer than the stored one (by `updated_at`, see [`remote_features_newer`]) is ignored.
 pub(crate) fn apply_remote(conn: &Connection, payload: &serde_json::Value) -> DbResult<RemoteOutcome> {
     let mut f: CafeFeatures = serde_json::from_value(payload.clone())
         .map_err(|e| DbError::Validation(format!("cafe_features: {e}")))?;
     f.validate().map_err(|e| DbError::Validation(format!("cafe_features: {e}")))?;
-    // The kitchen printer name is a Windows queue name of THIS computer: another kassa's value is not taken.
-    let local: Option<String> = conn
-        .query_row("SELECT value FROM settings WHERE key = ?1", params![KEY_CAFE_FEATURES], |r| r.get(0))
-        .optional()?;
-    f.kitchen_printer_name = local
-        .and_then(|raw| serde_json::from_str::<CafeFeatures>(&raw).ok())
-        .map(|l| l.kitchen_printer_name)
-        .unwrap_or_default();
+    let local: Option<CafeFeatures> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![KEY_CAFE_FEATURES], |r| r.get::<_, String>(0))
+        .optional()?
+        .and_then(|raw| serde_json::from_str::<CafeFeatures>(&raw).ok());
+    if let Some(l) = local.as_ref() {
+        if !remote_features_newer(&f.updated_at, &l.updated_at) {
+            return Ok(RemoteOutcome::Ignored);
+        }
+    }
+    // The kitchen printer (name and language) is a Windows queue of THIS computer: another kassa's value is not taken.
+    let (name, lang) = local.map(|l| (l.kitchen_printer_name, l.kitchen_printer_language)).unwrap_or_default();
+    f.kitchen_printer_name = name;
+    f.kitchen_printer_language = normalize_printer_language(&lang).to_string();
+    f.updated_at = f.updated_at.trim().to_string();
     store_setting(conn, &f)?;
     VERSION.fetch_add(1, Ordering::Relaxed);
     Ok(RemoteOutcome::Applied { catalog_changed: false, warnings: Vec::new() })

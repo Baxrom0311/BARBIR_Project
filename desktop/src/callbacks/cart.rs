@@ -141,6 +141,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 st.held_at.remove(&entered);
                 st.last_scanned_idx = None;
                 let adjusted = sync_carts_with_live_db(&mut st);
+                // Kafe: shu chekning o'z buyurtma turi (xizmat haqi unga qarab). Do'konda inert.
+                crate::callbacks::cafe::on_slot_switched(&ui, &st);
                 refresh_cart_ui(&ui, &st);
                 if adjusted {
                     set_toast(
@@ -630,7 +632,16 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     line_total: l.line_total(),
                 })
                 .collect();
-            let total = st.subtotal();
+            // Same amount as the screen (`current_total`): after the typed discount, plus the cafe service charge.
+            let subtotal = st.subtotal();
+            let discount = parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
+            let service = crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, subtotal - discount);
+            let extras = crate::hardware::printer::BasketSlipExtras {
+                total: current_total(&ui, &st),
+                discount,
+                service,
+                service_label: crate::cafe::service_charge_label(service, subtotal - discount),
+            };
             let cfg = crate::hardware::receipt_config::ReceiptConfig::load(&st.db);
             let store_name = st
                 .db
@@ -648,7 +659,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 .unwrap_or_else(|| "XP-80C".to_string());
             let cashier = st.actor_name();
             let time = format_tashkent_time(&chrono::Utc::now().to_rfc3339(), false);
-            let bytes = crate::hardware::printer::build_basket_slip_escpos(&store_name, &lines, total, &cashier, &time, &cfg);
+            let bytes =
+                crate::hardware::printer::build_basket_slip_escpos_with_extras(&store_name, &lines, &extras, &cashier, &time, &cfg);
             let ui_bg = ui.as_weak();
             std::thread::spawn(move || {
                 let res = crate::hardware::printer::send_raw_to_printer(&printer_name, &bytes);
@@ -820,7 +832,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 fn current_total(ui: &MainWindow, st: &AppState) -> i64 {
     let subtotal = st.subtotal();
     let after_discount = subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
-    after_discount + crate::callbacks::cafe::service_charge(&st.db, after_discount)
+    after_discount + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount)
 }
 
 fn get_pay_field(ui: &MainWindow, i: i32) -> String {

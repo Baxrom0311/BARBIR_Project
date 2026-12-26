@@ -836,14 +836,19 @@ ON CONFLICT (shop_id, id) DO NOTHING
 		}
 
 	case "cafe_features":
-		// The kassa's feature profile (business_type + module switches): last pushed wins, always logged so
-		// the other kassas and phones pull it.
+		// The kassa's feature profile (business_type + module switches): last writer wins by the profile's
+		// updated_at (unstamped = older client, always applies). A stale profile changes nothing and is not
+		// relayed, so the kassas converge on the newest one.
 		features, err := models.ValidateShopFeatures(ev.Payload)
 		if err != nil {
 			return reject("malformed payload: %v", err)
 		}
-		if err := putShopFeatures(ctx, tx, shop, features, ev.CreatedAt); err != nil {
+		won, err := putShopFeatures(ctx, tx, shop, features, ev.CreatedAt)
+		if err != nil {
 			return err
+		}
+		if !won {
+			effects.skipLog = true
 		}
 
 	case "cafe_config":

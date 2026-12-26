@@ -63,6 +63,12 @@ func (a *API) handlePutShopFeatures(w http.ResponseWriter, r *http.Request) {
 		deviceID = "api-client"
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// A body without updated_at (admin panel) is stamped now, so it wins over older kassa saves and the kassas
+	// adopt it by last-writer-wins.
+	if features, err = models.StampFeatures(features, now); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_features", "detail": err.Error()})
+		return
+	}
 	evID := "direct-cf-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	effects, err := a.Store.ProcessSyncBatch(r.Context(), deviceID, []models.OutboxEvent{{
 		ID: evID, EventType: "cafe_features", EntityID: "cafe_features", Payload: features, CreatedAt: now,

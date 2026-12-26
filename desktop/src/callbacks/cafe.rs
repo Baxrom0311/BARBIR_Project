@@ -18,8 +18,12 @@ const PALETTE: [&str; 8] = ["#F97316", "#10B981", "#3B82F6", "#EF4444", "#A855F7
 /// Kassa tomonidagi kafe holati (faqat UI oqimida ishlatiladi).
 #[derive(Default)]
 struct CafeCart {
-    /// Tanlangan buyurtma turi ("" = dine_in).
-    order_type: String,
+    /// Chek sloti -> tanlangan buyurtma turi (yo'q = dine_in). Har chekning o'z turi: kutayotgan chekka o'tilganda
+    /// xizmat haqi, chek va oshxona yorlig'i shu chekning turiga qarab. Izohlar bilan bir xil suriladi / o'chadi.
+    order_types: HashMap<usize, String>,
+    /// Oxirgi ma'lum faol slot (`refresh_cart_side` / slot almashganda yangilanadi): slot bermaydigan eski
+    /// chaqiruvlar ([`service_charge`], [`set_dine_in`]) uchun.
+    active_slot: usize,
     /// Chek sloti -> mahsulot id -> izoh.
     notes: HashMap<usize, HashMap<String, String>>,
     /// Tanlangan kategoriya ("" = hammasi).
@@ -44,6 +48,8 @@ thread_local! {
     static CART: RefCell<CafeCart> = RefCell::new(CafeCart::default());
     static FEATURES: RefCell<Option<(u64, CafeFeatures)>> = RefCell::new(None);
     static DRAFT: RefCell<Option<CafeFeatures>> = RefCell::new(None);
+    /// UI ga oxirgi qo'llangan sozlamalar versiyasi (boshqa kassa / bulutdan kelgan o'zgarishni timer sezadi).
+    static APPLIED_VERSION: std::cell::Cell<u64> = std::cell::Cell::new(0);
 }
 
 // ------------------------------------------------------------------ ilgaklar (boshqa modullar chaqiradi)
@@ -86,27 +92,68 @@ pub(crate) fn stockless(db: &Database, product_id: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// Joriy buyurtma turi (modul o'chiq bo'lsa doim "Shu yerda").
-fn current_order_type(f: &CafeFeatures) -> String {
+/// `slot` chekining buyurtma turi (modul o'chiq bo'lsa doim "Shu yerda").
+fn current_order_type(f: &CafeFeatures, slot: usize) -> String {
     if !f.order_types {
         return DINE_IN.to_string();
     }
-    let t = CART.with(|c| c.borrow().order_type.clone());
-    match t.as_str() {
-        TAKEAWAY => TAKEAWAY.to_string(),
-        DELIVERY if f.delivery => DELIVERY.to_string(),
-        _ => DINE_IN.to_string(),
+    let t = CART.with(|c| c.borrow().order_types.get(&slot).cloned().unwrap_or_default());
+    resolve_order_type(f, &t).to_string()
+}
+
+/// Saqlangan tur -> amaldagi tur: yetkazish moduli o'chiq bo'lsa "delivery" ham, noma'lum ham "Shu yerda".
+fn resolve_order_type(f: &CafeFeatures, stored: &str) -> &'static str {
+    match stored {
+        TAKEAWAY => TAKEAWAY,
+        DELIVERY if f.delivery => DELIVERY,
+        _ => DINE_IN,
     }
 }
 
-/// Xizmat haqi (chegirmadan keyingi summadan). Do'konda 0.
+/// `slot` chekining turini yozadi ("Shu yerda" = standart, yozuv o'chadi).
+fn set_slot_order_type(slot: usize, kind: &str) {
+    CART.with(|c| {
+        let mut c = c.borrow_mut();
+        if kind == DINE_IN || kind.is_empty() {
+            c.order_types.remove(&slot);
+        } else {
+            c.order_types.insert(slot, kind.to_string());
+        }
+    });
+}
+
+fn remember_active_slot(slot: usize) {
+    CART.with(|c| c.borrow_mut().active_slot = slot);
+}
+
+fn last_active_slot() -> usize {
+    CART.with(|c| c.borrow().active_slot)
+}
+
+/// Xizmat haqi (chegirmadan keyingi summadan) oxirgi ma'lum faol chek turi bo'yicha. Do'konda 0.
+/// Imkon bo'lsa [`service_charge_at`] ni chaqiring (slot aniq).
 pub(crate) fn service_charge(db: &Database, after_discount: i64) -> i64 {
+    service_charge_at(db, last_active_slot(), after_discount)
+}
+
+/// `slot` chekining xizmat haqi (uning buyurtma turi bo'yicha). Do'konda 0.
+pub(crate) fn service_charge_at(db: &Database, slot: usize, after_discount: i64) -> i64 {
     let f = features(db);
     if !f.is_cafe() || after_discount <= 0 {
         return 0;
     }
-    let ot = current_order_type(&f);
+    let ot = current_order_type(&f, slot);
     f.service_charge_for(after_discount, &ot).max(0)
+}
+
+/// Chek sloti almashganda (`on_select_cart_slot`): shu chekning buyurtma turi ekranga chiqadi.
+pub(crate) fn on_slot_switched(ui: &MainWindow, st: &AppState) {
+    remember_active_slot(st.active_slot);
+    let f = features(&st.db);
+    if !f.is_cafe() {
+        return;
+    }
+    ui.global::<CafeState>().set_order_type(current_order_type(&f, st.active_slot).into());
 }
 
 /// `CheckoutInput.cafe`: kafe rejimida buyurtma turi, izohlar va xizmat haqi; do'konda `None`.
@@ -128,10 +175,10 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
         })
         .collect();
     let mut meta = CafeOrderMeta {
-        order_type: current_order_type(&f),
+        order_type: current_order_type(&f, slot),
         table_label: String::new(),
         note: String::new(),
-        service_charge_uzs: service_charge(&st.db, after_discount),
+        service_charge_uzs: service_charge_at(&st.db, slot, after_discount),
         lines,
         open_order_id: String::new(),
     };
@@ -157,14 +204,16 @@ pub(crate) fn set_slot_notes(slot: usize, notes: HashMap<String, String>) {
     });
 }
 
-/// Stollar (2-bosqich): stol buyurtmasi doim "Shu yerda" (xizmat haqi shunga qarab hisoblanadi).
+/// Stollar (2-bosqich): stol buyurtmasi doim "Shu yerda" (xizmat haqi shunga qarab hisoblanadi). Faol chekka
+/// (oxirgi ma'lum faol slot) yoziladi; darhol keyin keladigan `refresh_cart_ui` slotni yana tasdiqlaydi.
 pub(crate) fn set_dine_in(ui: &MainWindow) {
-    CART.with(|c| c.borrow_mut().order_type = DINE_IN.to_string());
+    set_slot_order_type(last_active_slot(), DINE_IN);
     ui.global::<CafeState>().set_order_type(DINE_IN.into());
 }
 
 /// `refresh_cart_ui` oxirida: qatorlar izohlari, "Taomlar" / "Xizmat haqi" qatorlari. Do'konda hech narsa qilmaydi.
 pub(crate) fn refresh_cart_side(ui: &MainWindow, st: &AppState, after_discount: i64) {
+    remember_active_slot(st.active_slot);
     let f = features(&st.db);
     let g = ui.global::<CafeState>();
     if !f.is_cafe() {
@@ -184,7 +233,12 @@ pub(crate) fn refresh_cart_side(ui: &MainWindow, st: &AppState, after_discount: 
     });
     g.set_line_notes(ModelRc::new(VecModel::from(notes)));
     crate::callbacks::cafe_modifiers::refresh_line_flags(ui, st, &f);
-    let service = service_charge(&st.db, after_discount);
+    // Faol chekning o'z buyurtma turi (slot almashgan, chek sotilib keyingisi faol bo'lgan bo'lishi mumkin).
+    let kind = current_order_type(&f, slot);
+    if g.get_order_type().as_str() != kind {
+        g.set_order_type(kind.into());
+    }
+    let service = service_charge_at(&st.db, slot, after_discount);
     g.set_subtotal_text(format!("{} so'm", format_uzs(after_discount)).into());
     g.set_service_label(format!("Xizmat haqi {}%", f.service_charge_pct).into());
     g.set_service_text(if service > 0 { format!("{} so'm", format_uzs(service)) } else { String::new() }.into());
@@ -192,14 +246,13 @@ pub(crate) fn refresh_cart_side(ui: &MainWindow, st: &AppState, after_discount: 
     crate::callbacks::cafe_tables::on_cart_refreshed(ui, st);
 }
 
-/// Chek sloti yopilganda izohlar xaritasini moslaydi: shu slot izohlari o'chadi. `slot_removed` bo'lsa (bir nechta
-/// chek bor edi, slot ro'yxatdan olib tashlandi) keyingi slotlar bittaga chapga suriladi; aks holda yagona chek
-/// faqat tozalangan, boshqa slotlar joyida qoladi.
-fn drop_slot_notes(notes: &mut HashMap<usize, HashMap<String, String>>, slot: usize, slot_removed: bool) {
+/// Chek sloti yopilganda slot bo'yicha xaritani (izohlar, buyurtma turlari) moslaydi: shu slot yozuvi o'chadi.
+/// `slot_removed` bo'lsa (bir nechta chek bor edi, slot ro'yxatdan olib tashlandi) keyingi slotlar bittaga chapga
+/// suriladi; aks holda yagona chek faqat tozalangan, boshqa slotlar joyida qoladi.
+fn drop_slot_notes<V>(notes: &mut HashMap<usize, V>, slot: usize, slot_removed: bool) {
     notes.remove(&slot);
     if slot_removed {
-        let shifted: HashMap<usize, HashMap<String, String>> =
-            notes.drain().map(|(k, v)| (if k > slot { k - 1 } else { k }, v)).collect();
+        let shifted: HashMap<usize, V> = notes.drain().map(|(k, v)| (if k > slot { k - 1 } else { k }, v)).collect();
         *notes = shifted;
     }
 }
@@ -211,6 +264,7 @@ pub(crate) fn forget_slot_notes(slot: usize, carts_before: usize) {
     CART.with(|c| {
         let mut c = c.borrow_mut();
         drop_slot_notes(&mut c.notes, slot, carts_before > 1);
+        drop_slot_notes(&mut c.order_types, slot, carts_before > 1);
         c.note_product = None;
     });
     crate::callbacks::cafe_tables::on_slot_closed(slot, carts_before);
@@ -221,6 +275,8 @@ pub(crate) fn forget_all_notes() {
     CART.with(|c| {
         let mut c = c.borrow_mut();
         c.notes.clear();
+        c.order_types.clear();
+        c.active_slot = 0;
         c.note_product = None;
     });
     crate::callbacks::cafe_tables::forget_all();
@@ -267,10 +323,8 @@ pub(crate) fn after_sale(ui: &MainWindow, st: &AppState, sale: &SaleRecord) {
     if !f.is_cafe() {
         return;
     }
-    CART.with(|c| c.borrow_mut().order_type = DINE_IN.to_string());
-    let g = ui.global::<CafeState>();
-    g.set_order_type(DINE_IN.into());
-    // Navbatdagi (kutayotgan) chek faol bo'lishi mumkin: uning izohlari va yangi buyurtma turi bo'yicha xizmat haqi.
+    // Sotilgan chekning turi `forget_slot_notes` da o'chgan (keyingilari surilgan). Navbatdagi (kutayotgan) chek faol
+    // bo'lishi mumkin: uning izohlari, O'Z buyurtma turi va shunga ko'ra xizmat haqi (refresh_cart_side yozadi).
     refresh_cart_ui(ui, st);
     refresh_menu(ui, st);
     crate::callbacks::cafe_tables::after_sale(ui, st);
@@ -332,6 +386,38 @@ fn spawn_kitchen_print(ui: &MainWindow, db: Database, f: CafeFeatures, order: Ca
             }
             if ui.global::<CafeState>().get_orders_open() {
                 ui.global::<CafeState>().invoke_open_orders();
+            }
+        });
+    });
+}
+
+/// "Bugungi buyurtmalar > Qayta chop": BUTUN buyurtma (oldin yuborilgan stol bosqichlari ham) "QAYTA CHOP" belgisi
+/// bilan. `kitchen_status` hech qachon "printed" dan pastga tushmaydi va "skipped" yozilmaydi.
+fn spawn_kitchen_reprint(ui: &MainWindow, db: Database, f: CafeFeatures, order: CafeOrderRecord, cashier: String) {
+    let ui_weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let res = crate::cafe::kitchen::reprint_kitchen_ticket(&db, &f, &order, &cashier);
+        let printed = res.sent_to_hardware;
+        let order_no = order.order_no;
+        let (is_err, text) = if printed {
+            (false, format!("Buyurtma #{order_no} oshxonaga qayta chop etildi"))
+        } else if !crate::cafe::kitchen::has_reprint_lines(&order) {
+            (false, "Bu buyurtmada oshxonaga taom yo'q".to_string())
+        } else {
+            (true, format!("Oshxona cheki chiqmadi (#{order_no}): {}", res.message))
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let g = ui.global::<CafeState>();
+            if printed {
+                g.set_kitchen_error("".into());
+            } else if is_err {
+                g.set_kitchen_error(format!("Oshxona printeri: xato (#{order_no})").into());
+            }
+            ui.set_toast_is_error(is_err);
+            ui.set_toast_message(text.into());
+            if g.get_orders_open() {
+                g.invoke_open_orders();
             }
         });
     });
@@ -476,6 +562,24 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
     crate::callbacks::cafe_tables::apply_features(ui, f);
 }
 
+/// 250 ms status timeridan: sozlamalar boshqa kassa / bulutdan (`features::apply_remote`) yoki shu kassada
+/// o'zgargan bo'lsa (versiya oshgan), UI, menyu va savat (xizmat haqi) yangilanadi. O'zgarmasa — faqat bitta atomik o'qish.
+pub(crate) fn on_timer_tick(ui: &MainWindow, st: &AppState) {
+    let ver = CafeFeatures::version();
+    if APPLIED_VERSION.with(|v| v.get()) == ver {
+        return;
+    }
+    APPLIED_VERSION.with(|v| v.set(ver));
+    let f = features(&st.db);
+    apply_features_to_ui(ui, &f);
+    refresh_menu(ui, st);
+    refresh_cart_ui(ui, st);
+}
+
+fn mark_features_applied() {
+    APPLIED_VERSION.with(|v| v.set(CafeFeatures::version()));
+}
+
 // ------------------------------------------------------------------ bugungi buyurtmalar
 
 fn status_view(status: &str) -> (&'static str, i32) {
@@ -583,6 +687,7 @@ fn load_setup(ui: &MainWindow, db: &Database) {
     let g = ui.global::<CafeState>();
     g.set_kitchen_printer(f.kitchen_printer_name.clone().into());
     g.set_kitchen_copies(f.kitchen_copies.clamp(1, 3) as i32);
+    g.set_kitchen_printer_language(if f.kitchen_tspl() { "tspl" } else { "" }.into());
     g.set_service_pct(f.service_charge_pct.min(30) as i32);
     g.set_service_dine_in_only(f.service_charge_dine_in_only);
     g.set_setup_status("".into());
@@ -607,6 +712,7 @@ fn draft_with_fields(ui: &MainWindow) -> CafeFeatures {
     let mut f = draft();
     f.kitchen_printer_name = g.get_kitchen_printer().trim().to_string();
     f.kitchen_copies = g.get_kitchen_copies().clamp(1, 3) as u32;
+    f.kitchen_printer_language = if g.get_kitchen_printer_language().trim() == "tspl" { "tspl" } else { "" }.to_string();
     f.service_charge_pct = g.get_service_pct().clamp(0, 30) as u32;
     f.service_charge_dine_in_only = g.get_service_dine_in_only();
     f
@@ -637,6 +743,7 @@ fn sample_kitchen_order() -> CafeOrderRecord {
 pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     {
         let st = state.borrow();
+        mark_features_applied();
         let f = features(&st.db);
         apply_features_to_ui(ui, &f);
         // Birinchi ishga tushish: sozlama hali yo'q -> egasiga bir marta taklif qilinadi ("Keyinroq" = do'kon).
@@ -722,7 +829,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             DELIVERY => DELIVERY,
             _ => DINE_IN,
         };
-        CART.with(|c| c.borrow_mut().order_type = kind.to_string());
+        set_slot_order_type(st.active_slot, kind);
+        remember_active_slot(st.active_slot);
         ui.global::<CafeState>().set_order_type(kind.into());
         // Xizmat haqi "faqat Shu yerda" bo'lishi mumkin: jami qayta hisoblanadi.
         refresh_cart_ui(&ui, &st);
@@ -802,7 +910,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             Ok(Some(order)) => {
                 set_toast(&ui, &mut st, &format!("Buyurtma #{} oshxonaga yuborilmoqda...", order.order_no), false);
                 let cashier = st.actor_name();
-                spawn_kitchen_print(&ui, st.db.clone(), f, order, cashier, true);
+                spawn_kitchen_reprint(&ui, st.db.clone(), f, order, cashier);
             }
             Ok(None) => set_toast(&ui, &mut st, "Buyurtma topilmadi", true),
             Err(err) => set_toast(&ui, &mut st, &format!("Buyurtmani o'qib bo'lmadi: {err}"), true),
@@ -825,6 +933,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let typed = draft_with_fields(&ui);
         let mut f = CafeFeatures::preset(kind);
         f.kitchen_printer_name = typed.kitchen_printer_name;
+        f.kitchen_printer_language = typed.kitchen_printer_language;
         f.kitchen_copies = typed.kitchen_copies;
         let g = ui.global::<CafeState>();
         g.set_service_pct(f.service_charge_pct.min(30) as i32);
@@ -879,6 +988,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         match f.save(&st.db) {
             Ok(()) => {
                 forget_features_cache();
+                mark_features_applied();
                 let saved = features(&st.db);
                 apply_features_to_ui(&ui, &saved);
                 let g = ui.global::<CafeState>();
@@ -904,6 +1014,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             tracing::warn!(error = %msg, "Biznes turini saqlab bo'lmadi");
         }
         forget_features_cache();
+        mark_features_applied();
         let f = features(&st.db);
         apply_features_to_ui(&ui, &f);
         let g = ui.global::<CafeState>();
@@ -925,9 +1036,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             .flatten()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Bari Biz!".to_string());
-        // Haqiqiy oshxona cheki bilan bir xil: printer_language = tspl bo'lsa TSPL, aks holda ESC/POS; va doim nomli
-        // printer navbati orqali (USB-direct yo'li mijoz cheki printeriga yozardi).
-        let bytes = crate::cafe::kitchen::kitchen_ticket_bytes(&st.db, &store, &sample_kitchen_order(), "Test", 1);
+        // Haqiqiy oshxona cheki bilan bir xil: ekranda tanlangan OSHXONA printeri tili (TSPL / ESC/POS; mijoz cheki
+        // printerining tili emas) va doim nomli printer navbati orqali (USB-direct yo'li mijoz cheki printeriga yozardi).
+        let tspl = ui.global::<CafeState>().get_kitchen_printer_language().trim() == "tspl";
+        let bytes =
+            crate::cafe::kitchen::kitchen_ticket_bytes_lang(&st.db, &store, &sample_kitchen_order(), "Test", 1, tspl);
         set_setup_status(&ui, &format!("Oshxona test cheki yuborilmoqda ({name})..."), false);
         let ui_weak = ui.as_weak();
         std::thread::spawn(move || {
@@ -992,6 +1105,41 @@ mod tests {
         });
         forget_all_notes();
         CART.with(|c| assert!(c.borrow().notes.is_empty()));
+    }
+
+    #[test]
+    fn order_type_is_per_receipt_slot_and_shifts_like_the_notes() {
+        let mut f = CafeFeatures::preset("fastfood");
+        f.delivery = true;
+        forget_all_notes();
+        set_slot_order_type(0, TAKEAWAY);
+        set_slot_order_type(2, DELIVERY);
+        let types = |f: &CafeFeatures| (0..3).map(|s| current_order_type(f, s)).collect::<Vec<_>>();
+        assert_eq!(types(&f), [TAKEAWAY, DINE_IN, DELIVERY], "each held receipt keeps its own type");
+
+        // Held receipt 1 sold / cancelled: receipt 2 becomes 1 and keeps ITS type.
+        forget_slot_notes(1, 3);
+        assert_eq!(types(&f), [TAKEAWAY, DELIVERY, DINE_IN]);
+        // The last held receipt closed: earlier ones untouched.
+        forget_slot_notes(1, 2);
+        assert_eq!(types(&f), [TAKEAWAY, DINE_IN, DINE_IN]);
+        // The only receipt cleared in place: its type goes back to "Shu yerda".
+        forget_slot_notes(0, 1);
+        assert_eq!(types(&f), [DINE_IN, DINE_IN, DINE_IN]);
+
+        // Module switches still win over the stored choice.
+        set_slot_order_type(0, DELIVERY);
+        f.delivery = false;
+        assert_eq!(current_order_type(&f, 0), DINE_IN, "delivery off");
+        set_slot_order_type(0, TAKEAWAY);
+        f.order_types = false;
+        assert_eq!(current_order_type(&f, 0), DINE_IN, "order types off");
+        set_slot_order_type(0, DINE_IN);
+        CART.with(|c| assert!(c.borrow().order_types.is_empty(), "dine-in is the default, not stored"));
+
+        set_slot_order_type(1, TAKEAWAY);
+        forget_all_notes();
+        CART.with(|c| assert!(c.borrow().order_types.is_empty(), "a new session starts with no types"));
     }
 
     fn sale(cafe: Option<CafeOrderRecord>) -> SaleRecord {

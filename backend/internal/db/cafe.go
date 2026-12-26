@@ -60,16 +60,41 @@ func insertCafeOrder(ctx context.Context, tx pgx.Tx, shop string, o *models.Cafe
 	return nil
 }
 
-// putShopFeatures stores a validated feature profile (last write wins).
-func putShopFeatures(ctx context.Context, tx pgx.Tx, shop string, features json.RawMessage, updatedAt string) error {
+// putShopFeatures stores a validated feature profile, last writer wins by the profile's own updated_at
+// (models.FeaturesNewer: an unstamped profile from an older client always applies; equal or older ones do not).
+// It reports false when the stored profile is newer (nothing changed). eventAt is the column value when the
+// profile carries no updated_at.
+func putShopFeatures(ctx context.Context, tx pgx.Tx, shop string, features json.RawMessage, eventAt string) (bool, error) {
+	incoming := models.FeaturesUpdatedAt(features)
+	var stored *string
+	err := tx.QueryRow(ctx, `SELECT features->>'updated_at' FROM shop_features WHERE shop_id = $1 FOR UPDATE`, shop).Scan(&stored)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if err == nil {
+		prev := ""
+		if stored != nil {
+			prev = *stored
+		}
+		if !models.FeaturesNewer(incoming, prev) {
+			return false, nil
+		}
+	}
+	updatedAt := incoming
+	if updatedAt == "" {
+		updatedAt = eventAt
+	}
 	if updatedAt == "" {
 		updatedAt = utcNowISO()
 	}
-	_, err := tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO shop_features (shop_id, features, updated_at) VALUES ($1, $2::jsonb, $3)
 		ON CONFLICT (shop_id) DO UPDATE SET features = EXCLUDED.features, updated_at = EXCLUDED.updated_at
 	`, shop, string(features), updatedAt)
-	return err
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // putCafeConfig stores one cafe configuration entity, last writer wins by updated_at (equal timestamps: the later

@@ -57,7 +57,7 @@ pub fn build_kitchen_ticket_escpos_with_modifiers(
     let _ = store_name;
     // A paid table order whose earlier rounds were already cooked: only the rest, marked as an extra round.
     let extra = order.lines.iter().any(|l| l.to_kitchen && l.kitchen_sent_qty > 0);
-    build_ticket(&format!("BUYURTMA #{}", order.order_no), extra, true, order, cashier, cfg, modifiers)
+    build_ticket(&format!("BUYURTMA #{}", order.order_no), extra, false, true, order, cashier, cfg, modifiers)
 }
 
 /// Kitchen ticket of an UNPAID table round ("Oshxonaga yuborish"): there is no order number yet, so the big
@@ -76,12 +76,13 @@ pub fn build_kitchen_round_escpos_with_modifiers(
 ) -> Vec<u8> {
     let table = order.table_label.trim();
     let heading = if table.is_empty() { "STOL".to_string() } else { format!("STOL {table}") };
-    build_ticket(&heading, extra_round, false, order, cashier, cfg, modifiers)
+    build_ticket(&heading, extra_round, false, false, order, cashier, cfg, modifiers)
 }
 
 fn build_ticket(
     heading: &str,
     extra_round: bool,
+    reprint: bool,
     table_line: bool,
     order: &CafeOrderRecord,
     cashier: &str,
@@ -108,6 +109,12 @@ fn build_ticket(
     if extra_round {
         buf.extend_from_slice(&[0x1D, 0x21, 0x01]);
         push_line(&mut buf, "+ QO'SHIMCHA");
+        buf.extend_from_slice(&[0x1D, 0x21, 0x00]);
+    }
+    if reprint {
+        // "Bugungi buyurtmalar > Qayta chop": the cook must not cook it twice.
+        buf.extend_from_slice(&[0x1D, 0x21, 0x01]);
+        push_line(&mut buf, "*** QAYTA CHOP ***");
         buf.extend_from_slice(&[0x1D, 0x21, 0x00]);
     }
     if table_line && !order.table_label.trim().is_empty() {
@@ -145,19 +152,31 @@ fn build_ticket(
     buf
 }
 
-/// Same ticket for TSPL-only printers (`printer_language` = `tspl`): the ESC/POS ticket converted to one TSPL page.
+/// Same ticket for TSPL-only kitchen printers (`kitchen_printer_language` = `tspl`): the ESC/POS ticket as one TSPL page.
 pub fn build_kitchen_ticket_tspl(store_name: &str, order: &CafeOrderRecord, cashier: &str, cfg: &ReceiptConfig) -> Vec<u8> {
     crate::hardware::tspl_receipt::escpos_to_tspl(&build_kitchen_ticket_escpos(store_name, order, cashier, cfg))
 }
 
-/// Ready-to-send kitchen ticket bytes in the printer's language (`printer_language` = `tspl` -> TSPL pages, otherwise
-/// ESC/POS), `copies` clamped to 1..=3. Shared by the real ticket and the "Test chek (oshxona)" button.
+/// Ready-to-send kitchen ticket bytes in the KITCHEN printer's language (`CafeFeatures::kitchen_printer_language`:
+/// `tspl` -> TSPL pages, otherwise ESC/POS; the receipt printer's `printer_language` is not used), `copies`
+/// clamped to 1..=3.
 pub fn kitchen_ticket_bytes(db: &Database, store_name: &str, order: &CafeOrderRecord, cashier: &str, copies: u32) -> Vec<u8> {
+    let tspl = CafeFeatures::load(db).kitchen_tspl();
+    kitchen_ticket_bytes_lang(db, store_name, order, cashier, copies, tspl)
+}
+
+/// [`kitchen_ticket_bytes`] with the language given (`tspl`). The "Test chek (oshxona)" button passes the language
+/// selected on the setup screen (maybe not saved yet).
+pub fn kitchen_ticket_bytes_lang(db: &Database, store_name: &str, order: &CafeOrderRecord, cashier: &str, copies: u32, tspl: bool) -> Vec<u8> {
     let cfg = ReceiptConfig::load(db);
-    let tspl = db.get_setting("printer_language").ok().flatten().as_deref().map(str::trim) == Some("tspl");
-    let copies = copies.clamp(1, 3);
     let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
     let escpos = build_kitchen_ticket_escpos_with_modifiers(store_name, order, cashier, &cfg, &modifiers);
+    in_kitchen_language(escpos, copies, tspl)
+}
+
+/// One ESC/POS ticket as `copies` (1..=3) copies in the kitchen printer's language.
+fn in_kitchen_language(escpos: Vec<u8>, copies: u32, tspl: bool) -> Vec<u8> {
+    let copies = copies.clamp(1, 3);
     if tspl {
         let one = crate::hardware::tspl_receipt::escpos_to_tspl(&escpos);
         let mut all = Vec::with_capacity(one.len() * copies as usize);
@@ -168,6 +187,63 @@ pub fn kitchen_ticket_bytes(db: &Database, store_name: &str, order: &CafeOrderRe
     } else {
         repeat_copies(escpos, copies)
     }
+}
+
+/// Reprint ticket ("Qayta chop" in today's orders): the WHOLE order, every `to_kitchen` line with its full quantity
+/// (earlier table rounds ignored), marked `*** QAYTA CHOP ***`, no `QO'SHIMCHA` mark.
+pub fn build_kitchen_reprint_escpos(order: &CafeOrderRecord, cashier: &str, cfg: &ReceiptConfig, modifiers: &HashSet<String>) -> Vec<u8> {
+    let full = full_order(order);
+    build_ticket(&format!("BUYURTMA #{}", full.order_no), false, true, true, &full, cashier, cfg, modifiers)
+}
+
+/// The order with `kitchen_sent_qty` cleared, so `kitchen_qty()` is the whole quantity of every kitchen line.
+fn full_order(order: &CafeOrderRecord) -> CafeOrderRecord {
+    let mut full = order.clone();
+    for line in &mut full.lines {
+        line.kitchen_sent_qty = 0;
+    }
+    full
+}
+
+/// True when a reprint has anything for the kitchen (any `to_kitchen` line, already sent or not).
+pub fn has_reprint_lines(order: &CafeOrderRecord) -> bool {
+    order.lines.iter().any(|l| l.to_kitchen && l.qty > 0)
+}
+
+/// Status after a reprint attempt: success -> `printed`; a failure never downgrades an order that was already
+/// printed (the kitchen has it), otherwise `failed`. `None` = leave the stored status as it is.
+pub fn reprint_status(previous: &str, sent: bool) -> Option<&'static str> {
+    if sent {
+        Some("printed")
+    } else if previous == "printed" {
+        None
+    } else {
+        Some("failed")
+    }
+}
+
+/// Reprints a paid order on the kitchen printer (see [`build_kitchen_reprint_escpos`]). Nothing for the kitchen or
+/// no printer: nothing is printed and `kitchen_status` is left alone (never `skipped`). Blocking. Never panics.
+pub fn reprint_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &CafeOrderRecord, cashier: &str) -> PrintOutcome {
+    let not_sent = |message: &str| PrintOutcome { sent_to_hardware: false, fallback_used: false, message: message.to_string() };
+    if !has_reprint_lines(order) {
+        return not_sent("Oshxonaga yuboriladigan taom yo'q");
+    }
+    let printer = features.kitchen_printer_name.trim();
+    if !features.kitchen_printer || printer.is_empty() {
+        return not_sent("Oshxona printeri sozlanmagan");
+    }
+    let cfg = ReceiptConfig::load(db);
+    let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
+    let escpos = build_kitchen_reprint_escpos(order, cashier, &cfg, &modifiers);
+    let bytes = in_kitchen_language(escpos, features.kitchen_copies, features.kitchen_tspl());
+    let outcome = crate::hardware::printer::send_raw_to_named_printer(printer, &bytes);
+    if let Some(status) = reprint_status(&order.kitchen_status, outcome.sent_to_hardware) {
+        if let Err(err) = db.cafe_set_kitchen_status(&order.id, status) {
+            tracing::warn!(error = %err, order = %order.id, "Oshxona cheki holatini yozib bo'lmadi");
+        }
+    }
+    outcome
 }
 
 /// Prints the kitchen ticket and records the result in `cafe_orders.kitchen_status`:
@@ -187,7 +263,7 @@ pub fn print_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Cafe
     }
 
     let store_name = db.get_setting("store_name").ok().flatten().unwrap_or_default();
-    let bytes = kitchen_ticket_bytes(db, &store_name, order, cashier, features.kitchen_copies);
+    let bytes = kitchen_ticket_bytes_lang(db, &store_name, order, cashier, features.kitchen_copies, features.kitchen_tspl());
 
     let outcome = crate::hardware::printer::send_raw_to_named_printer(printer, &bytes);
     let status = if outcome.sent_to_hardware { "printed" } else { "failed" };
@@ -212,17 +288,6 @@ pub fn print_kitchen_round(db: &Database, features: &CafeFeatures, order: &CafeO
     let cfg = ReceiptConfig::load(db);
     let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
     let one = build_kitchen_round_escpos_with_modifiers(order, extra_round, cashier, &cfg, &modifiers);
-    let tspl = db.get_setting("printer_language").ok().flatten().as_deref().map(str::trim) == Some("tspl");
-    let copies = features.kitchen_copies.clamp(1, 3);
-    let bytes = if tspl {
-        let page = crate::hardware::tspl_receipt::escpos_to_tspl(&one);
-        let mut all = Vec::with_capacity(page.len() * copies as usize);
-        for _ in 0..copies {
-            all.extend_from_slice(&page);
-        }
-        all
-    } else {
-        repeat_copies(one, copies)
-    };
+    let bytes = in_kitchen_language(one, features.kitchen_copies, features.kitchen_tspl());
     crate::hardware::printer::send_raw_to_named_printer(printer, &bytes)
 }

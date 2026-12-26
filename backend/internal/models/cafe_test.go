@@ -153,3 +153,36 @@ func TestProductTrackStockOptional(t *testing.T) {
 		t.Fatalf("track_stock false: %v", err)
 	}
 }
+
+func TestFeaturesLastWriterWins(t *testing.T) {
+	if got := FeaturesUpdatedAt(json.RawMessage(`{"business_type":"cafe","updated_at":"2026-12-26T10:00:00+00:00"}`)); got != "2026-12-26T10:00:00+00:00" {
+		t.Fatalf("updated_at = %q", got)
+	}
+	if got := FeaturesUpdatedAt(json.RawMessage(`{"business_type":"cafe"}`)); got != "" {
+		t.Fatalf("unstamped = %q", got)
+	}
+	cases := []struct {
+		in, stored string
+		want       bool
+	}{
+		{"", "2026-12-26T10:00:00Z", true},                           // older client: accept
+		{"2026-12-26T09:00:00Z", "", true},                           // nothing stamped stored yet
+		{"2026-12-26T10:00:01Z", "2026-12-26T10:00:00Z", true},       // newer
+		{"2026-12-26T10:00:00Z", "2026-12-26T10:00:00+00:00", false}, // tie (other spelling): ignored
+		{"2026-12-26T09:59:59.5Z", "2026-12-26T10:00:00Z", false},    // older
+		{"2026-12-26T15:00:00+05:00", "2026-12-26T09:00:00Z", true},  // offsets compared as instants
+	}
+	for _, c := range cases {
+		if got := FeaturesNewer(c.in, c.stored); got != c.want {
+			t.Errorf("FeaturesNewer(%q, %q) = %v, want %v", c.in, c.stored, got, c.want)
+		}
+	}
+	stamped, err := StampFeatures(json.RawMessage(`{"business_type":"cafe"}`), "2026-12-26T11:00:00Z")
+	if err != nil || FeaturesUpdatedAt(stamped) != "2026-12-26T11:00:00Z" || BusinessType(stamped) != "cafe" {
+		t.Fatalf("stamped = %s %v", stamped, err)
+	}
+	kept, err := StampFeatures(json.RawMessage(`{"updated_at":"2026-12-26T08:00:00Z"}`), "2026-12-26T11:00:00Z")
+	if err != nil || FeaturesUpdatedAt(kept) != "2026-12-26T08:00:00Z" {
+		t.Fatalf("kept = %s %v", kept, err)
+	}
+}

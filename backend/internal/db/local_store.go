@@ -595,7 +595,21 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 		}
 
 		if item.features != nil {
-			l.data.ShopFeatures = &models.ShopFeatures{Features: item.features, UpdatedAt: ev.CreatedAt}
+			// Last writer wins by the profile's own updated_at (see putShopFeatures); a stale one is not relayed.
+			incoming := models.FeaturesUpdatedAt(item.features)
+			prev := ""
+			if l.data.ShopFeatures != nil {
+				prev = models.FeaturesUpdatedAt(l.data.ShopFeatures.Features)
+			}
+			if l.data.ShopFeatures == nil || models.FeaturesNewer(incoming, prev) {
+				at := incoming
+				if at == "" {
+					at = ev.CreatedAt
+				}
+				l.data.ShopFeatures = &models.ShopFeatures{Features: item.features, UpdatedAt: at}
+			} else {
+				logIt = false
+			}
 		}
 
 		if item.cafeConfig != nil && !l.putCafeConfigLocked(*item.cafeConfig) {

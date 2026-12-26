@@ -237,7 +237,7 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
     let subtotal = state.subtotal();
     let discount = parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
     // Kafe: xizmat haqi jamiga qo'shiladi (do'konda 0).
-    let total = subtotal - discount + crate::callbacks::cafe::service_charge(&state.db, subtotal - discount);
+    let total = subtotal - discount + crate::callbacks::cafe::service_charge_at(&state.db, state.active_slot, subtotal - discount);
     ui.set_total_text(format_uzs(total).into());
     crate::callbacks::cafe::refresh_cart_side(ui, state, subtotal - discount);
 
