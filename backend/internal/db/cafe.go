@@ -60,6 +60,27 @@ func insertCafeOrder(ctx context.Context, tx pgx.Tx, shop string, o *models.Cafe
 	return nil
 }
 
+// rowQuerier is satisfied by both pgx.Tx and *pgxpool.Pool.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// stocklessEnabled reports whether the shop's stored feature profile turns on selling track_stock = false products
+// without stock (models.StocklessEnabled: business_type fastfood|cafe AND sell_without_stock). No profile = shop =
+// false: then every sale and refund moves stock, whatever the product's track_stock (same rule as the kassas).
+// Read once per event / query, so a cafe_features event earlier in the same push is already visible.
+func stocklessEnabled(ctx context.Context, q rowQuerier, shop string) (bool, error) {
+	var raw string
+	err := q.QueryRow(ctx, `SELECT features::text FROM shop_features WHERE shop_id = $1`, shop).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return models.StocklessEnabled(json.RawMessage(raw)), nil
+}
+
 // putShopFeatures stores a validated feature profile, last writer wins by the profile's own updated_at
 // (models.FeaturesNewer: an unstamped profile from an older client always applies; equal or older ones do not).
 // It reports false when the stored profile is newer (nothing changed). eventAt is the column value when the

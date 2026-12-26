@@ -189,7 +189,7 @@ Mijoz chekida (mavjud `build_receipt_escpos`) kafe sotuvida yuqorida katta `BUYU
 - `017_cafe.sql`: `products.track_stock BOOLEAN NOT NULL DEFAULT true`; `cafe_orders` (shop_id, id, sale_id UNIQUE, order_no, order_day,
   order_type, table_label, note, service_charge_uzs, created_at); `cafe_order_lines`; `shop_features` (shop_id PK, features JSONB, updated_at).
 - Sync: `sale` hodisasi ixtiyoriy `cafe` obyekti bilan — sotuv bilan bir tranzaksiyada `ON CONFLICT DO NOTHING`. `cafe` yo'q bo'lsa eski yo'l.
-- `track_stock=false` mahsulotga sotuv serverda ham qoldiq ayirmaydi.
+- `track_stock=false` mahsulotga sotuv serverda ham qoldiq ayirmaydi — faqat do'kon profili `business_type` fastfood|cafe va `sell_without_stock = true` bo'lsa (desktop `cafe_stockless_enabled` bilan bir xil qoida). Do'kon (`shop`) rejimida `track_stock` e'tiborga olinmaydi: hamma mahsulot qoldiqdan ayiriladi va `/kam`da chiqadi.
 - `product_upsert` payloadida ixtiyoriy `track_stock` (yo'q = true).
 - Telegram: kafe do'konlarida `/bugun` va Z-hisobotda "Buyurtmalar: 84 ta, o'rtacha chek: 48 500, Shu yerda/Olib ketish" qatori; xizmat haqi jami.
 - `docs/SYNC_PROTOCOL.md` ga `cafe` maydoni.

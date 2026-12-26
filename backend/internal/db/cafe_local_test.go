@@ -27,10 +27,11 @@ func cafeOrder(id, saleID, typ string, no, charge int) string {
 }
 
 const (
-	dishUpsert  = `{"id":"dish","name":"Lavash","barcode":"","sale_price":30000,"track_stock":false}`
-	colaUpsert  = `{"id":"cola","name":"Cola","barcode":"478","sale_price":8000,"min_stock_qty":2}`
-	dishItem    = `{"id":"i-%s","product_id":"dish","base_qty":1}`
-	colaItemTpl = `{"id":"c-%s","product_id":"cola","barcode":"478","base_qty":1}`
+	stocklessFeatures = `{"business_type":"fastfood","sell_without_stock":true}`
+	dishUpsert        = `{"id":"dish","name":"Lavash","barcode":"","sale_price":30000,"track_stock":false}`
+	colaUpsert        = `{"id":"cola","name":"Cola","barcode":"478","sale_price":8000,"min_stock_qty":2}`
+	dishItem          = `{"id":"i-%s","product_id":"dish","base_qty":1}`
+	colaItemTpl       = `{"id":"c-%s","product_id":"cola","barcode":"478","base_qty":1}`
 )
 
 func item(tpl, id string) string { return strings.Replace(tpl, "%s", id, 1) }
@@ -42,6 +43,7 @@ func TestLocalCafeSaleStatsAndTrackStock(t *testing.T) {
 	}
 	ctx := context.Background()
 	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		ev("f0", "cafe_features", stocklessFeatures), // dishes are stockless only with this profile
 		ev("p1", "product_upsert", dishUpsert),
 		ev("p2", "product_upsert", colaUpsert),
 		ev("a1", "stock_adjust", `{"id":"adj1","product_id":"cola","delta_base":10,"reason":"initial"}`),
@@ -58,7 +60,7 @@ func TestLocalCafeSaleStatsAndTrackStock(t *testing.T) {
 	if strings.Join(eff.RejectedIDs, ",") != "bad1,bad2,bad3" {
 		t.Fatalf("rejected = %v", eff.RejectedIDs)
 	}
-	if len(eff.AcceptedIDs) != 6 {
+	if len(eff.AcceptedIDs) != 7 {
 		t.Fatalf("accepted = %v", eff.AcceptedIDs)
 	}
 

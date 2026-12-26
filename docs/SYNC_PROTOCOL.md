@@ -73,11 +73,15 @@ Old clients simply omit them; the server never requires them and never drops the
 ## Cafe / fast-food (migration 017, all backwards compatible)
 Design: `docs/superpowers/specs/2026-12-26-cafe-fastfood-v2-design.md`. A plain shop sends none of this and nothing changes.
 - `product_upsert`: optional `track_stock` (bool). Absent = `true` for a new product, keep the stored value on an update.
-  `track_stock = false` (a dish): sales and refunds never move its stock on the server, it is never reported as low stock
-  (`/kam`, alerts). Kassas applying a remote `sale` must skip such products the same way. Stored in `products.track_stock`.
+  A product is a **stockless dish** only when `track_stock = false` AND the shop's stored `cafe_features` profile has
+  `business_type` fastfood|cafe AND `sell_without_stock = true` (desktop `cafe_stockless_enabled`). A stockless dish: sales and
+  refunds never move its stock on the server, it is never reported as low stock (`/kam`, alerts). In any other shop (no profile,
+  `business_type = shop`, or the switch off) `track_stock = false` has NO effect: every product moves stock and can be low, so a
+  shop that tried cafe mode and went back does not drift from its kassas. The profile is read per event, so a `cafe_features`
+  earlier in the same push already counts. Kassas applying a remote `sale` must use the same rule. Stored in `products.track_stock`.
   Changing `track_stock` is master data (newer `updated_at` wins, like every other product field). Stock effects parked for a
-  product the server did not know yet (out-of-order sync, migration 015) are DISCARDED when that product arrives with
-  `track_stock = false`, so a dish never gets stock.
+  product the server did not know yet (out-of-order sync, migration 015) are DISCARDED when that product arrives as a stockless
+  dish, so a dish never gets stock.
 - `sale`: optional `cafe` object (desktop `CafeOrderRecord`, snake_case):
   ```json
   "cafe": {"id": "<uuid v7>", "sale_id": "<sale id>", "order_no": 27, "order_day": "2026-12-26",
