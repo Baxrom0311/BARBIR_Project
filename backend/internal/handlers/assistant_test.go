@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -190,5 +192,37 @@ func TestAssistantSanitize(t *testing.T) {
 	}
 	if got := ai.SanitizeText("абвгд", 3); got != "абв" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestAssistantProviderErrorMapping(t *testing.T) {
+	cases := []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{fmt.Errorf("%w: %w: status 402", ai.ErrProviderFailed, ai.ErrBalanceEmpty), 402, "ai_balance_empty"},
+		{fmt.Errorf("%w: %w: status 401", ai.ErrProviderFailed, ai.ErrKeyInvalid), 502, "ai_key_invalid"},
+		{ai.ErrRateLimited, 429, "ai_rate_limited"},
+		{ai.ErrTimeout, 504, "ai_timeout"},
+		{ai.ErrProviderFailed, 502, "ai_provider_failed"},
+		{errors.New("raw provider text with sk-LEAK"), 502, "ai_provider_failed"},
+	}
+	for _, c := range cases {
+		e := asstEnv(t, true)
+		err := c.err
+		e.prov.textFn = func(_, _ string) (string, ai.Usage, error) { return "", ai.Usage{}, err }
+		rec := authedReq(e.h, http.MethodPost, "/api/v1/ai/assistant", e.tokA, asstBody(nil))
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if rec.Code != c.status || out["error"] != c.code || strings.Contains(rec.Body.String(), "LEAK") {
+			t.Errorf("%v: %d %s", c.err, rec.Code, rec.Body)
+		}
+		if c.status == 402 && out["message"] != "AI hisobida mablag' yo'q" {
+			t.Errorf("message: %v", out["message"])
+		}
+		if e.a.assistantUse.used(assistantDay(time.Now()), "x") != 0 {
+			t.Error("failed request must not count")
+		}
 	}
 }

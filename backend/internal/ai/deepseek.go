@@ -192,6 +192,10 @@ func (d *DeepSeek) once(ctx context.Context, body []byte) (string, Usage, bool, 
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return "", Usage{}, false, ErrRateLimited
+	case resp.StatusCode == http.StatusPaymentRequired:
+		return "", Usage{}, false, fmt.Errorf("%w: %w: status %d", ErrProviderFailed, ErrBalanceEmpty, resp.StatusCode)
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return "", Usage{}, false, fmt.Errorf("%w: %w: status %d", ErrProviderFailed, ErrKeyInvalid, resp.StatusCode)
 	case resp.StatusCode >= 500:
 		return "", Usage{}, true, fmt.Errorf("%w: status %d", ErrProviderFailed, resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:

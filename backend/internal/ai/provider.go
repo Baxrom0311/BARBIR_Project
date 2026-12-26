@@ -17,6 +17,10 @@ var (
 	ErrProviderFailed = errors.New("ai: provider failed")
 	ErrBadOutput      = errors.New("ai: provider returned unusable output")
 	ErrTimeout        = errors.New("ai: provider timed out")
+	// ErrBalanceEmpty (provider HTTP 402) and ErrKeyInvalid (401/403) are always returned together with
+	// ErrProviderFailed, so callers that only know the generic error keep working.
+	ErrBalanceEmpty = errors.New("ai: provider balance is empty")
+	ErrKeyInvalid   = errors.New("ai: provider rejected the key")
 )
 
 // Image is one receipt photo (already magic-byte checked by the caller).
