@@ -450,3 +450,61 @@ fn loyalty_works_the_same_on_the_plain_kassa_screen() {
     let sale = sell(&db, &osh, 1, 0, use_(PHONE, 5_000)).unwrap();
     assert_eq!((sale.discount_uzs, sale.total_uzs), (5_000, 45_000));
 }
+
+// ---- offline double-spend guard ----
+
+#[test]
+fn offline_spendable_excludes_unconfirmed_credits_only() {
+    assert_eq!(offline_spendable(10_000, 0), 10_000);
+    assert_eq!(offline_spendable(10_000, 4_000), 6_000);
+    assert_eq!(offline_spendable(3_000, 4_000), 0, "never negative");
+    assert_eq!(offline_spendable(-500, 0), 0);
+    assert_eq!(offline_spendable(10_000, -1), 10_000, "a bad pending sum never raises the balance");
+}
+
+#[test]
+fn on_a_multi_kassa_shop_bonus_earned_offline_waits_for_the_cloud() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, 10, 0, 100);
+    db.set_setting(crate::db::remote::SETTING_SHOP_TOKEN, "shop-token").unwrap();
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    // earn 10 000 here; the outbox row is still pending (offline)
+    sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 0));
+    let refused = sell(&db, &osh, 1, 0, use_(PHONE, 1_000));
+    assert!(matches!(refused, Err(DbError::Validation(_))), "{refused:?}");
+
+    // a line pulled from another kassa is confirmed by definition: spendable at once
+    db.apply_remote_event(
+        &remote("ev-b", serde_json::json!({"id": "remote-1", "phone": PHONE, "delta": 3_000, "sale_id": "sale-b",
+            "kind": "earn", "created_at": "2026-12-26T10:00:00Z"})),
+        "kassa-a",
+    )
+    .unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (13_000, 3_000));
+
+    // back online: the push marks the rows synced, the whole balance is spendable; an unsynced spend still counts
+    let ids: Vec<String> = db
+        .fetch_pending_outbox(1_000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type == EVENT_TYPE)
+        .map(|e| e.id)
+        .collect();
+    db.mark_outbox_synced(&ids).unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (13_000, 13_000));
+    let sale = sell(&db, &osh, 1, 0, use_(PHONE, 13_000)).unwrap();
+    assert_eq!(sale.discount_uzs, 13_000);
+    // the new earn of that sale (10% of 37 000) is pending again; the pending spend is already in the balance
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (3_700, 0));
+}
+
+#[test]
+fn a_single_kassa_spends_what_it_earned_even_without_the_cloud() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, 10, 0, 100);
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 10_000), "no shop token: plain balance");
+    assert_eq!(sell(&db, &osh, 1, 0, use_(PHONE, 10_000)).unwrap().discount_uzs, 10_000);
+}
