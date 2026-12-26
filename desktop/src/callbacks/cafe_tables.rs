@@ -768,6 +768,8 @@ fn load_order_into_slot(st: &mut AppState, slot: usize, order: &OpenOrder) -> us
     if let Some(c) = st.carts.get_mut(slot) {
         *c = cart;
     }
+    // Bonus mijozi avvalgi chekka tegishli edi: yangi stolga o'tmaydi.
+    crate::callbacks::cafe_loyalty::forget_slot(slot);
     if slot == st.active_slot {
         st.last_scanned_idx = None;
     }
@@ -782,6 +784,8 @@ fn detach_and_clear(st: &mut AppState) -> Result<(), String> {
         if let Some(cart) = st.carts.get_mut(b.slot) {
             cart.clear();
         }
+        // Saqlangan stolning bonus mijozi bo'shagan slotda qolmasin (keyingi stol uni olib ketmasin).
+        crate::callbacks::cafe_loyalty::forget_slot(b.slot);
         st.last_scanned_idx = None;
     }
     set_bound(None);
@@ -1293,6 +1297,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 // Bekor qilingan buyurtma qayta saqlanmasin: avval ajratamiz, keyin savatni tozalaymiz.
                 set_bound(None);
                 st.active_cart_mut().clear();
+                crate::callbacks::cafe_loyalty::forget_slot(st.active_slot);
                 st.last_scanned_idx = None;
                 g.set_cancel_open(false);
                 ui.set_keyboard_open(false);

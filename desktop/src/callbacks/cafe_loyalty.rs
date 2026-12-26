@@ -103,6 +103,15 @@ pub(crate) fn on_slot_closed(slot: usize, carts_before: usize) {
     });
 }
 
+/// Stol yo'llari (`cafe_tables.rs`): slotga boshqa stol yuklandi / stol saqlanib savat bo'shatildi / stol
+/// buyurtmasi bekor qilindi. Slot o'z joyida qoladi (surilmaydi), faqat undagi mijoz tushadi — aks holda Stol 7
+/// Stol 5 mijozining bonusi bilan to'lanib ketardi.
+pub(crate) fn forget_slot(slot: usize) {
+    SLOTS.with(|s| {
+        s.borrow_mut().remove(&slot);
+    });
+}
+
 /// `callbacks/cafe.rs::forget_all_notes` dan (kirish / smena): hech kim biriktirilmagan.
 pub(crate) fn forget_all() {
     SLOTS.with(|s| s.borrow_mut().clear());
@@ -318,6 +327,24 @@ mod tests {
         on_slot_closed(0, 1); // the only receipt is cleared, not removed
         assert!(attached(0).is_none());
         assert_eq!(attached(1).map(|x| x.phone), Some("C".into()));
+        forget_all();
+    }
+
+    #[test]
+    fn a_table_switch_drops_only_that_slots_customer() {
+        forget_all();
+        let a = |p: &str| Attached { phone: p.into(), use_bonus: true };
+        SLOTS.with(|s| {
+            let mut m = s.borrow_mut();
+            m.insert(0, a("A"));
+            m.insert(1, a("B"));
+        });
+        // table 5 (slot 1) saved and table 7 loaded into the same slot: B's bonus must not follow
+        forget_slot(1);
+        assert!(attached(1).is_none());
+        assert_eq!(attached(0).map(|x| x.phone), Some("A".into()), "other receipts keep theirs, no shifting");
+        forget_slot(5); // unknown slot: no-op
+        assert_eq!(attached(0).map(|x| x.phone), Some("A".into()));
         forget_all();
     }
 
