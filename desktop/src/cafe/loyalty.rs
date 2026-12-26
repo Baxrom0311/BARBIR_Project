@@ -220,7 +220,9 @@ pub(crate) fn refund_tx(conn: &Connection, sale_id: &str, now: &str) -> DbResult
              WHERE sale_id = ?1 AND kind IN ('earn', 'spend')
              GROUP BY phone ORDER BY phone",
         )?;
-        let rows = stmt.query_map(params![sale_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map(params![sale_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
         rows
     };
     for (phone, sum) in sums {
@@ -275,7 +277,9 @@ pub(crate) fn receipt_for_sale_conn(conn: &Connection, sale_id: &str) -> rusqlit
              WHERE sale_id = ?1 AND kind IN ('earn', 'spend') ORDER BY created_at, id",
         )?;
         let rows = stmt
-            .query_map(params![sale_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map(params![sale_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         rows
     };
