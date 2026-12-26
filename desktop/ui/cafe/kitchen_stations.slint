@@ -1,0 +1,345 @@
+// "Oshxona bo'limlari" (modul `kitchen_stations`): har bo'lim (Gril, Bar...) o'z printeri, tili, nusxasi va o'z
+// kategoriyalari bilan. Belgilanmagan kategoriyalar asosiy oshxona printeriga ketadi. Sozlama SHU kompyuterniki
+// (printer nomlari kabi), boshqa kassalarga yuborilmaydi. Rust: `callbacks/cafe_stations.rs`.
+import { Theme, ReceiptCfg } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { CafeState } from "cafe_state.slint";
+
+export struct CafeStationRow {
+    name: string,
+    printer: string,
+    tspl: bool,
+    copies: int,
+}
+
+// Kategoriya qatori: mine = tanlangan bo'limga tegishli; other = boshqa bo'lim nomi ("" = asosiy oshxona printeri).
+export struct CafeStationCatRow {
+    name: string,
+    mine: bool,
+    other: string,
+}
+
+export global CafeStationsState {
+    // Sozlash oynasidagi (saqlanmagan) modul holati: o'chiq bo'lsa ogohlantirish ko'rinadi.
+    in-out property <bool> module-on: false;
+    in-out property <bool> open: false;
+    in-out property <[CafeStationRow]> stations: [];
+    in-out property <int> selected: 0;
+    in-out property <string> name-text: "";
+    in-out property <[CafeStationCatRow]> categories: [];
+    in-out property <string> status: "";
+    in-out property <bool> status-error: false;
+    callback open-stations();
+    callback close-stations();
+    callback add-station();
+    callback remove-station();
+    callback select-station(int);
+    callback set-printer(string);
+    callback set-language(bool);
+    callback change-copies(int);
+    callback toggle-category(string);
+    callback test-station();
+    callback save-stations();
+}
+
+component StBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    callback clicked();
+    height: 48px;
+    border-radius: 12px;
+    background: root.primary ? Theme.k-green : Theme.k-key-bg;
+    border-width: root.primary ? 0px : 1.5px;
+    border-color: root.danger ? Theme.danger : Theme.k-border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text {
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.label;
+        font-size: 14px;
+        font-weight: 800;
+        color: root.primary ? #FFFFFF : (root.danger ? Theme.danger : Theme.k-text);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component KitchenStationsModal inherits Rectangle {
+    callback request-keyboard();
+    property <bool> has-station: CafeStationsState.stations.length > 0;
+    property <CafeStationRow> cur: CafeStationsState.stations[CafeStationsState.selected];
+
+    background: #131B26A6;
+    TouchArea { }
+
+    Rectangle {
+        width: Math.min(940px, parent.width - 16px);
+        height: Math.min(720px, parent.height - 12px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 18px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #131B2666;
+        clip: true;
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Oshxona bo'limlari"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                    Text {
+                        text: "Har kategoriya o'z bo'limi printeriga. Belgilanmagan kategoriyalar asosiy oshxona printeriga ("
+                            + (CafeState.kitchen-printer == "" ? "tanlanmagan" : CafeState.kitchen-printer) + ").";
+                        font-size: 12px;
+                        color: Theme.k-muted;
+                        wrap: word-wrap;
+                    }
+                }
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: Theme.k-field-bg;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeStationsState.close-stations(); } }
+                    Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                }
+            }
+
+            if !CafeStationsState.module-on: Text {
+                text: "Modul o'chiq: ro'yxatda \"Oshxona bo'limlari\" ni yoqing va SAQLASH ni bosing, aks holda bitta oshxona cheki chiqadi.";
+                font-size: 12px;
+                font-weight: 700;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+
+            // bo'limlar (ko'pi bilan 4 ta)
+            HorizontalLayout {
+                height: 48px;
+                spacing: 8px;
+                for s[i] in CafeStationsState.stations: StBtn {
+                    horizontal-stretch: 1;
+                    label: i == CafeStationsState.selected ? CafeStationsState.name-text : s.name;
+                    primary: i == CafeStationsState.selected;
+                    clicked => { CafeStationsState.select-station(i); }
+                }
+                if CafeStationsState.stations.length < 4: StBtn {
+                    width: 150px;
+                    label: "+ Bo'lim qo'shish";
+                    clicked => { CafeStationsState.add-station(); }
+                }
+                if CafeStationsState.stations.length < 4: Rectangle { horizontal-stretch: CafeStationsState.stations.length == 0 ? 1 : 0; }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 14px;
+
+                if !root.has-station: Text {
+                    horizontal-stretch: 1;
+                    text: "Bo'lim yo'q: hamma taom asosiy oshxona printeriga chiqadi. \"+ Bo'lim qo'shish\" ni bosing (masalan Gril, Bar).";
+                    font-size: 14px;
+                    color: Theme.k-muted;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+
+                // tanlangan bo'lim
+                if root.has-station: VerticalLayout {
+                    width: 400px;
+                    spacing: 8px;
+                    Text { text: "BO'LIM NOMI"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
+                    Rectangle {
+                        height: 48px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        border-width: 1.5px;
+                        border-color: name-in.has-focus ? Theme.k-green : Theme.k-border;
+                        name-in := TextInput {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            height: parent.height;
+                            text <=> CafeStationsState.name-text;
+                            font-size: 15px;
+                            color: Theme.k-text;
+                            vertical-alignment: center;
+                            single-line: true;
+                        }
+                        // TextInput ustida: har bosishda ekran klaviaturasi ochiladi.
+                        TouchArea { mouse-cursor: text; clicked => { name-in.focus(); root.request-keyboard(); } }
+                    }
+                    Text { text: "PRINTER (WINDOWS NOMI)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 100px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        clip: true;
+                        if ReceiptCfg.printers.length == 0: Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            text: "Printerlar ro'yxati bo'sh. Pastdagi \"Printerlarni qidirish\" ni bosing.";
+                            font-size: 12px;
+                            color: Theme.k-muted;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if ReceiptCfg.printers.length > 0: Flickable {
+                            viewport-height: ReceiptCfg.printers.length * 46px + 6px;
+                            VerticalLayout {
+                                padding: 4px;
+                                spacing: 2px;
+                                alignment: start;
+                                for name in ReceiptCfg.printers: Rectangle {
+                                    height: 44px;
+                                    border-radius: 10px;
+                                    background: root.cur.printer == name ? Theme.k-green : Theme.k-key-bg;
+                                    TouchArea { mouse-cursor: pointer; clicked => { CafeStationsState.set-printer(name); } }
+                                    Text {
+                                        x: 12px;
+                                        width: parent.width - 24px;
+                                        height: parent.height;
+                                        text: name;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: root.cur.printer == name ? #FFFFFF : Theme.k-text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 44px;
+                        Text { width: 96px; text: "PRINTER TILI"; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                        StBtn { horizontal-stretch: 1; height: 44px; label: "ESC/POS"; primary: !root.cur.tspl; clicked => { CafeStationsState.set-language(false); } }
+                        StBtn { horizontal-stretch: 1; height: 44px; label: "TSPL"; primary: root.cur.tspl; clicked => { CafeStationsState.set-language(true); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 48px;
+                        Text { width: 96px; text: "NUSXA"; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                        StBtn { width: 48px; label: "-"; clicked => { CafeStationsState.change-copies(-1); } }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 12px;
+                            background: Theme.k-field-bg;
+                            Text { text: root.cur.copies; font-size: 18px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        StBtn { width: 48px; label: "+"; clicked => { CafeStationsState.change-copies(1); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        StBtn { horizontal-stretch: 1; label: "Printerlarni qidirish"; clicked => { ReceiptCfg.refresh-printers(); } }
+                        StBtn { horizontal-stretch: 1; label: "Test"; clicked => { CafeStationsState.test-station(); } }
+                        StBtn { horizontal-stretch: 1; label: "O'chirish"; danger: true; clicked => { CafeStationsState.remove-station(); } }
+                    }
+                }
+
+                // kategoriyalar
+                if root.has-station: Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 14px;
+                    background: Theme.k-field-bg;
+                    clip: true;
+                    VerticalLayout {
+                        Text {
+                            height: 34px;
+                            text: "   KATEGORIYALAR: bosing -> \"" + CafeStationsState.name-text + "\" bo'limiga";
+                            font-size: 11px;
+                            font-weight: 800;
+                            color: Theme.k-muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if CafeStationsState.categories.length == 0: Text {
+                            vertical-stretch: 1;
+                            text: "Kategoriyalar yo'q (mahsulotlarga kategoriya bering).";
+                            font-size: 13px;
+                            color: Theme.k-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if CafeStationsState.categories.length > 0: Flickable {
+                            vertical-stretch: 1;
+                            viewport-height: CafeStationsState.categories.length * 52px + 8px;
+                            VerticalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: start;
+                                for c in CafeStationsState.categories: Rectangle {
+                                    height: 52px;
+                                    TouchArea { mouse-cursor: pointer; clicked => { CafeStationsState.toggle-category(c.name); } }
+                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Rectangle {
+                                            width: 26px;
+                                            height: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 7px;
+                                            border-width: 2px;
+                                            border-color: c.mine ? Theme.k-green : Theme.k-muted;
+                                            background: c.mine ? Theme.k-green : transparent;
+                                            if c.mine: Text { text: "✓"; font-size: 16px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: c.name;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            color: Theme.k-text;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            width: 130px;
+                                            text: c.mine ? "" : (c.other == "" ? "Oshxona" : c.other);
+                                            font-size: 12px;
+                                            color: Theme.k-muted;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if CafeStationsState.status != "": Text {
+                text: CafeStationsState.status;
+                font-size: 13px;
+                font-weight: 700;
+                color: CafeStationsState.status-error ? Theme.danger : Theme.k-green;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                StBtn { width: 200px; label: "Bekor qilish"; clicked => { CafeStationsState.close-stations(); } }
+                Rectangle { horizontal-stretch: 1; }
+                StBtn { width: 240px; label: "SAQLASH"; primary: true; clicked => { CafeStationsState.save-stations(); } }
+            }
+        }
+    }
+}

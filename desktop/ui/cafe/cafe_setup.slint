@@ -3,6 +3,7 @@
 import { Theme, ReceiptCfg } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
+import { CafeStationsState, KitchenStationsModal } from "kitchen_stations.slint";
 
 component TypeCard inherits Rectangle {
     in property <string> title;
@@ -358,6 +359,11 @@ export component CafeSetup inherits Rectangle {
                             SmallButton { horizontal-stretch: 1; label: "Printerlarni qidirish"; clicked => { ReceiptCfg.refresh-printers(); } }
                             SmallButton { horizontal-stretch: 1; label: "Test chek (oshxona)"; clicked => { CafeState.test-kitchen(); } }
                         }
+                        // Oshxona bo'limlari (modul yoqilganda): har kategoriya o'z printeriga.
+                        if CafeStationsState.module-on && CafeState.business-type != "shop": SmallButton {
+                            label: "Oshxona bo'limlari (gril, bar...)";
+                            clicked => { CafeStationsState.open-stations(); }
+                        }
                         HorizontalLayout {
                             spacing: 10px;
                             Stepper {
@@ -463,5 +469,9 @@ export component CafeSetup inherits Rectangle {
                 SmallButton { width: 240px; label: "SAQLASH"; primary: true; clicked => { CafeState.save-setup(); } }
             }
         }
+    }
+
+    if CafeStationsState.open: KitchenStationsModal {
+        request-keyboard => { root.mxik-typing = false; root.request-keyboard(); }
     }
 }

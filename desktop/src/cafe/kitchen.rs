@@ -57,6 +57,18 @@ pub fn build_kitchen_ticket_escpos_with_modifiers(
     let _ = store_name;
     // A paid table order whose earlier rounds were already cooked: only the rest, marked as an extra round.
     let extra = order.lines.iter().any(|l| l.to_kitchen && l.kitchen_sent_qty > 0);
+    build_kitchen_ticket_escpos_extra(order, extra, cashier, cfg, modifiers)
+}
+
+/// Paid-order ticket with the `QO'SHIMCHA` mark given (kitchen stations: every station's share carries the mark of
+/// the WHOLE order, see `super::stations`).
+pub fn build_kitchen_ticket_escpos_extra(
+    order: &CafeOrderRecord,
+    extra: bool,
+    cashier: &str,
+    cfg: &ReceiptConfig,
+    modifiers: &HashSet<String>,
+) -> Vec<u8> {
     build_ticket(&format!("BUYURTMA #{}", order.order_no), extra, false, true, order, cashier, cfg, modifiers)
 }
 
@@ -175,7 +187,7 @@ pub fn kitchen_ticket_bytes_lang(db: &Database, store_name: &str, order: &CafeOr
 }
 
 /// One ESC/POS ticket as `copies` (1..=3) copies in the kitchen printer's language.
-fn in_kitchen_language(escpos: Vec<u8>, copies: u32, tspl: bool) -> Vec<u8> {
+pub(super) fn in_kitchen_language(escpos: Vec<u8>, copies: u32, tspl: bool) -> Vec<u8> {
     let copies = copies.clamp(1, 3);
     if tspl {
         let one = crate::hardware::tspl_receipt::escpos_to_tspl(&escpos);
@@ -233,6 +245,9 @@ pub fn reprint_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Ca
     if !features.kitchen_printer || printer.is_empty() {
         return not_sent("Oshxona printeri sozlanmagan");
     }
+    if features.kitchen_stations {
+        return super::stations::reprint(db, features, order, cashier);
+    }
     let cfg = ReceiptConfig::load(db);
     let modifiers = db.cafe_modifier_product_ids().unwrap_or_default();
     let escpos = build_kitchen_reprint_escpos(order, cashier, &cfg, &modifiers);
@@ -260,6 +275,9 @@ pub fn print_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Cafe
     let printer = features.kitchen_printer_name.trim();
     if !features.kitchen_printer || printer.is_empty() {
         return skipped("Oshxona printeri sozlanmagan");
+    }
+    if features.kitchen_stations {
+        return super::stations::print_paid(db, features, order, cashier);
     }
 
     let store_name = db.get_setting("store_name").ok().flatten().unwrap_or_default();
@@ -381,6 +399,10 @@ pub fn send_open_order_round(db: &Database, features: &CafeFeatures, order_id: &
             tracing::warn!(error = %err, order = %order_id, "Yuborilgan miqdorni yozib bo'lmadi");
         }
         return RoundResult::DrinksOnly;
+    }
+    if features.kitchen_stations {
+        // Each station gets only its new dishes; printed stations are recorded even if another one failed.
+        return super::stations::send_round(db, features, &order, &round, cashier);
     }
     let outcome = print_kitchen_round(db, features, &round, super::open_orders::any_sent(&order), cashier);
     if !outcome.sent_to_hardware {
