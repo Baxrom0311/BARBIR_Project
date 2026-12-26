@@ -35,12 +35,12 @@ impl AssistantError {
             Self::Offline => "Internet yo'q yoki server javob bermayapti.".into(),
             Self::Disabled => "AI yordamchi serverda yoqilmagan.".into(),
             Self::PlanRequired => "Bu imkoniyat joriy tarifda mavjud emas.".into(),
-            Self::RateLimited => "Juda tez-tez so'rayapsiz. Bir daqiqadan keyin urinib ko'ring.".into(),
+            Self::RateLimited => "AI hozir band, birozdan so'ng urining.".into(),
             Self::DailyLimit => "Bugungi so'rovlar limiti tugadi. Ertaga davom eting.".into(),
             Self::Busy => "AI hozir band. Birozdan keyin qayta urinib ko'ring.".into(),
-            Self::NoBalance => "AI hisobida mablag' yo'q.".into(),
-            Self::BadKey => "AI kaliti noto'g'ri.".into(),
-            Self::Timeout => "AI javob bermadi. Birozdan so'ng urinib ko'ring.".into(),
+            Self::NoBalance => "AI hisobida mablag' qolmagan.".into(),
+            Self::BadKey => "AI kaliti noto'g'ri, egasi yangilashi kerak.".into(),
+            Self::Timeout => "AI javob bermadi.".into(),
             Self::Server(c) => format!("Server xatosi ({c}). Keyinroq qayta urinib ko'ring."),
         }
     }
@@ -88,6 +88,14 @@ fn error_code(body: &str) -> Option<String> {
 pub fn classify_failure(status: u16, body: &str) -> AssistantError {
     let code = error_code(body).unwrap_or_default();
     let low = body.to_lowercase();
+    // The server's own error codes win over the bare status (ai_key_invalid arrives as 502).
+    match code.as_str() {
+        "ai_balance_empty" => return AssistantError::NoBalance,
+        "ai_key_invalid" => return AssistantError::BadKey,
+        "ai_rate_limited" => return AssistantError::RateLimited,
+        "ai_timeout" => return AssistantError::Timeout,
+        _ => {}
+    }
     match status {
         402 => AssistantError::NoBalance,
         401 => AssistantError::BadKey,
@@ -350,9 +358,23 @@ mod tests {
         assert_eq!(classify_failure(504, ""), AssistantError::Timeout);
         assert_eq!(classify_failure(502, "Insufficient Balance"), AssistantError::NoBalance);
         assert_eq!(classify_failure(502, r#"{"error":"ai_provider_failed"}"#), AssistantError::Server(502));
-        assert!(AssistantError::NoBalance.user_message().contains("mablag' yo'q"));
+        assert!(AssistantError::NoBalance.user_message().contains("mablag' qolmagan"));
         assert!(AssistantError::BadKey.user_message().contains("kaliti noto'g'ri"));
         assert!(AssistantError::Offline.user_message().contains("Internet yo'q"));
+    }
+
+    #[test]
+    fn server_error_codes_map_to_short_uzbek_messages() {
+        let c = |status: u16, code: &str| classify_failure(status, &format!(r#"{{"error":"{code}"}}"#));
+        assert_eq!(c(402, "ai_balance_empty"), AssistantError::NoBalance);
+        assert_eq!(c(502, "ai_key_invalid"), AssistantError::BadKey);
+        assert_eq!(c(429, "ai_rate_limited"), AssistantError::RateLimited);
+        assert_eq!(c(504, "ai_timeout"), AssistantError::Timeout);
+        assert_eq!(c(500, "ai_key_invalid"), AssistantError::BadKey);
+        assert_eq!(AssistantError::NoBalance.user_message(), "AI hisobida mablag' qolmagan.");
+        assert_eq!(AssistantError::BadKey.user_message(), "AI kaliti noto'g'ri, egasi yangilashi kerak.");
+        assert_eq!(AssistantError::RateLimited.user_message(), "AI hozir band, birozdan so'ng urining.");
+        assert_eq!(AssistantError::Timeout.user_message(), "AI javob bermadi.");
     }
 
     fn db_with_product(stock: i64) -> (Database, String) {

@@ -19,6 +19,17 @@ fn test_format_uzs_and_stock_packs() {
 }
 
 #[test]
+fn negative_stock_is_shown_plainly_without_blok_math() {
+    assert_eq!(format_stock_packs(-3, 6), "-3 dona");
+    assert_eq!(format_stock_packs(-3, 1), "-3 dona");
+    assert_eq!(format_stock_packs(-25, 24), "-25 dona");
+    assert_eq!(format_stock_packs(i64::MIN, 6), format!("{} dona", i64::MIN));
+    assert_eq!(negative_stock_text(-3).as_deref(), Some("Minus: -3 dona"));
+    assert_eq!(negative_stock_text(0), None);
+    assert_eq!(negative_stock_text(7), None);
+}
+
+#[test]
 fn test_full_offline_pos_workflow() {
     let db = Database::open_in_memory().expect("in-memory db");
     let p = db

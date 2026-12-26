@@ -387,6 +387,7 @@ fn main() {
         pending_refund: None,
         pending_oversell: false,
         oversell_approved: false,
+        oversell_approver: None,
         pending_cashop_owner: false,
         cashop_approver: None,
         shift_cash_digits: String::new(),

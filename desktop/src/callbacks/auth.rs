@@ -354,6 +354,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         // Run the very same checkout again, this time approved (used by that one checkout only).
                         st.pending_oversell = false;
                         st.oversell_approved = true;
+                        st.oversell_approver = owner_name;
                         drop(st);
                         ui.invoke_checkout_clicked();
                     } else if st.pending_cashop_owner {

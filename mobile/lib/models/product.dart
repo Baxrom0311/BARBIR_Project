@@ -111,12 +111,12 @@ class Product {
 
   /// Stock as shown in lists: `12,5 kg` for measured products, `6 blok + 2 dona` otherwise.
   String get stockLabel => isWeighed
-      ? formatMeasured(stockQty, unit)
+      ? formatMeasuredStock(stockQty, unit)
       : formatStockPacks(stockQty, packQty);
 
   /// Stock with its exact base amount: `12,5 kg` or `6 blok + 2 dona (38 dona)`.
   String get stockDetailLabel =>
-      isWeighed ? formatMeasured(stockQty, unit) : '$stockLabel ($stockQty dona)';
+      isWeighed || stockQty <= 0 ? stockLabel : '$stockLabel ($stockQty dona)';
 
   /// Unit label of a price: `so'm/kg`, `so'm/litr`, `so'm/metr` or `so'm`.
   String get priceUnit => isWeighed ? "so'm/$unit" : "so'm";
@@ -149,8 +149,11 @@ class Product {
     return v.length >= 10 ? v.substring(0, 10) : null;
   }
 
-  // Dishes have no stock: never "tugagan" or "kam qolgan".
+  // Dishes have no stock: never "tugagan", "kam qolgan" or minus.
   bool get isOutOfStock => trackStock && stockQty <= 0;
+
+  /// Sold below zero (owner-approved oversell); shown in red as `Minus: -3 dona`.
+  bool get isNegativeStock => trackStock && stockQty < 0;
   bool get isLowStock => trackStock && stockQty > 0 && stockQty <= minStockQty;
   int get effectivePackQty => packQty < 1 ? 1 : packQty;
   int get effectivePackCostPrice => costPrice * effectivePackQty;

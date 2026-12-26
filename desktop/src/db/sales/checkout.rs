@@ -45,22 +45,33 @@ impl Database {
 
     /// Like [`complete_sale`](Self::complete_sale), but a line may take the stock below zero. The caller must have
     /// asked the OWNER's PIN for this very sale first (the cashier never sells into negative stock alone).
-    pub fn complete_sale_oversell_approved(&self, input: CheckoutInput) -> DbResult<SaleRecord> {
+    pub fn complete_sale_oversell_approved(
+        &self,
+        input: CheckoutInput,
+        approved_by: Option<&str>,
+    ) -> DbResult<SaleRecord> {
         #[cfg(not(test))]
         if !crate::license::sales_allowed() || !crate::license::current_state(self).allows_sales() {
             return Err(DbError::Validation(
                 "Litsenziya yoki sinov muddati tugagan. Savdo uchun litsenziya kalitini kiriting.".into(),
             ));
         }
-        self.complete_sale_inner(input, true)
+        self.complete_sale_inner(input, true, approved_by)
     }
 
     /// The sale itself, without the licence gate (demo data seeding runs before any licence is loaded).
     pub(crate) fn complete_sale_unchecked(&self, input: CheckoutInput) -> DbResult<SaleRecord> {
-        self.complete_sale_inner(input, false)
+        self.complete_sale_inner(input, false, None)
     }
 
-    fn complete_sale_inner(&self, input: CheckoutInput, allow_oversell: bool) -> DbResult<SaleRecord> {
+    fn complete_sale_inner(
+        &self,
+        input: CheckoutInput,
+        allow_oversell: bool,
+        approved_by: Option<&str>,
+    ) -> DbResult<SaleRecord> {
+        // The owner who allowed a sale below zero stock (stored with the sale and sent in its sync payload).
+        let approver = approved_by.map(str::trim).filter(|n| !n.is_empty()).unwrap_or("").to_string();
         if input.items.is_empty() {
             return Err(DbError::Validation("Savat bo'sh".into()));
         }
@@ -335,8 +346,8 @@ impl Database {
                     id, receipt_number, shift_id, cashier_name, payment_method,
                     customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
                     change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, kassa_no,
-                    cash_uzs, card_uzs, debt_uzs
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16, ?17, ?18)",
+                    cash_uzs, card_uzs, debt_uzs, approved_by
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     sale_id,
                     receipt_number,
@@ -356,6 +367,7 @@ impl Database {
                     pay.cash,
                     pay.card,
                     pay.debt,
+                    approver,
                 ],
             )?;
 
@@ -541,7 +553,7 @@ impl Database {
                 record.cafe = Some(crate::cafe::insert_order_tx(&tx, &sale_id, meta, &record.created_at)?);
             }
 
-            crate::db::remote::enqueue_sale(&tx, &record)?;
+            crate::db::remote::enqueue_sale_approved(&tx, &record, Some(approver.as_str()))?;
             tx.commit()?;
             Ok(record)
         })
