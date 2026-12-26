@@ -20,6 +20,11 @@ pub enum AssistantError {
     RateLimited,
     DailyLimit,
     Busy,
+    /// HTTP 402 / the provider says the AI account has no balance.
+    NoBalance,
+    /// HTTP 401, or 403 that is not the plan check: the AI key is wrong.
+    BadKey,
+    Timeout,
     Server(u16),
 }
 
@@ -33,6 +38,9 @@ impl AssistantError {
             Self::RateLimited => "Juda tez-tez so'rayapsiz. Bir daqiqadan keyin urinib ko'ring.".into(),
             Self::DailyLimit => "Bugungi so'rovlar limiti tugadi. Ertaga davom eting.".into(),
             Self::Busy => "AI hozir band. Birozdan keyin qayta urinib ko'ring.".into(),
+            Self::NoBalance => "AI hisobida mablag' yo'q.".into(),
+            Self::BadKey => "AI kaliti noto'g'ri.".into(),
+            Self::Timeout => "AI javob bermadi. Birozdan so'ng urinib ko'ring.".into(),
             Self::Server(c) => format!("Server xatosi ({c}). Keyinroq qayta urinib ko'ring."),
         }
     }
@@ -70,6 +78,29 @@ struct WireReply {
     reply: String,
     #[serde(default)]
     actions: Vec<WireAction>,
+}
+
+fn error_code(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+}
+
+/// Maps a non-200 answer of the assistant endpoint to the reason the owner reads (pure, no I/O).
+pub fn classify_failure(status: u16, body: &str) -> AssistantError {
+    let code = error_code(body).unwrap_or_default();
+    let low = body.to_lowercase();
+    match status {
+        402 => AssistantError::NoBalance,
+        401 => AssistantError::BadKey,
+        403 if code == "plan_required" => AssistantError::PlanRequired,
+        403 => AssistantError::BadKey,
+        429 if code == "assistant_daily_limit" => AssistantError::DailyLimit,
+        429 => AssistantError::RateLimited,
+        503 if code == "assistant_disabled" => AssistantError::Disabled,
+        503 => AssistantError::Busy,
+        504 => AssistantError::Timeout,
+        _ if low.contains("insufficient") => AssistantError::NoBalance,
+        c => AssistantError::Server(c),
+    }
 }
 
 /// A snapshot of today and of the products that matter most (out of stock, low, then the rest).
@@ -163,22 +194,7 @@ pub async fn ask(
                     .collect(),
             })
         }
-        403 => Err(AssistantError::PlanRequired),
-        429 => {
-            let daily = serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-                .is_some_and(|e| e == "assistant_daily_limit");
-            Err(if daily { AssistantError::DailyLimit } else { AssistantError::RateLimited })
-        }
-        503 => {
-            let disabled = serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-                .is_some_and(|e| e == "assistant_disabled");
-            Err(if disabled { AssistantError::Disabled } else { AssistantError::Busy })
-        }
-        c => Err(AssistantError::Server(c)),
+        c => Err(classify_failure(c, &text)),
     }
 }
 
@@ -320,6 +336,24 @@ pub fn apply_action(db: &Database, action: &Action, actor: &str) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_map_to_the_real_reason() {
+        assert_eq!(classify_failure(402, ""), AssistantError::NoBalance);
+        assert_eq!(classify_failure(401, ""), AssistantError::BadKey);
+        assert_eq!(classify_failure(403, r#"{"error":"plan_required"}"#), AssistantError::PlanRequired);
+        assert_eq!(classify_failure(403, ""), AssistantError::BadKey);
+        assert_eq!(classify_failure(429, r#"{"error":"assistant_daily_limit"}"#), AssistantError::DailyLimit);
+        assert_eq!(classify_failure(429, ""), AssistantError::RateLimited);
+        assert_eq!(classify_failure(503, r#"{"error":"assistant_disabled"}"#), AssistantError::Disabled);
+        assert_eq!(classify_failure(503, r#"{"error":"ai_busy"}"#), AssistantError::Busy);
+        assert_eq!(classify_failure(504, ""), AssistantError::Timeout);
+        assert_eq!(classify_failure(502, "Insufficient Balance"), AssistantError::NoBalance);
+        assert_eq!(classify_failure(502, r#"{"error":"ai_provider_failed"}"#), AssistantError::Server(502));
+        assert!(AssistantError::NoBalance.user_message().contains("mablag' yo'q"));
+        assert!(AssistantError::BadKey.user_message().contains("kaliti noto'g'ri"));
+        assert!(AssistantError::Offline.user_message().contains("Internet yo'q"));
+    }
 
     fn db_with_product(stock: i64) -> (Database, String) {
         let db = Database::open_in_memory().unwrap();

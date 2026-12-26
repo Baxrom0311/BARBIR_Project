@@ -466,7 +466,6 @@ pub fn update_signed_message(sha256_hex: &str, version: &str) -> String {
 
 /// The UI asks this before starting an update: never swap the exe while a receipt is open or a sale is being paid.
 /// `cart_lines` = lines in ANY open (held or active) receipt, `checkout_in_progress` = payment dialog / printing.
-#[allow(dead_code)]
 pub fn update_allowed(cart_lines: usize, checkout_in_progress: bool) -> Result<(), &'static str> {
     if checkout_in_progress {
         return Err("To'lov jarayonida yangilab bo'lmaydi. Avval savdoni yakunlang.");
