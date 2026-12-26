@@ -420,6 +420,85 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/reports/reorder:
+    get:
+      tags: [Dashboard]
+      summary: Products at or below their reorder point
+      description: |
+        Active products with `min_qty > 0` and `stock_qty <= min_qty`, emptiest first. `suggested_qty` (base units)
+        orders up to `max_qty` (or twice `min_qty` when `max_qty` is unset), rounded up to whole packs. Same bearer
+        auth as the other owner reports. PostgreSQL only (501 `reports_require_postgresql`).
+      responses:
+        "200":
+          description: Reorder list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        product_id: {type: string}
+                        name: {type: string}
+                        barcode: {type: string}
+                        pack_qty: {type: integer, format: int64}
+                        stock_qty: {type: integer, format: int64}
+                        min_qty: {type: integer, format: int64}
+                        max_qty: {type: integer, format: int64}
+                        suggested_qty: {type: integer, format: int64}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`reports_require_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
+  /api/v1/reports/forecast:
+    get:
+      tags: [Dashboard]
+      summary: Average daily sales and days of stock left
+      description: |
+        Per active product: net quantity sold over the last `days` (default 28, 1..365; refunds subtract),
+        `avg_daily = sold_qty / days` and `days_left = stock_qty / avg_daily` (`null` when nothing was sold, 0 when
+        stock is empty). Products that run out first come first. Same bearer auth as the other owner reports.
+        PostgreSQL only (501 `reports_require_postgresql`).
+      parameters:
+        - {name: days, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 365, default: 28}}
+      responses:
+        "200":
+          description: Forecast.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  days: {type: integer}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        product_id: {type: string}
+                        name: {type: string}
+                        barcode: {type: string}
+                        stock_qty: {type: integer, format: int64}
+                        sold_qty: {type: integer, format: int64}
+                        avg_daily: {type: number}
+                        days_left: {type: [number, "null"]}
+        "400":
+          description: "`invalid_days`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`reports_require_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
   /api/v1/telemetry/crash:
     post:
       tags: [Service]
@@ -2544,6 +2623,8 @@ components:
         pack_qty: {type: integer, format: int64}
         stock_qty: {type: integer, format: int64, description: Base units (grams when is_weighed). Server owned; ignored in upserts.}
         min_stock_qty: {type: integer, format: int64}
+        min_qty: {type: integer, format: int64, description: "Reorder point in base units, 0 = unset. Absent on push keeps the stored value."}
+        max_qty: {type: integer, format: int64, description: "Target level in base units, 0 = unset. Absent on push keeps the stored value."}
         cost_price: {type: integer, format: int64}
         sale_price: {type: integer, format: int64, description: UZS per unit (per kg when is_weighed)}
         pack_sale_price: {type: [integer, "null"], format: int64}

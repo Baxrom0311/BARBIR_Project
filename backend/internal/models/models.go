@@ -34,6 +34,10 @@ type Product struct {
 	PackQty       int64   `json:"pack_qty"`
 	StockQty      int64   `json:"stock_qty"`
 	MinStockQty   int64   `json:"min_stock_qty"`
+	// MinQty / MaxQty: reorder point and target level in base units (0 = unset). On sync an absent key keeps
+	// the stored value.
+	MinQty        int64   `json:"min_qty"`
+	MaxQty        int64   `json:"max_qty"`
 	CostPrice     int64   `json:"cost_price"`
 	SalePrice     int64   `json:"sale_price"`
 	PackSalePrice *int64  `json:"pack_sale_price"`

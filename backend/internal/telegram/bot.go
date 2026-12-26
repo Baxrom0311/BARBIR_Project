@@ -101,6 +101,7 @@ func (b *Bot) registerHandlers() {
 				"/bugun — Bugungi savdo va sof foyda\n" +
 				"/qoldiq <nomi> — Ombor qoldig'ini tekshirish\n" +
 				"/kam — Kam qolgan va tugagan tovarlar\n" +
+				"/kunlik — Kunlik xulosa (kam qolgan, harakatsiz tovar)\n" +
 				"/qarz — Ta'minotchi va nasiya qarzlari\n" +
 				"/holat — Server va sinxronizatsiya holati\n" +
 				"/xatolar — POS terminallardagi oxirgi crash/loglar",
@@ -187,7 +188,19 @@ func (b *Bot) registerHandlers() {
 		for _, p := range items {
 			sb.WriteString(fmt.Sprintf("• %s — %s\n", p.Name, formatStock(p)))
 		}
+		// Reorder suggestions for products with a min_qty (PostgreSQL only; silently skipped otherwise).
+		if rs, ok := b.store.(db.ReorderStore); ok {
+			if re, rerr := rs.ReorderCandidates(ctx); rerr == nil {
+				sb.WriteString(formatReorderLines(re, 10))
+			}
+		}
 		return c.Send(sb.String())
+	}))
+
+	b.bot.Handle("/kunlik", b.ownerOnly(func(c tele.Context) error {
+		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		defer cancel()
+		return c.Send(b.BuildDailyDigest(ctx))
 	}))
 
 	b.bot.Handle("/qarz", b.ownerOnly(func(c tele.Context) error {
@@ -529,4 +542,86 @@ func formatIntakeQty(rec models.StockIntakeRecord) string {
 		return formatKg(rec.TotalBaseQty)
 	}
 	return fmt.Sprintf("%d blok + %d dona (Jami: %d dona)", rec.PacksQty, rec.UnitsQty, rec.TotalBaseQty)
+}
+
+// digestTopN is how many low-stock names the daily digest lists.
+const digestTopN = 10
+
+// deadStockDays is the no-sale window after which stock on hand counts as dead.
+const deadStockDays = 60
+
+// FormatDigest renders the daily digest. It carries product names and counts only: never customer names or
+// phone numbers. deadCount < 0 means "unknown" and omits that line.
+func FormatDigest(lowNames []string, lowCount, deadCount int) string {
+	var sb strings.Builder
+	sb.WriteString("KUNLIK XULOSA\n\n")
+	if lowCount == 0 {
+		sb.WriteString("Kam qolgan tovar yo'q.\n")
+	} else {
+		sb.WriteString(fmt.Sprintf("Kam qolgan tovarlar: %d ta\n", lowCount))
+		for i, n := range lowNames {
+			if i >= digestTopN {
+				break
+			}
+			sb.WriteString("• " + truncateRunes(n, 60) + "\n")
+		}
+		if lowCount > digestTopN {
+			sb.WriteString(fmt.Sprintf("... va yana %d ta\n", lowCount-digestTopN))
+		}
+	}
+	if deadCount >= 0 {
+		sb.WriteString(fmt.Sprintf("\nHarakatsiz tovar (%d kun sotilmagan): %d ta\n", deadStockDays, deadCount))
+	}
+	return sb.String()
+}
+
+// formatReorderLines renders up to limit reorder suggestions ("" when there are none).
+func formatReorderLines(items []db.ReorderItem, limit int) string {
+	var sb strings.Builder
+	n := 0
+	for _, it := range items {
+		if it.SuggestedQty <= 0 {
+			continue
+		}
+		if n == 0 {
+			sb.WriteString("\nBUYURTMA TAVSIYASI:\n")
+		}
+		if n >= limit {
+			break
+		}
+		n++
+		sb.WriteString(fmt.Sprintf("• %s — %s kerak\n", it.Name, formatStock(models.Product{
+			StockQty: it.SuggestedQty, PackQty: it.PackQty,
+		})))
+	}
+	return sb.String()
+}
+
+// BuildDailyDigest gathers the digest figures for the default shop. Failures degrade to a shorter digest.
+func (b *Bot) BuildDailyDigest(ctx context.Context) string {
+	var names []string
+	count := 0
+	if items, err := b.store.GetLowStockProducts(ctx); err == nil {
+		count = len(items)
+		for _, p := range items {
+			names = append(names, p.Name)
+		}
+	}
+	dead := -1
+	if rs, ok := b.store.(db.ReorderStore); ok {
+		if n, err := rs.DeadStockCount(ctx, deadStockDays, time.Now()); err == nil {
+			dead = n
+		}
+	}
+	return FormatDigest(names, count, dead)
+}
+
+// SendDailyDigest pushes the digest to the owner. Not scheduled yet: call it from a timer in main when wanted.
+func (b *Bot) SendDailyDigest() {
+	if b == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+	defer cancel()
+	b.sendAlert(b.BuildDailyDigest(ctx))
 }
