@@ -486,6 +486,7 @@ mod tests {
                 kitchen_sent_qty: 0,
                 components: Vec::new(),
             }],
+            loyalty: None,
         };
         db.with_conn(|conn| {
             crate::cafe::prep::on_paid_order_tx(conn, &order, "");

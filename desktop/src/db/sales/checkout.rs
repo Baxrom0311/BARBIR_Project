@@ -376,7 +376,16 @@ impl Database {
                     }
                 }
             }
-            let discount_uzs = input.discount_uzs;
+            // Cafe loyalty (bonus): checked against the live balance and the cap of the receipt after the manual
+            // discount, then ADDED to the discount (paying with bonus is a discount: totals, shift money and the fiscal
+            // receipt only see real money). `None` for shops and without the module: the discount is unchanged.
+            let loyalty_plan = crate::cafe::loyalty::plan_tx(
+                &tx,
+                input.cafe.as_ref().and_then(|c| c.loyalty.as_ref()),
+                subtotal_uzs - input.discount_uzs,
+            )?;
+            let bonus_uzs = loyalty_plan.as_ref().map_or(0, |p| p.spend);
+            let discount_uzs = input.discount_uzs + bonus_uzs;
             // Cafe service charge: added on top of the total after discount. It is revenue with no cost, so it is
             // part of net_profit_uzs (and of the shift totals through the payment split) but of no line_profit.
             let service_charge_uzs = input.cafe.as_ref().map_or(0, |c| c.service_charge_uzs);
@@ -610,6 +619,13 @@ impl Database {
                     &record.created_at,
                     &combo_components,
                 )?);
+            }
+            // Loyalty ledger entries (spend + earn) and their outbox rows, in this transaction. Earned on the money
+            // really received: the total after bonus, without the nasiya part.
+            if let (Some(plan), Some(order)) = (loyalty_plan.as_ref(), record.cafe.as_mut()) {
+                let earn_base = (record.total_uzs - record.debt_uzs).max(0);
+                order.loyalty =
+                    Some(crate::cafe::loyalty::record_sale_tx(&tx, plan, &sale_id, earn_base, &record.created_at)?);
             }
 
             crate::db::remote::enqueue_sale_approved(&tx, &record, Some(approver.as_str()))?;

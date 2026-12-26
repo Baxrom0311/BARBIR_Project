@@ -596,6 +596,7 @@ mod tests {
             kitchen_status: "pending".into(),
             created_at: created_at.into(),
             lines,
+            loyalty: None,
         }
     }
 

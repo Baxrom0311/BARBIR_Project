@@ -9,6 +9,7 @@ pub mod combos;
 pub mod config_sync;
 pub mod features;
 pub mod kitchen;
+pub mod loyalty;
 pub mod menu;
 pub mod modifiers;
 pub mod mxik;

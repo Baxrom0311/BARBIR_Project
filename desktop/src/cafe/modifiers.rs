@@ -747,6 +747,7 @@ mod tests {
             kitchen_status: "pending".into(),
             created_at: "2026-12-26T09:05:00Z".into(),
             lines: vec![line("lavash", "Lavash", 2), line("cheese", "Pishloq", 2)],
+            loyalty: None,
         };
         let mods = HashSet::from(["cheese".to_string()]);
         let text = String::from_utf8_lossy(&build_kitchen_ticket_escpos_with_modifiers(

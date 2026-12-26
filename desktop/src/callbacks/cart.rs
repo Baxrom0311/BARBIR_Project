@@ -614,6 +614,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             // Same amount as the screen (`current_total`): after the typed discount, plus the cafe service charge.
             let subtotal = st.subtotal();
             let discount = parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
+            let discount = discount + crate::callbacks::cafe_loyalty::bonus_for(&st, subtotal - discount);
             let service = crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, subtotal - discount);
             let extras = crate::hardware::printer::BasketSlipExtras {
                 total: current_total(&ui, &st),
@@ -810,7 +811,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 /// Receipt total after the typed discount.
 fn current_total(ui: &MainWindow, st: &AppState) -> i64 {
     let subtotal = st.subtotal();
-    let after_discount = subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
+    let after_manual = subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
+    // Kafe bonus (keshbek) chegirma kabi (do'kon / modul o'chiq -> 0).
+    let after_discount = after_manual - crate::callbacks::cafe_loyalty::bonus_for(st, after_manual);
     after_discount + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount)
 }
 
