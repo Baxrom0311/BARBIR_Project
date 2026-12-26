@@ -79,12 +79,20 @@ pub(crate) fn select_product_for_kirim(ui: &MainWindow, state: &mut AppState, pr
 }
 
 /// Writes the receipts to disk so a restart or a power cut loses nothing (they also block closing the shift).
+///
+/// A receipt bound to an open cafe table order is written as empty: the order itself is already in SQLite (and is
+/// loaded again when the table is chosen). Restoring it as an ordinary held receipt would sell it twice.
 pub(crate) fn persist_carts(state: &AppState) {
     let Some(shift) = state.current_shift() else { return };
+    let table_slot = crate::callbacks::cafe_tables::open_order_slot();
     let carts: Vec<Vec<crate::db::staff::HeldLine>> = state
         .carts
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(slot, c)| {
+            if Some(slot) == table_slot {
+                return Vec::new();
+            }
             c.iter()
                 .map(|l| crate::db::staff::HeldLine {
                     product_id: l.product.id.clone(),
@@ -232,7 +240,6 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
         })
         .collect();
     ui.set_held_carts(ModelRc::new(VecModel::from(held)));
-    persist_carts(state);
 
     let subtotal = state.subtotal();
     let discount = parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
@@ -240,6 +247,8 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
     let total = subtotal - discount + crate::callbacks::cafe::service_charge(&state.db, subtotal - discount);
     ui.set_total_text(format_uzs(total).into());
     crate::callbacks::cafe::refresh_cart_side(ui, state, subtotal - discount);
+    // After the cafe hook: a table receipt has just been saved as an open order, so it is left out (see above).
+    persist_carts(state);
 
     refresh_pay_ui(ui, total);
 }

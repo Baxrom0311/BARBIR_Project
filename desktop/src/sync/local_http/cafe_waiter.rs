@@ -28,9 +28,6 @@ const MAX_LINE_QTY: i64 = 999;
 const MAX_MODIFIERS_PER_LINE: usize = 40;
 const MAX_REQUEST_ID_CHARS: usize = 64;
 
-/// One kitchen round at a time from the phones (two waiters sending the same table must not print a line twice).
-static KITCHEN_LOCK: Mutex<()> = Mutex::new(());
-
 fn not_found() -> RouteResult {
     (404, "Not Found", r#"{"error":"not found"}"#.to_string())
 }
@@ -473,41 +470,17 @@ fn post_order(body: &[u8], db: &Database) -> RouteResult {
 /// The kassa's "Oshxonaga yuborish" for a phone order: prints the unsent remainder of EVERY line of the order and
 /// records it as sent only when the ticket really went out. `skipped` = nothing new, no kitchen printer configured,
 /// or drinks only (then recorded as sent without a ticket, like the kassa does). Blocking (spooler I/O).
+/// Shares the kitchen lock with the kassa's button (`cafe::kitchen::send_open_order_round`): a phone and the kassa
+/// sending the same table never print a line twice, and the kassa refuses payment while the round prints.
 fn send_kitchen_round(db: &Database, order_id: &str, waiter: &str) -> &'static str {
-    let _guard = KITCHEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let order = match db.cafe_open_order(order_id) {
-        Ok(Some(o)) if o.status == STATUS_OPEN => o,
-        _ => return KITCHEN_SKIPPED,
-    };
-    let snapshot: Vec<(String, bool, i64)> =
-        unsent_lines(&order).iter().map(|(l, q)| (l.product_id.clone(), l.sold_as_pack, *q)).collect();
-    if snapshot.is_empty() {
-        return KITCHEN_SKIPPED;
-    }
+    use crate::cafe::kitchen::RoundResult;
     let features = CafeFeatures::load(db);
-    if !features.kitchen_printer || features.kitchen_printer_name.trim().is_empty() {
-        return KITCHEN_SKIPPED;
-    }
-    let round = match db.cafe_open_order_kitchen_round(&order) {
-        Ok(r) => r,
-        Err(err) => {
-            warn!(error = %err, order = %order_id, "Ofitsiant buyurtmasi: oshxona chekini tayyorlab bo'lmadi");
-            return KITCHEN_FAILED;
+    match crate::cafe::kitchen::send_open_order_round(db, &features, order_id, waiter) {
+        RoundResult::Printed { .. } => KITCHEN_PRINTED,
+        RoundResult::Failed(message) => {
+            warn!(order = %order_id, message = %message, "Ofitsiant buyurtmasi: oshxona cheki chiqmadi");
+            KITCHEN_FAILED
         }
-    };
-    if !crate::cafe::kitchen::has_kitchen_lines(&round) {
-        if let Err(err) = db.cafe_open_order_add_sent(order_id, &snapshot) {
-            warn!(error = %err, order = %order_id, "Yuborilgan miqdorni yozib bo'lmadi");
-        }
-        return KITCHEN_SKIPPED;
+        RoundResult::Nothing | RoundResult::NotConfigured | RoundResult::DrinksOnly => KITCHEN_SKIPPED,
     }
-    let outcome = crate::cafe::kitchen::print_kitchen_round(db, &features, &round, any_sent(&order), waiter);
-    if !outcome.sent_to_hardware {
-        warn!(order = %order_id, message = %outcome.message, "Ofitsiant buyurtmasi: oshxona cheki chiqmadi");
-        return KITCHEN_FAILED;
-    }
-    if let Err(err) = db.cafe_open_order_add_sent(order_id, &snapshot) {
-        warn!(error = %err, order = %order_id, "Oshxona cheki chiqdi, lekin yuborilgan deb belgilanmadi");
-    }
-    KITCHEN_PRINTED
 }

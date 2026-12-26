@@ -5,9 +5,23 @@
 //! (to'lovsiz, faqat yuborilmagan qoldiq) -> ... -> NAQD / KARTA = mavjud checkout; `CafeOrderMeta` ga stol nomi,
 //! yuborilgan miqdorlar va `open_order_id` qo'shiladi, buyurtma sotuv tranzaksiyasi ichida `paid` bo'ladi.
 //!
+//! Ofitsiant telefoni (Wi-Fi) xuddi shu ochiq buyurtmaga qator qo'shadi. Kassa savati buyurtmani bazadan oxirgi
+//! yuklagan / saqlagandagi qatorlar izini (`lines_fingerprint`) eslab qoladi: saqlash shu iz bilan shartli
+//! (`cafe_open_order_save_lines_checked`), to'lovdan oldin ham tekshiriladi — iz o'zgargan bo'lsa telefon qo'shgan
+//! taomlar savatga birlashtiriladi (kassaning saqlanmagan o'zgarishi ham saqlanadi) va saqlash / to'lov rad etiladi.
+//! Oxirgi to'siq: `insert_order_tx` chekda yo'q taomli ochiq buyurtmani `paid` qilmaydi (sotuv bekor bo'ladi).
+//!
+//! Izohlar cheklovi: savat izohlari MAHSULOT bo'yicha (bir mahsulotga bitta izoh). Bir mahsulotning telefondan kelgan
+//! turli izohli qatorlari savatda alohida qator bo'lib qoladi, izoh esa ularning turli izohlari "; " bilan
+//! birlashtirilgan holda ko'rinadi. Kassir izohni o'zgartirmasa, saqlash va to'lovda har qatorning o'z izohi
+//! saqlanadi; o'zgartirsa, yangi izoh shu mahsulotning hamma qatorlariga yoziladi.
+//!
 //! Inert: `tables` moduli o'chiq (do'kon, oddiy fast-food) bo'lsa hech qanday stol bog'lanmaydi, hamma ilgaklar
 //! darhol qaytadi va bazaga murojaat qilinmaydi.
-use crate::cafe::open_orders::{any_sent, unsent_lines, CafeTableInput, OpenOrder, OpenOrderLineInput, STATUS_OPEN};
+use crate::cafe::kitchen::{RoundInFlight, RoundResult};
+use crate::cafe::open_orders::{
+    any_sent, lines_fingerprint, unsent_lines, CafeTableInput, OpenOrder, OpenOrderLineInput, STATUS_OPEN,
+};
 use crate::cafe::{CafeFeatures, CafeOrderMeta};
 use crate::*;
 use std::collections::HashMap;
@@ -16,8 +30,16 @@ const MODE_NORMAL: i32 = 0;
 const MODE_MOVE: i32 = 1;
 const MODE_SETTINGS: i32 = 2;
 
+/// Saqlash / to'lov telefon qo'shgan taom sababli rad etilganda.
+pub(crate) const PHONE_ADDED_MSG: &str = "Stolga telefondan yangi taom qo'shildi — tekshirib qayta bosing";
+
+/// (mahsulot, blok) — savat qatori kaliti.
+type Key = (String, bool);
+/// (mahsulot, blok, miqdor) — savat birligida.
+type LineT = (String, bool, i64);
+
 /// Faol chek sloti qaysi stolga bog'langan.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Binding {
     slot: usize,
     table_id: String,
@@ -26,6 +48,38 @@ struct Binding {
     order_id: Option<String>,
     /// Oxirgi saqlangan savat izi (o'zgarmagan savat qayta yozilmaydi).
     last_sig: Option<u64>,
+    /// Buyurtma qatorlarining bazadagi izi — shu savat oxirgi marta yuklagan / saqlagan holat.
+    db_fp: Option<u64>,
+    /// O'sha holatdagi miqdorlar (telefon qo'shganini kassaning saqlanmagan o'zgarishi bilan birlashtirish asosi).
+    base: HashMap<Key, i64>,
+    /// O'sha holatdagi izohlar: mahsulot -> savatda ko'rinadigan birlashtirilgan izoh.
+    base_notes: HashMap<String, String>,
+    /// O'sha holatdagi izohlar: mahsulot -> har qatorning o'z izohi (tartib bilan).
+    line_notes: HashMap<String, Vec<String>>,
+}
+
+impl Binding {
+    fn new(slot: usize, table_id: &str, table_label: &str) -> Self {
+        Binding { slot, table_id: table_id.to_string(), table_label: table_label.to_string(), ..Default::default() }
+    }
+
+    /// Bazadagi buyurtma holatini eslab qoladi (yuklash / saqlashdan keyin).
+    fn adopt(&mut self, order: &OpenOrder) {
+        self.order_id = Some(order.id.clone());
+        self.db_fp = Some(lines_fingerprint(&order.lines));
+        self.base = qty_map(&order_tuples(order));
+        let (joined, per_line) = order_notes(order);
+        self.base_notes = joined;
+        self.line_notes = per_line;
+    }
+
+    fn forget_order(&mut self) {
+        self.order_id = None;
+        self.db_fp = None;
+        self.base.clear();
+        self.base_notes.clear();
+        self.line_notes.clear();
+    }
 }
 
 #[derive(Default)]
@@ -33,8 +87,10 @@ struct TablesUi {
     bound: Option<Binding>,
     zone: String,
     enabled: bool,
-    /// Last seen `cafe::waiter::version()` (phone orders over Wi-Fi).
+    /// Last seen `cafe::waiter::version()` (phone orders over Wi-Fi). Updated only after the bound cart caught up.
     waiter_seen: u64,
+    /// A save was refused (the stored lines changed) or a reload failed: merge on the next timer tick.
+    recheck: bool,
 }
 
 thread_local! {
@@ -51,6 +107,10 @@ fn set_bound(b: Option<Binding>) {
 
 fn enabled() -> bool {
     T.with(|t| t.borrow().enabled)
+}
+
+fn request_recheck() {
+    T.with(|t| t.borrow_mut().recheck = true);
 }
 
 // ------------------------------------------------------------------ ilgaklar (callbacks/cafe.rs chaqiradi)
@@ -76,6 +136,48 @@ pub(crate) fn apply_features(ui: &MainWindow, f: &CafeFeatures) {
     sync_bar(ui);
 }
 
+/// `persist_carts` dan: ochiq stol buyurtmasiga bog'langan slot "kutayotgan chek" sifatida diskka yozilmaydi —
+/// buyurtma o'zi SQLite da. Aks holda qayta ishga tushish / qayta kirishda u oddiy chek bo'lib tiklanardi va stol
+/// buyurtmasi ochiq qolgani holda ikki marta sotilardi. Stol xaritadan qayta tanlansa buyurtma bazadan yuklanadi.
+pub(crate) fn open_order_slot() -> Option<usize> {
+    if !enabled() {
+        return None;
+    }
+    bound().filter(|b| b.order_id.is_some()).map(|b| b.slot)
+}
+
+/// `checkout_clicked` dan (to'lovdan OLDIN): stolga bog'langan chekni to'lash mumkinmi. `true` = rad etildi
+/// (sabab toast bilan aytildi). Oshxona bosqichi chop etilayotgan bo'lsa yoki telefon yangi taom qo'shgan bo'lsa
+/// (savat bazadagi holat bilan birlashtiriladi) to'lov qilinmaydi.
+pub(crate) fn checkout_blocked(ui: &MainWindow, st: &mut AppState) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let Some(b) = bound() else { return false };
+    if b.slot != st.active_slot {
+        return false;
+    }
+    if let Some(order_id) = b.order_id.as_deref() {
+        if crate::cafe::kitchen::round_in_flight(order_id) {
+            let msg = format!("Stol {}: oshxonaga yuborilmoqda — chek chiqqach qayta bosing", b.table_label);
+            set_toast(ui, st, &msg, true);
+            return true;
+        }
+    }
+    match reconcile_bound(st) {
+        Ok(Some(_)) => {
+            refresh_cart_ui(ui, st);
+            set_toast(ui, st, PHONE_ADDED_MSG, true);
+            true
+        }
+        Ok(None) => false,
+        Err(err) => {
+            set_toast(ui, st, &format!("Stol buyurtmasini tekshirib bo'lmadi: {err}"), true);
+            true
+        }
+    }
+}
+
 /// `checkout_meta` dan: stolga bog'langan chek to'lanayotganda stol nomi, yuborilgan miqdorlar (qator bo'yicha,
 /// `CafeLineMeta.qty` birligida) va `open_order_id`. Bog'lanmagan chekda hech narsa o'zgarmaydi.
 pub(crate) fn fill_checkout_meta(st: &AppState, meta: &mut CafeOrderMeta) {
@@ -86,7 +188,9 @@ pub(crate) fn fill_checkout_meta(st: &AppState, meta: &mut CafeOrderMeta) {
     if b.slot != st.active_slot {
         return;
     }
-    // Savatning oxirgi holati bazada bo'lsin (yuborilgan miqdor saqlangan qatorlardan olinadi).
+    // Savatning oxirgi holati bazada bo'lsin (yuborilgan miqdor saqlangan qatorlardan olinadi). Telefon shu orada
+    // taom qo'shgan bo'lsa saqlash rad etiladi, lekin `open_order_id` baribir beriladi: `insert_order_tx` chekda
+    // yo'q taomni ko'rib sotuvni bekor qiladi (to'lanmagan taom `paid` bo'lmaydi).
     if let Err(err) = save_now(st) {
         tracing::warn!(error = %err, "Stol buyurtmasini to'lov oldidan saqlab bo'lmadi");
     }
@@ -102,6 +206,8 @@ pub(crate) fn fill_checkout_meta(st: &AppState, meta: &mut CafeOrderMeta) {
     for l in &order.lines {
         *sent.entry((l.product_id.clone(), l.sold_as_pack)).or_insert(0) += l.kitchen_sent_qty.clamp(0, l.qty.max(0));
     }
+    let notes = crate::callbacks::cafe::slot_notes(b.slot);
+    let mut nth: HashMap<String, usize> = HashMap::new();
     for (line, m) in st.active_cart().iter().zip(meta.lines.iter_mut()) {
         let key = (line.product.id.clone(), line.sold_as_pack);
         let left = sent.get(&key).copied().unwrap_or(0);
@@ -110,6 +216,12 @@ pub(crate) fn fill_checkout_meta(st: &AppState, meta: &mut CafeOrderMeta) {
         let mut part = line.clone();
         part.qty = take;
         m.kitchen_sent_qty = part.base_qty().clamp(0, m.qty.max(0));
+        // Telefon qatorlarining o'z izohlari (kassir izohni o'zgartirmagan bo'lsa). Bo'sh = izohlar o'chiq / yo'q.
+        let k = nth.entry(line.product.id.clone()).or_insert(0);
+        if !m.note.is_empty() {
+            m.note = line_note(&b, &notes, &line.product.id, *k);
+        }
+        *k += 1;
     }
 }
 
@@ -157,70 +269,260 @@ pub(crate) fn after_sale(ui: &MainWindow, st: &AppState) {
     }
 }
 
-/// Holat taymeridan (250 ms): ofitsiant telefoni buyurtma qo'shgan bo'lsa (`cafe::waiter::version` o'zgardi) ochiq
-/// xarita yangilanadi, faol slotga bog'langan stol savati esa bazadan qayta yuklanadi — aks holda kassaning keyingi
-/// saqlashi telefon qo'shgan qatorlarni o'chirib yuborardi.
-pub(crate) fn on_timer_tick(ui: &MainWindow, st: &mut AppState) {
-    let v = crate::cafe::waiter::version();
-    let changed = T.with(|t| {
-        let mut t = t.borrow_mut();
-        if t.waiter_seen == v {
-            false
-        } else {
-            t.waiter_seen = v;
-            true
-        }
-    });
-    if !changed || !enabled() {
+/// Chek sloti almashtirilganda (`select_cart_slot`, `refresh_cart_ui` dan OLDIN): stolga bog'langan slotga
+/// qaytilganda bazadagi buyurtma o'zgargan bo'lsa (telefon taom qo'shgan) savat birlashtiriladi.
+pub(crate) fn on_slot_entered(ui: &MainWindow, st: &mut AppState) {
+    if !enabled() || bound().map(|b| b.slot) != Some(st.active_slot) {
         return;
     }
-    reload_bound_from_db(ui, st);
-    if ui.global::<CafeTablesState>().get_open() {
-        refresh_map(ui, st);
-    } else {
-        sync_bar(ui);
+    match reconcile_bound(st) {
+        Ok(Some(label)) => set_toast(ui, st, &format!("Stol {label}: telefondan taom qo'shildi"), false),
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "Stol buyurtmasini bazadan o'qib bo'lmadi");
+            request_recheck();
+        }
     }
 }
 
-/// Bog'langan (faol slotdagi) stol savati to'liq saqlangan bo'lsa va bazadagi ochiq buyurtma undan farq qilsa,
-/// savat bazadagi holat bilan almashtiriladi (telefon qo'shgan taomlar kassada ko'rinadi).
-fn reload_bound_from_db(ui: &MainWindow, st: &mut AppState) {
-    let Some(mut b) = bound() else { return };
-    if b.slot != st.active_slot {
+/// Holat taymeridan (250 ms): ofitsiant telefoni buyurtma qo'shgan bo'lsa (`cafe::waiter::version` o'zgardi) yoki
+/// saqlash rad etilgan bo'lsa, stolga bog'langan savat (qaysi slotda bo'lmasin) bazadagi holat bilan birlashtiriladi
+/// va ochiq xarita yangilanadi. Versiya faqat birlashtirish muvaffaqiyatli bo'lgandan keyin "ko'rildi" deb
+/// belgilanadi — o'qish xatosi keyingi tikda qayta urinadi.
+pub(crate) fn on_timer_tick(ui: &MainWindow, st: &mut AppState) {
+    let v = crate::cafe::waiter::version();
+    let (seen, recheck) = T.with(|t| {
+        let t = t.borrow();
+        (t.waiter_seen, t.recheck)
+    });
+    if seen == v && !recheck {
         return;
     }
-    let Some(cart) = st.carts.get(b.slot) else { return };
+    if !enabled() {
+        T.with(|t| {
+            let mut t = t.borrow_mut();
+            t.waiter_seen = v;
+            t.recheck = false;
+        });
+        return;
+    }
+    // Saqlash shu tikda yana rad etilsa (`refresh_cart_ui` -> `save_now`) bayroq qaytadan yoqiladi.
+    T.with(|t| t.borrow_mut().recheck = false);
+    match reconcile_bound(st) {
+        Ok(changed) => {
+            T.with(|t| t.borrow_mut().waiter_seen = v);
+            if let Some(label) = changed {
+                refresh_cart_ui(ui, st);
+                set_toast(ui, st, &format!("Stol {label}: telefondan taom qo'shildi"), false);
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "Stol buyurtmasini bazadan o'qib bo'lmadi");
+            request_recheck();
+        }
+    }
+    if seen != v {
+        if ui.global::<CafeTablesState>().get_open() {
+            refresh_map(ui, st);
+        } else {
+            sync_bar(ui);
+        }
+    }
+}
+
+/// Bog'langan stol savatini bazadagi ochiq buyurtma bilan moslaydi (qaysi slotda bo'lmasin). Qaytaradi: savat
+/// o'zgargan bo'lsa stol nomi (chaqiruvchi UI ni yangilab, toast chiqaradi).
+fn reconcile_bound(st: &mut AppState) -> Result<Option<String>, String> {
+    let Some(b) = bound() else { return Ok(None) };
+    let Some(cart) = st.carts.get(b.slot) else { return Ok(None) };
     let notes = crate::callbacks::cafe::slot_notes(b.slot);
-    // Saqlanmagan kassa o'zgarishi bor: ustiga yozilmaydi (keyingi saqlash bilan birlashadi).
-    let saved = match b.order_id {
-        Some(_) => b.last_sig == Some(cart_sig(cart, &notes)),
-        None => cart.is_empty(),
-    };
-    if !saved {
-        return;
+    let Some(r) = reconcile_cart(&st.db, &b, cart, &notes)? else { return Ok(None) };
+    let slot = b.slot;
+    let label = r.binding.table_label.clone();
+    if let Some(c) = st.carts.get_mut(slot) {
+        *c = r.cart;
     }
+    if slot == st.active_slot {
+        st.last_scanned_idx = None;
+    }
+    crate::callbacks::cafe::set_slot_notes(slot, r.notes);
+    set_bound(Some(r.binding));
+    Ok(r.changed.then_some(label))
+}
+
+/// [`reconcile_cart`] natijasi.
+struct Reconciled {
+    binding: Binding,
+    cart: Vec<CartLine>,
+    notes: HashMap<String, String>,
+    /// Savat yoki izohlar haqiqatan o'zgardimi.
+    changed: bool,
+}
+
+/// Bazadagi buyurtma shu savat oxirgi ko'rgan holatdan farq qilsa (iz boshqa, yoki stolda telefon ochgan buyurtma
+/// paydo bo'lgan): yangi savat = bazadagi qatorlar + kassaning saqlanmagan o'zgarishi (savat − asos). `None` =
+/// hech narsa o'zgarmagan (yoki buyurtma yopilgan — keyingi saqlash yangisini ochadi).
+fn reconcile_cart(
+    db: &Database,
+    b: &Binding,
+    cart: &[CartLine],
+    cur_notes: &HashMap<String, String>,
+) -> Result<Option<Reconciled>, String> {
     let order = match b.order_id.as_deref() {
-        Some(id) => st.db.cafe_open_order(id).ok().flatten().filter(|o| o.status == STATUS_OPEN),
-        None => st.db.cafe_open_order_for_table(&b.table_id).ok().flatten(),
+        Some(id) => db.cafe_open_order(id).map_err(|e| e.to_string())?.filter(|o| o.status == STATUS_OPEN),
+        None => db.cafe_open_order_for_table(&b.table_id).map_err(|e| e.to_string())?,
     };
-    let Some(order) = order else { return };
-    let same = order.lines.len() == cart.len()
-        && order
-            .lines
-            .iter()
-            .zip(cart.iter())
-            .all(|(l, c)| l.product_id == c.product.id && l.qty == c.qty && l.sold_as_pack == c.sold_as_pack);
-    if same {
-        return;
+    let Some(order) = order else { return Ok(None) };
+    let same_order = b.order_id.as_deref() == Some(order.id.as_str());
+    if same_order && b.db_fp == Some(lines_fingerprint(&order.lines)) {
+        return Ok(None);
     }
-    load_order_into_cart(st, &order);
-    let notes = crate::callbacks::cafe::slot_notes(b.slot);
-    b.order_id = Some(order.id.clone());
-    b.last_sig = st.carts.get(b.slot).map(|c| cart_sig(c, &notes));
-    let label = b.table_label.clone();
-    set_bound(Some(b));
-    refresh_cart_ui(ui, st);
-    set_toast(ui, st, &format!("Stol {label}: telefondan taom qo'shildi"), false);
+    let mut binding = b.clone();
+    if !same_order {
+        binding.forget_order();
+    }
+    let local = cart_tuples(cart);
+    let local_changed = qty_map(&local) != binding.base;
+    let merged = merge_lines(&order_tuples(&order), &binding.base, &local);
+    let (db_notes, _) = order_notes(&order);
+    let mut notes: HashMap<String, String> = db_notes.into_iter().filter(|(_, n)| !n.is_empty()).collect();
+    let mut notes_changed = false;
+    for (pid, n) in cur_notes {
+        let base_note = binding.base_notes.get(pid).map(String::as_str).unwrap_or("");
+        if n.as_str() != base_note {
+            // Kassir shu orada yozgan izoh saqlanadi.
+            notes.insert(pid.clone(), n.clone());
+            notes_changed = true;
+        }
+    }
+    let (new_cart, _skipped) = cart_from_tuples(db, &merged);
+    let changed = cart_tuples(&new_cart) != local || notes != *cur_notes;
+    let sig = cart_sig(&new_cart, &notes);
+    binding.adopt(&order);
+    // Kassaning o'zgarishi hali bazada yo'q: keyingi `save_now` uni yozadi.
+    binding.last_sig = if local_changed || notes_changed { None } else { Some(sig) };
+    Ok(Some(Reconciled { binding, cart: new_cart, notes, changed }))
+}
+
+// ------------------------------------------------------------------ savat <-> buyurtma
+
+fn order_tuples(order: &OpenOrder) -> Vec<LineT> {
+    order.lines.iter().map(|l| (l.product_id.clone(), l.sold_as_pack, l.qty)).collect()
+}
+
+fn cart_tuples(cart: &[CartLine]) -> Vec<LineT> {
+    cart.iter().map(|l| (l.product.id.clone(), l.sold_as_pack, l.qty)).collect()
+}
+
+fn qty_map(lines: &[LineT]) -> HashMap<Key, i64> {
+    let mut m: HashMap<Key, i64> = HashMap::new();
+    for (pid, as_pack, qty) in lines {
+        if *qty > 0 {
+            let e = m.entry((pid.clone(), *as_pack)).or_insert(0);
+            *e = e.saturating_add(*qty);
+        }
+    }
+    m
+}
+
+/// Turli bo'sh bo'lmagan izohlar (birinchi uchragan tartibda) "; " bilan.
+fn join_notes(notes: &[String]) -> String {
+    let mut distinct: Vec<&str> = Vec::new();
+    for n in notes {
+        let n = n.trim();
+        if !n.is_empty() && !distinct.contains(&n) {
+            distinct.push(n);
+        }
+    }
+    distinct.join("; ")
+}
+
+/// Buyurtma izohlari: (mahsulot -> savatda ko'rinadigan birlashtirilgan izoh, mahsulot -> har qator izohi).
+fn order_notes(order: &OpenOrder) -> (HashMap<String, String>, HashMap<String, Vec<String>>) {
+    let mut per_line: HashMap<String, Vec<String>> = HashMap::new();
+    for l in &order.lines {
+        per_line.entry(l.product_id.clone()).or_default().push(l.note.trim().to_string());
+    }
+    let joined: HashMap<String, String> = per_line.iter().map(|(pid, notes)| (pid.clone(), join_notes(notes))).collect();
+    (joined, per_line)
+}
+
+/// Mahsulotning `k`-qatori uchun saqlanadigan izoh: kassir izohni o'zgartirmagan bo'lsa (savatdagi izoh = yuklangan
+/// birlashtirilgan izoh) qatorning o'z (telefon) izohi, aks holda savatdagi izoh.
+fn line_note(b: &Binding, notes: &HashMap<String, String>, product_id: &str, k: usize) -> String {
+    let cart_note = notes.get(product_id).cloned().unwrap_or_default();
+    let base_note = b.base_notes.get(product_id).map(String::as_str).unwrap_or("");
+    match b.line_notes.get(product_id) {
+        Some(per_line) if base_note == cart_note => per_line.get(k).cloned().unwrap_or(cart_note),
+        _ => cart_note,
+    }
+}
+
+fn cart_inputs(b: &Binding, cart: &[CartLine], notes: &HashMap<String, String>) -> Vec<OpenOrderLineInput> {
+    let mut nth: HashMap<&str, usize> = HashMap::new();
+    let mut out = Vec::with_capacity(cart.len());
+    for l in cart {
+        let k = nth.entry(l.product.id.as_str()).or_insert(0);
+        let note = line_note(b, notes, &l.product.id, *k);
+        *k += 1;
+        out.push(OpenOrderLineInput { product_id: l.product.id.clone(), sold_as_pack: l.sold_as_pack, qty: l.qty, note });
+    }
+    out
+}
+
+/// Bazadagi qatorlar + kassaning o'zgarishi (`local - base`, kalit bo'yicha). Qo'shilgan miqdor shu kalitning
+/// birinchi qatoriga (yo'q bo'lsa oxiriga yangi qator), kamaytirilgani birinchi qatorlardan olinadi. Telefon
+/// qo'shgan qatorlar (o'z izohi bilan) shu bilan saqlanib qoladi.
+fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT]) -> Vec<LineT> {
+    let local_map = qty_map(local);
+    let mut keys: Vec<Key> = Vec::new();
+    for (pid, as_pack, _) in local {
+        let k = (pid.clone(), *as_pack);
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    let mut rest: Vec<Key> = base.keys().filter(|k| !keys.contains(k)).cloned().collect();
+    rest.sort();
+    keys.extend(rest);
+    let mut out: Vec<LineT> = db_lines.iter().filter(|l| l.2 > 0).cloned().collect();
+    for k in keys {
+        let delta = local_map.get(&k).copied().unwrap_or(0) - base.get(&k).copied().unwrap_or(0);
+        if delta > 0 {
+            match out.iter().position(|l| l.0 == k.0 && l.1 == k.1) {
+                Some(i) => out[i].2 = out[i].2.saturating_add(delta),
+                None => out.push((k.0.clone(), k.1, delta)),
+            }
+        } else if delta < 0 {
+            let mut left = -delta;
+            while left > 0 {
+                let Some(i) = out.iter().position(|l| l.0 == k.0 && l.1 == k.1) else { break };
+                let take = out[i].2.min(left);
+                out[i].2 -= take;
+                left -= take;
+                if out[i].2 <= 0 {
+                    out.remove(i);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Qatorlardan savat (o'chirilgan / topilmagan mahsulotlar o'tkazib yuboriladi — ularning soni qaytariladi).
+fn cart_from_tuples(db: &Database, lines: &[LineT]) -> (Vec<CartLine>, usize) {
+    let mut skipped = 0usize;
+    let mut cart: Vec<CartLine> = Vec::with_capacity(lines.len());
+    for (pid, as_pack, qty) in lines {
+        match db.get_product_by_id(pid) {
+            Ok(p) if p.is_active => {
+                let as_pack = *as_pack && !p.is_weighed && p.pack_qty > 1;
+                cart.push(CartLine { product: p, sold_as_pack: as_pack, qty: (*qty).max(1), marking_code: None });
+            }
+            _ => skipped += 1,
+        }
+    }
+    (cart, skipped)
 }
 
 // ------------------------------------------------------------------ saqlash va yuklash
@@ -240,53 +542,22 @@ fn cart_sig(cart: &[CartLine], notes: &HashMap<String, String>) -> u64 {
 
 /// Bog'langan slot savatini stol buyurtmasiga yozadi. Birinchi taom bilan buyurtma ochiladi; savat bo'shab qolsa
 /// va oshxonaga hali hech narsa ketmagan bo'lsa buyurtma o'zi bekor bo'ladi (stol bo'shaydi). Qaytaradi: order id.
+/// Bazadagi qatorlar shu savat oxirgi ko'rgan holatdan farq qilsa (telefon taom qo'shgan) hech narsa yozilmaydi:
+/// `Err(PHONE_ADDED_MSG)`, keyingi taymer tikida savat birlashtiriladi va qayta saqlanadi.
 fn save_now(st: &AppState) -> Result<Option<String>, String> {
-    let Some(mut b) = bound() else { return Ok(None) };
+    let Some(b) = bound() else { return Ok(None) };
     let Some(cart) = st.carts.get(b.slot) else { return Ok(b.order_id) };
     let notes = crate::callbacks::cafe::slot_notes(b.slot);
     let sig = cart_sig(cart, &notes);
     if b.last_sig == Some(sig) {
         return Ok(b.order_id);
     }
-    let lines: Vec<OpenOrderLineInput> = cart
-        .iter()
-        .map(|l| OpenOrderLineInput {
-            product_id: l.product.id.clone(),
-            sold_as_pack: l.sold_as_pack,
-            qty: l.qty,
-            note: notes.get(&l.product.id).cloned().unwrap_or_default(),
-        })
-        .collect();
-    let db = &st.db;
-    let open_new = |b: &mut Binding| -> Result<(), String> {
-        let o = db.cafe_open_order_create(&b.table_id, &st.actor_name()).map_err(|e| e.to_string())?;
-        db.cafe_open_order_save_lines(&o.id, &lines).map_err(|e| e.to_string())?;
-        b.order_id = Some(o.id);
-        Ok(())
-    };
-    match b.order_id.clone() {
-        None if lines.is_empty() => {}
-        None => open_new(&mut b)?,
-        Some(id) => {
-            let current = db.cafe_open_order(&id).map_err(|e| e.to_string())?;
-            match current {
-                Some(o) if o.status == STATUS_OPEN => {
-                    if lines.is_empty() && !any_sent(&o) {
-                        db.cafe_open_order_cancel(&id, "Bo'sh buyurtma (avtomatik)").map_err(|e| e.to_string())?;
-                        b.order_id = None;
-                    } else {
-                        db.cafe_open_order_save_lines(&id, &lines).map_err(|e| e.to_string())?;
-                    }
-                }
-                // Buyurtma boshqa yo'l bilan yopilgan: savatda taom bo'lsa yangisi ochiladi.
-                _ => {
-                    b.order_id = None;
-                    if !lines.is_empty() {
-                        open_new(&mut b)?;
-                    }
-                }
-            }
-        }
+    let (mut b, conflict) = save_cart(&st.db, &st.actor_name(), b, cart, &notes)?;
+    if conflict {
+        // `last_sig` eskicha qoladi: birlashtirilgandan keyin yana saqlanadi.
+        set_bound(Some(b));
+        request_recheck();
+        return Err(PHONE_ADDED_MSG.to_string());
     }
     b.last_sig = Some(sig);
     let id = b.order_id.clone();
@@ -294,34 +565,82 @@ fn save_now(st: &AppState) -> Result<Option<String>, String> {
     Ok(id)
 }
 
-/// Ochiq buyurtma qatorlarini faol savatga yuklaydi (savat bo'sh bo'lishi kerak). O'chirilgan mahsulotlar
-/// o'tkazib yuboriladi — ularning soni qaytariladi.
-fn load_order_into_cart(st: &mut AppState, order: &OpenOrder) -> usize {
-    let slot = st.active_slot;
-    let mut skipped = 0usize;
-    let mut notes: HashMap<String, String> = HashMap::new();
-    let mut cart: Vec<CartLine> = Vec::with_capacity(order.lines.len());
-    for l in &order.lines {
-        match st.db.get_product_by_id(&l.product_id) {
-            Ok(p) if p.is_active => {
-                if !l.note.trim().is_empty() {
-                    notes.entry(p.id.clone()).or_insert_with(|| l.note.clone());
+/// [`save_now`] ning bazaga yozish qismi. Qaytaradi: yangilangan bog'lanish va `true` = bazadagi qatorlar o'zgargan
+/// (hech narsa yozilmadi). Xato bo'lsa bog'lanish o'zgarmaydi.
+fn save_cart(
+    db: &Database,
+    actor: &str,
+    mut b: Binding,
+    cart: &[CartLine],
+    notes: &HashMap<String, String>,
+) -> Result<(Binding, bool), String> {
+    let lines = cart_inputs(&b, cart, notes);
+    let mut conflict = false;
+    match b.order_id.clone() {
+        None if lines.is_empty() => {}
+        None => conflict = open_new(db, actor, &mut b, &lines)?,
+        Some(id) => match db.cafe_open_order(&id).map_err(|e| e.to_string())? {
+            Some(o) if o.status == STATUS_OPEN => {
+                let fp = lines_fingerprint(&o.lines);
+                if b.db_fp != Some(fp) {
+                    conflict = true;
+                } else if lines.is_empty() && !any_sent(&o) {
+                    db.cafe_open_order_cancel(&id, "Bo'sh buyurtma (avtomatik)").map_err(|e| e.to_string())?;
+                    b.forget_order();
+                } else {
+                    match db.cafe_open_order_save_lines_checked(&id, fp, &lines).map_err(|e| e.to_string())? {
+                        Some(saved) => b.adopt(&saved),
+                        None => conflict = true,
+                    }
                 }
-                let as_pack = l.sold_as_pack && !p.is_weighed && p.pack_qty > 1;
-                cart.push(CartLine { product: p, sold_as_pack: as_pack, qty: l.qty.max(1), marking_code: None });
             }
-            _ => skipped += 1,
-        }
+            // Buyurtma boshqa yo'l bilan yopilgan: savatda taom bo'lsa yangisi ochiladi.
+            _ => {
+                b.forget_order();
+                if !lines.is_empty() {
+                    conflict = open_new(db, actor, &mut b, &lines)?;
+                }
+            }
+        },
     }
-    *st.active_cart_mut() = cart;
-    st.last_scanned_idx = None;
+    Ok((b, conflict))
+}
+
+/// Bog'langan stolga yangi buyurtma ochib, qatorlarni yozadi. `Ok(true)` = telefon shu orada yangi buyurtmaga
+/// yozib ulgurdi (qatorlar yozilmadi, birlashtiriladi).
+fn open_new(db: &Database, actor: &str, b: &mut Binding, lines: &[OpenOrderLineInput]) -> Result<bool, String> {
+    let o = db.cafe_open_order_create(&b.table_id, actor).map_err(|e| e.to_string())?;
+    b.adopt(&o);
+    match db.cafe_open_order_save_lines_checked(&o.id, lines_fingerprint(&o.lines), lines).map_err(|e| e.to_string())? {
+        Some(saved) => {
+            b.adopt(&saved);
+            Ok(false)
+        }
+        None => Ok(true),
+    }
+}
+
+/// Ochiq buyurtma qatorlarini `slot` savatiga yuklaydi (avvalgi savat almashtiriladi). Bir mahsulotning turli
+/// izohli qatorlari alohida qator bo'lib qoladi, izohi "; " bilan birlashtiriladi (modul hujjatidagi cheklov).
+/// O'chirilgan mahsulotlar o'tkazib yuboriladi — ularning soni qaytariladi.
+fn load_order_into_slot(st: &mut AppState, slot: usize, order: &OpenOrder) -> usize {
+    let (cart, skipped) = cart_from_tuples(&st.db, &order_tuples(order));
+    let (joined, _) = order_notes(order);
+    let notes: HashMap<String, String> = joined.into_iter().filter(|(_, n)| !n.is_empty()).collect();
+    if let Some(c) = st.carts.get_mut(slot) {
+        *c = cart;
+    }
+    if slot == st.active_slot {
+        st.last_scanned_idx = None;
+    }
     crate::callbacks::cafe::set_slot_notes(slot, notes);
     skipped
 }
 
-/// Bog'langan stolni saqlab, savatni tozalaydi va stoldan ajraladi ("Saqlash" / boshqa stolga o'tish).
+/// Bog'langan stolni saqlab, savatni tozalaydi va stoldan ajraladi ("Saqlash" / boshqa stolga o'tish). Saqlab
+/// bo'lmasa (masalan telefon taom qo'shgan) savat va bog'lanish o'z joyida qoladi — hech narsa yo'qolmaydi.
 fn detach_and_clear(st: &mut AppState) -> Result<(), String> {
-    let saved = save_now(st);
+    save_now(st)?;
     if let Some(b) = bound() {
         if let Some(cart) = st.carts.get_mut(b.slot) {
             cart.clear();
@@ -330,7 +649,7 @@ fn detach_and_clear(st: &mut AppState) -> Result<(), String> {
         st.last_scanned_idx = None;
     }
     set_bound(None);
-    saved.map(|_| ())
+    Ok(())
 }
 
 /// Sarlavhadagi stol belgisi ("STOL 5") va tugmalar holati.
@@ -463,35 +782,19 @@ fn choose_table(ui: &MainWindow, st: &mut AppState, table_id: &str) {
             return;
         }
     };
-    if let Some(b) = bound() {
-        if b.table_id == table.id {
+    let current = bound();
+    if let Some(b) = &current {
+        if b.table_id == table.id && b.slot == st.active_slot {
             g.set_open(false);
             return;
         }
-        // Avvalgi stol saqlanadi, savat bo'shatiladi.
-        if let Err(err) = detach_and_clear(st) {
-            set_toast(ui, st, &format!("Stol {} saqlanmadi: {err}", b.table_label), true);
-            refresh_cart_ui(ui, st);
-            return;
-        }
-    } else if !st.active_cart().is_empty() {
-        // Stolsiz yig'ilgan buyurtma tanlangan BO'SH stolga biriktiriladi.
+    }
+    // Faol chekda stolsiz (yoki boshqa slotdagi stolga tegishli bo'lmagan) taomlar bor: ular hech qachon ustiga
+    // yozilmaydi — faqat BO'SH stolga biriktiriladi, band stol rad etiladi.
+    let walk_in = !st.active_cart().is_empty() && current.as_ref().map(|b| b.slot) != Some(st.active_slot);
+    if walk_in {
         match st.db.cafe_open_order_for_table(&table.id) {
-            Ok(None) => {
-                set_bound(Some(Binding {
-                    slot: st.active_slot,
-                    table_id: table.id.clone(),
-                    table_label: table.label.clone(),
-                    order_id: None,
-                    last_sig: None,
-                }));
-                crate::callbacks::cafe::set_dine_in(ui);
-                g.set_open(false);
-                refresh_cart_ui(ui, st);
-                let msg = format!("Buyurtma Stol {} ga biriktirildi", table.label);
-                set_toast(ui, st, &msg, false);
-                return;
-            }
+            Ok(None) => {}
             Ok(Some(_)) => {
                 set_toast(ui, st, &format!("Stol {} band. Joriy buyurtmani to'lang yoki bo'sh stolni tanlang", table.label), true);
                 return;
@@ -501,32 +804,46 @@ fn choose_table(ui: &MainWindow, st: &mut AppState, table_id: &str) {
                 return;
             }
         }
+        // Boshqa slotdagi stol saqlanib, o'sha slotdan ajraladi (faol chekka tegilmaydi).
+        if let Some(b) = &current {
+            if let Err(err) = detach_and_clear(st) {
+                set_toast(ui, st, &format!("Stol {} saqlanmadi: {err}", b.table_label), true);
+                refresh_cart_ui(ui, st);
+                return;
+            }
+        }
+        set_bound(Some(Binding::new(st.active_slot, &table.id, &table.label)));
+        crate::callbacks::cafe::set_dine_in(ui);
+        g.set_open(false);
+        refresh_cart_ui(ui, st);
+        let msg = format!("Buyurtma Stol {} ga biriktirildi", table.label);
+        set_toast(ui, st, &msg, false);
+        return;
+    }
+    if let Some(b) = &current {
+        // Avvalgi stol saqlanadi, uning savati bo'shatiladi (faol chek bo'sh yoki o'sha stolning o'zi).
+        if let Err(err) = detach_and_clear(st) {
+            set_toast(ui, st, &format!("Stol {} saqlanmadi: {err}", b.table_label), true);
+            refresh_cart_ui(ui, st);
+            return;
+        }
     }
 
+    let slot = st.active_slot;
     match st.db.cafe_open_order_for_table(&table.id) {
         Ok(Some(order)) => {
-            let skipped = load_order_into_cart(st, &order);
-            let notes = crate::callbacks::cafe::slot_notes(st.active_slot);
-            let sig = cart_sig(st.active_cart(), &notes);
-            set_bound(Some(Binding {
-                slot: st.active_slot,
-                table_id: table.id.clone(),
-                table_label: table.label.clone(),
-                order_id: Some(order.id.clone()),
-                // O'chirilgan mahsulot bo'lsa keyingi o'zgarishda bazadan ham tushadi.
-                last_sig: Some(sig),
-            }));
+            let skipped = load_order_into_slot(st, slot, &order);
+            let notes = crate::callbacks::cafe::slot_notes(slot);
+            let mut b = Binding::new(slot, &table.id, &table.label);
+            b.adopt(&order);
+            // O'chirilgan mahsulot bo'lsa keyingi o'zgarishda bazadan ham tushadi.
+            b.last_sig = st.carts.get(slot).map(|c| cart_sig(c, &notes));
+            set_bound(Some(b));
             if skipped > 0 {
                 set_toast(ui, st, &format!("Stol {}: {skipped} ta taom menyudan o'chirilgan, savatga qo'shilmadi", table.label), true);
             }
         }
-        Ok(None) => set_bound(Some(Binding {
-            slot: st.active_slot,
-            table_id: table.id.clone(),
-            table_label: table.label.clone(),
-            order_id: None,
-            last_sig: None,
-        })),
+        Ok(None) => set_bound(Some(Binding::new(slot, &table.id, &table.label))),
         Err(err) => {
             set_toast(ui, st, &format!("Stol buyurtmasini o'qib bo'lmadi: {err}"), true);
             return;
@@ -708,61 +1025,63 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 return;
             }
         };
-        // Chop etishdan OLDINGI surat: faqat shu chiqqan miqdor "yuborildi" deb yoziladi.
-        let snapshot: Vec<(String, bool, i64)> =
-            unsent_lines(&order).iter().map(|(l, q)| (l.product_id.clone(), l.sold_as_pack, *q)).collect();
-        if snapshot.is_empty() {
+        // Faqat tezkor oldindan tekshiruv: haqiqiy surat (nima yuborilmagan) fon oqimida, umumiy oshxona qulfi
+        // ICHIDA olinadi, chop etiladi va "yuborildi" deb yoziladi — telefon bilan bir vaqtda ikki marta chiqmaydi.
+        if unsent_lines(&order).is_empty() {
             set_toast(&ui, &mut st, "Oshxonaga yangi taom yo'q", false);
             return;
         }
-        let extra = any_sent(&order);
-        let round = match st.db.cafe_open_order_kitchen_round(&order) {
-            Ok(r) => r,
+        let to_kitchen = match st.db.cafe_open_order_kitchen_round(&order) {
+            Ok(r) => crate::cafe::kitchen::has_kitchen_lines(&r),
             Err(err) => {
                 set_toast(&ui, &mut st, &format!("Oshxona chekini tayyorlab bo'lmadi: {err}"), true);
                 return;
             }
         };
         let label = order.table_label.clone();
-        if !crate::cafe::kitchen::has_kitchen_lines(&round) {
-            // Faqat ichimliklar: chek kerak emas, lekin keyingi bosqichda qayta chiqmasin.
-            if let Err(err) = st.db.cafe_open_order_add_sent(&order_id, &snapshot) {
-                tracing::warn!(error = %err, "Yuborilgan miqdorni yozib bo'lmadi");
-            }
-            set_toast(&ui, &mut st, "Bu bosqichda oshxonaga taom yo'q (faqat ichimlik)", false);
-            return;
-        }
         g.set_sending(true);
-        set_toast(&ui, &mut st, &format!("Stol {label}: oshxonaga yuborilmoqda..."), false);
+        if to_kitchen {
+            set_toast(&ui, &mut st, &format!("Stol {label}: oshxonaga yuborilmoqda..."), false);
+        }
+        // Shu paytdan bosqich yozilguncha bu stolni to'lab bo'lmaydi (`checkout_blocked`).
+        let flight = RoundInFlight::begin(&order_id);
         let db = st.db.clone();
         let cashier = st.actor_name();
         let ui_weak = ui.as_weak();
         std::thread::spawn(move || {
-            let res = crate::cafe::kitchen::print_kitchen_round(&db, &f, &round, extra, &cashier);
-            let mut record_err = None;
-            if res.sent_to_hardware {
-                if let Err(err) = db.cafe_open_order_add_sent(&order_id, &snapshot) {
-                    record_err = Some(err.to_string());
-                }
-            }
+            let res = crate::cafe::kitchen::send_open_order_round(&db, &f, &order_id, &cashier);
+            drop(flight);
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 ui.global::<CafeTablesState>().set_sending(false);
                 let cg = ui.global::<CafeState>();
-                let (is_err, text) = if res.sent_to_hardware {
-                    cg.set_kitchen_error("".into());
-                    match record_err {
-                        None => (false, format!("Stol {label}: oshxonaga chop etildi")),
-                        Some(e) => (true, format!("Stol {label}: chek chiqdi, lekin belgilanmadi: {e}")),
+                let (is_err, text) = match res {
+                    RoundResult::Printed { record_err: None } => {
+                        cg.set_kitchen_error("".into());
+                        (false, format!("Stol {label}: oshxonaga chop etildi"))
                     }
-                } else {
-                    cg.set_kitchen_error(format!("Oshxona printeri: xato (Stol {label})").into());
-                    (true, format!("Stol {label}: oshxona cheki chiqmadi ({}). Qayta yuboring", res.message))
+                    RoundResult::Printed { record_err: Some(e) } => {
+                        cg.set_kitchen_error("".into());
+                        (true, format!("Stol {label}: chek chiqdi, lekin belgilanmadi: {e}"))
+                    }
+                    RoundResult::DrinksOnly => (false, "Bu bosqichda oshxonaga taom yo'q (faqat ichimlik)".to_string()),
+                    RoundResult::Nothing => (false, format!("Stol {label}: oshxonaga yangi taom yo'q")),
+                    RoundResult::NotConfigured => {
+                        (true, "Oshxona printeri sozlanmagan (Ombor > Sozlamalar > Biznes turi)".to_string())
+                    }
+                    RoundResult::Failed(message) => {
+                        cg.set_kitchen_error(format!("Oshxona printeri: xato (Stol {label})").into());
+                        (true, format!("Stol {label}: oshxona cheki chiqmadi ({message}). Qayta yuboring"))
+                    }
                 };
                 ui.set_toast_is_error(is_err);
                 ui.set_toast_message(text.into());
             });
         });
+        if !to_kitchen {
+            // Faqat ichimliklar: chek chiqmaydi (fon oqimi faqat "yuborildi" deb yozadi), kassir stolda qoladi.
+            return;
+        }
         // Stol saqlangan: savat bo'shaydi, keyingi stol uchun xarita ochiladi.
         if let Err(err) = detach_and_clear(&mut st) {
             tracing::warn!(error = %err, "Stoldan chiqishda saqlab bo'lmadi");
@@ -909,10 +1228,56 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cafe::waiter::{WaiterAppend, WaiterLineInput};
+    use crate::db::products::UpsertProductInput;
+
+    fn product(db: &Database, name: &str, barcode: &str) -> crate::db::products::Product {
+        db.upsert_product(UpsertProductInput {
+            id: None,
+            name: name.into(),
+            barcode: barcode.into(),
+            pack_barcode: None,
+            category: "Taomlar".into(),
+            pack_qty: 1,
+            stock_qty: 50,
+            min_stock_qty: 0,
+            cost_price: 10_000,
+            sale_price: 20_000,
+            pack_sale_price: None,
+            is_marked: false,
+        })
+        .expect("product")
+    }
+
+    fn cl(p: &crate::db::products::Product, qty: i64) -> CartLine {
+        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None }
+    }
+
+    fn table(db: &Database, label: &str) -> crate::cafe::open_orders::CafeTable {
+        db.cafe_table_upsert(&CafeTableInput { label: label.into(), seats: 4, ..Default::default() }).expect("table")
+    }
+
+    fn phone(db: &Database, table_id: &str, request: &str, lines: &[(&str, i64, &str)]) {
+        db.cafe_waiter_append(&WaiterAppend {
+            client_request_id: request.into(),
+            table_id: table_id.into(),
+            waiter: "Ofitsiant".into(),
+            lines: lines
+                .iter()
+                .map(|(pid, qty, note)| WaiterLineInput { product_id: pid.to_string(), qty: *qty, note: note.to_string() })
+                .collect(),
+            ..Default::default()
+        })
+        .expect("phone order");
+    }
+
+    fn t(pid: &str, qty: i64) -> LineT {
+        (pid.to_string(), false, qty)
+    }
 
     #[test]
     fn slot_hooks_follow_the_bound_receipt() {
-        let b = |slot| Binding { slot, table_id: "t".into(), table_label: "5".into(), order_id: None, last_sig: None };
+        let b = |slot| Binding::new(slot, "t", "5");
         set_bound(Some(b(2)));
         on_slot_closed(0, 3);
         assert_eq!(bound().map(|x| x.slot), Some(1), "an earlier receipt closed: the binding shifts left");
@@ -924,5 +1289,128 @@ mod tests {
         set_bound(Some(b(1)));
         forget_all();
         assert!(bound().is_none());
+    }
+
+    #[test]
+    fn a_slot_bound_to_an_open_order_is_not_persisted_as_a_held_receipt() {
+        T.with(|x| x.borrow_mut().enabled = true);
+        set_bound(Some(Binding::new(1, "t", "5")));
+        assert_eq!(open_order_slot(), None, "no order yet: the walk-in receipt is still persisted");
+        let mut b = Binding::new(1, "t", "5");
+        b.order_id = Some("o".into());
+        set_bound(Some(b));
+        assert_eq!(open_order_slot(), Some(1), "the open order lives in SQLite: not a held receipt");
+        T.with(|x| x.borrow_mut().enabled = false);
+        assert_eq!(open_order_slot(), None, "module off: inert");
+        forget_all();
+    }
+
+    #[test]
+    fn merge_keeps_phone_lines_and_the_cashiers_unsaved_change() {
+        // phone added a cola; the cashier (unsaved) went from 2 to 3 lavash
+        let base: HashMap<Key, i64> = [(("L".to_string(), false), 2)].into_iter().collect();
+        let merged = merge_lines(&[t("L", 2), t("C", 1)], &base, &[t("L", 3)]);
+        assert_eq!(merged, vec![t("L", 3), t("C", 1)]);
+        // the cashier removed the hot-dog; the phone's cola stays
+        let base: HashMap<Key, i64> = [(("L".to_string(), false), 2), (("H".to_string(), false), 1)].into_iter().collect();
+        let merged = merge_lines(&[t("L", 2), t("H", 1), t("C", 1)], &base, &[t("L", 2)]);
+        assert_eq!(merged, vec![t("L", 2), t("C", 1)]);
+        // a reduction comes off the first (the till's) line, the phone's own line (with its note) stays
+        let base: HashMap<Key, i64> = [(("L".to_string(), false), 2)].into_iter().collect();
+        let merged = merge_lines(&[t("L", 2), t("L", 1)], &base, &[t("L", 1)]);
+        assert_eq!(merged, vec![t("L", 1), t("L", 1)]);
+        // nothing local: exactly the stored lines
+        let merged = merge_lines(&[t("L", 2), t("C", 1)], &HashMap::new(), &[]);
+        assert_eq!(merged, vec![t("L", 2), t("C", 1)]);
+    }
+
+    #[test]
+    fn a_stale_cart_never_deletes_phone_dishes() {
+        let db = Database::open_in_memory().expect("db");
+        let tb = table(&db, "5");
+        let lavash = product(&db, "Lavash", "4780000002001");
+        let cola = product(&db, "Cola", "4780000002002");
+        let none: HashMap<String, String> = HashMap::new();
+
+        // the kassa opens the table with 2 lavash
+        let (b, conflict) = save_cart(&db, "Ali", Binding::new(0, &tb.id, &tb.label), &[cl(&lavash, 2)], &none).expect("save");
+        assert!(!conflict);
+        let order_id = b.order_id.clone().expect("order opened");
+        // a waiter phone adds a cola
+        phone(&db, &tb.id, "r1", &[(cola.id.as_str(), 1, "")]);
+
+        // the cashier adds a lavash on the stale cart: refused, the cola stays in the database
+        let cart = vec![cl(&lavash, 3)];
+        let (b2, conflict) = save_cart(&db, "Ali", b.clone(), &cart, &none).expect("save");
+        assert!(conflict);
+        let stored = db.cafe_open_order(&order_id).expect("read").expect("order");
+        assert_eq!(order_tuples(&stored), vec![t(&lavash.id, 2), t(&cola.id, 1)]);
+
+        // merged: the stored lines + the cashier's unsaved +1 lavash
+        let r = reconcile_cart(&db, &b2, &cart, &none).expect("reconcile").expect("changed");
+        assert!(r.changed);
+        assert_eq!(cart_tuples(&r.cart), vec![t(&lavash.id, 3), t(&cola.id, 1)]);
+        assert_eq!(r.binding.last_sig, None, "the cashier's +1 still has to be written");
+        let (b3, conflict) = save_cart(&db, "Ali", r.binding, &r.cart, &r.notes).expect("save");
+        assert!(!conflict);
+        let stored = db.cafe_open_order(&order_id).expect("read").expect("order");
+        assert_eq!(order_tuples(&stored), vec![t(&lavash.id, 3), t(&cola.id, 1)]);
+        // nothing changed since: no reload
+        assert!(reconcile_cart(&db, &b3, &r.cart, &r.notes).expect("reconcile").is_none());
+
+        // the kitchen marking a round sent does not count as a change
+        db.cafe_open_order_add_sent(&order_id, &[(lavash.id.clone(), false, 3)]).expect("sent");
+        assert!(reconcile_cart(&db, &b3, &r.cart, &r.notes).expect("reconcile").is_none());
+    }
+
+    #[test]
+    fn a_phone_order_on_a_chosen_table_joins_the_walk_in_cart() {
+        let db = Database::open_in_memory().expect("db");
+        let tb = table(&db, "6");
+        let lavash = product(&db, "Lavash", "4780000002011");
+        let cola = product(&db, "Cola", "4780000002012");
+        let none: HashMap<String, String> = HashMap::new();
+        // the table was chosen for a walk-in cart (no order yet), then a phone opened the order on it
+        let b = Binding::new(0, &tb.id, &tb.label);
+        phone(&db, &tb.id, "r2", &[(cola.id.as_str(), 2, "")]);
+        let r = reconcile_cart(&db, &b, &[cl(&lavash, 1)], &none).expect("reconcile").expect("changed");
+        assert_eq!(cart_tuples(&r.cart), vec![t(&cola.id, 2), t(&lavash.id, 1)]);
+        assert!(r.binding.order_id.is_some() && r.binding.last_sig.is_none());
+        let (_, conflict) = save_cart(&db, "Ali", r.binding, &r.cart, &r.notes).expect("save");
+        assert!(!conflict);
+        let stored = db.cafe_open_order_for_table(&tb.id).expect("read").expect("order");
+        assert_eq!(order_tuples(&stored), vec![t(&cola.id, 2), t(&lavash.id, 1)]);
+    }
+
+    #[test]
+    fn per_line_phone_notes_survive_a_save_until_the_cashier_edits_the_note() {
+        let db = Database::open_in_memory().expect("db");
+        let tb = table(&db, "7");
+        let lavash = product(&db, "Lavash", "4780000002021");
+        let cola = product(&db, "Cola", "4780000002022");
+        phone(&db, &tb.id, "r3", &[(lavash.id.as_str(), 1, "piyozsiz"), (lavash.id.as_str(), 1, "achchiq"), (lavash.id.as_str(), 1, "")]);
+        let r = reconcile_cart(&db, &Binding::new(0, &tb.id, &tb.label), &[], &HashMap::new())
+            .expect("reconcile")
+            .expect("loaded");
+        assert_eq!(r.cart.len(), 3, "separate lines stay separate in the cart");
+        assert_eq!(r.notes.get(&lavash.id).map(String::as_str), Some("piyozsiz; achchiq"), "one note per product: joined");
+
+        // the cashier adds a cola without touching the note: every lavash line keeps its own note
+        let mut cart = r.cart.clone();
+        cart.push(cl(&cola, 1));
+        let (b, conflict) = save_cart(&db, "Ali", r.binding, &cart, &r.notes).expect("save");
+        assert!(!conflict);
+        let stored = db.cafe_open_order_for_table(&tb.id).expect("read").expect("order");
+        let notes: Vec<&str> = stored.lines.iter().map(|l| l.note.as_str()).collect();
+        assert_eq!(notes, vec!["piyozsiz", "achchiq", "", ""]);
+
+        // the cashier rewrites the note: it goes to every lavash line
+        let mut edited = r.notes.clone();
+        edited.insert(lavash.id.clone(), "hammasi achchiq".into());
+        let (_, conflict) = save_cart(&db, "Ali", b, &cart, &edited).expect("save");
+        assert!(!conflict);
+        let stored = db.cafe_open_order_for_table(&tb.id).expect("read").expect("order");
+        let notes: Vec<&str> = stored.lines.iter().map(|l| l.note.as_str()).collect();
+        assert_eq!(notes, vec!["hammasi achchiq", "hammasi achchiq", "hammasi achchiq", ""]);
     }
 }

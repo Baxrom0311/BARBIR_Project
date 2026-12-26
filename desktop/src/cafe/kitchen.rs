@@ -226,3 +226,108 @@ pub fn print_kitchen_round(db: &Database, features: &CafeFeatures, order: &CafeO
     };
     crate::hardware::printer::send_raw_to_named_printer(printer, &bytes)
 }
+
+// ------------------------------------------------------------------ unpaid table rounds (kassa + waiter phones)
+
+/// One unpaid table round at a time, from the kassa's "Oshxonaga yuborish" AND the waiter phones: the unsent
+/// snapshot is taken, printed and recorded as sent while this lock is held, so two senders can never print the
+/// same line twice.
+static KITCHEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Open orders with a kitchen round printing right now (one entry per sender). Paying such a table is refused
+/// until the round is recorded, otherwise the paid ticket would print the same dishes again.
+static IN_FLIGHT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Marks an open order "round in flight" until dropped. Create it BEFORE handing the work to a background thread,
+/// so a payment tapped right after "Oshxonaga yuborish" is already refused.
+pub struct RoundInFlight {
+    order_id: String,
+}
+
+impl RoundInFlight {
+    pub fn begin(order_id: &str) -> Self {
+        let mut v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        v.push(order_id.to_string());
+        RoundInFlight { order_id: order_id.to_string() }
+    }
+}
+
+impl Drop for RoundInFlight {
+    fn drop(&mut self) {
+        let mut v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = v.iter().position(|id| id == &self.order_id) {
+            v.remove(i);
+        }
+    }
+}
+
+/// True while a kitchen round of this open order is printing (kassa or phone).
+pub fn round_in_flight(order_id: &str) -> bool {
+    let v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    v.iter().any(|id| id == order_id)
+}
+
+/// Result of [`send_open_order_round`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoundResult {
+    /// The order is not open any more, or every line was already sent.
+    Nothing,
+    /// No kitchen printer configured: nothing printed, nothing recorded.
+    NotConfigured,
+    /// Drinks only: recorded as sent without a ticket (the next round does not repeat them).
+    DrinksOnly,
+    /// The ticket went out. `record_err` = it printed but could not be recorded as sent.
+    Printed { record_err: Option<String> },
+    /// The ticket did not go out (or could not be prepared): nothing recorded, the caller may retry.
+    Failed(String),
+}
+
+/// Sends the unsent remainder of an open table order to the kitchen. The snapshot of what is unsent is taken
+/// INSIDE [`KITCHEN_LOCK`] (fresh from the database), printed, and recorded as sent before the lock is released,
+/// so a concurrent sender (another phone, the kassa) sees it as sent. Blocking (spooler I/O): call it from a
+/// background thread. Never panics.
+pub fn send_open_order_round(db: &Database, features: &CafeFeatures, order_id: &str, cashier: &str) -> RoundResult {
+    let _flight = RoundInFlight::begin(order_id);
+    let _guard = KITCHEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let order = match db.cafe_open_order(order_id) {
+        Ok(Some(o)) if o.status == super::open_orders::STATUS_OPEN => o,
+        Ok(_) => return RoundResult::Nothing,
+        Err(err) => return RoundResult::Failed(err.to_string()),
+    };
+    let snapshot: Vec<(String, bool, i64)> = super::open_orders::unsent_lines(&order)
+        .iter()
+        .map(|(l, q)| (l.product_id.clone(), l.sold_as_pack, *q))
+        .collect();
+    if snapshot.is_empty() {
+        return RoundResult::Nothing;
+    }
+    if !features.kitchen_printer || features.kitchen_printer_name.trim().is_empty() {
+        return RoundResult::NotConfigured;
+    }
+    let round = match db.cafe_open_order_kitchen_round(&order) {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::warn!(error = %err, order = %order_id, "Oshxona chekini tayyorlab bo'lmadi");
+            return RoundResult::Failed(err.to_string());
+        }
+    };
+    if !has_kitchen_lines(&round) {
+        if let Err(err) = db.cafe_open_order_add_sent(order_id, &snapshot) {
+            tracing::warn!(error = %err, order = %order_id, "Yuborilgan miqdorni yozib bo'lmadi");
+        }
+        return RoundResult::DrinksOnly;
+    }
+    let outcome = print_kitchen_round(db, features, &round, super::open_orders::any_sent(&order), cashier);
+    if !outcome.sent_to_hardware {
+        tracing::warn!(order = %order_id, message = %outcome.message, "Oshxona cheki chiqmadi");
+        return RoundResult::Failed(outcome.message);
+    }
+    let record_err = match db.cafe_open_order_add_sent(order_id, &snapshot) {
+        Ok(()) => None,
+        Err(err) => {
+            tracing::warn!(error = %err, order = %order_id, "Oshxona cheki chiqdi, lekin yuborilgan deb belgilanmadi");
+            Some(err.to_string())
+        }
+    };
+    RoundResult::Printed { record_err }
+}

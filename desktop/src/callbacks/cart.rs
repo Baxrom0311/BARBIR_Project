@@ -140,6 +140,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 let entered = st.active_slot;
                 st.held_at.remove(&entered);
                 st.last_scanned_idx = None;
+                // Kafe stollari: stolga bog'langan chekka qaytildi — telefon qo'shgan taomlar savatga birlashtiriladi.
+                crate::callbacks::cafe_tables::on_slot_entered(&ui, &mut st);
                 let adjusted = sync_carts_with_live_db(&mut st);
                 refresh_cart_ui(&ui, &st);
                 if adjusted {
