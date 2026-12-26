@@ -127,7 +127,8 @@ pub(crate) fn populate_receipt_preview(ui: &MainWindow, store_name: &str, store_
     let lines: Vec<ReceiptLineRow> = sale
         .items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(idx, item)| {
             let marking = item
                 .marking_code
                 .as_deref()
@@ -138,6 +139,7 @@ pub(crate) fn populate_receipt_preview(ui: &MainWindow, store_name: &str, store_
                 qty_price_text: item.qty_price_label().into(),
                 total_text: format_uzs(item.line_total).into(),
                 marking_text: marking.into(),
+                components: component_rows(sale, idx, &item.product_id),
             }
         })
         .collect();
@@ -173,6 +175,15 @@ pub(crate) fn populate_receipt_preview(ui: &MainWindow, store_name: &str, store_
     ui.set_receipt_is_refund(sale.is_refund);
     // Kafe: "BUYURTMA #N", buyurtma turi va "Xizmat haqi N%" (bosma chek bilan bir xil); do'kon chekida bo'sh.
     crate::callbacks::cafe::fill_receipt_preview(ui, Some(sale));
+}
+
+/// Combo components of sale item `idx` for an on-screen receipt (empty model for shops / other lines).
+pub(crate) fn component_rows(sale: &SaleRecord, idx: usize, product_id: &str) -> ModelRc<SharedString> {
+    let rows = crate::cafe::combos::screen_component_lines(crate::cafe::combos::sale_item_components(sale.cafe.as_ref(), idx, product_id));
+    if rows.is_empty() {
+        return ModelRc::default();
+    }
+    ModelRc::new(VecModel::from(rows.into_iter().map(SharedString::from).collect::<Vec<_>>()))
 }
 
 /// Called right after a sale: fiscalizes it (even if it is never printed), shows the receipt in the
@@ -304,36 +315,42 @@ pub(crate) fn populate_shift_report_preview(
             qty_price_text: format_tashkent_time(&shift.opened_at, false).into(),
             total_text: format!("{} chek", shift.total_sales_count).into(),
             marking_text: "".into(),
+            components: ModelRc::default(),
         },
         ReceiptLineRow {
             name: "Naqd sotuv".into(),
             qty_price_text: "Kassa naqd tushumi".into(),
             total_text: format!("{} so'm", format_uzs(shift.total_cash_sales)).into(),
             marking_text: "".into(),
+            components: ModelRc::default(),
         },
         ReceiptLineRow {
             name: "Karta / QR sotuv".into(),
             qty_price_text: "Terminal / o'tkazma".into(),
             total_text: format!("{} so'm", format_uzs(shift.total_card_sales)).into(),
             marking_text: "".into(),
+            components: ModelRc::default(),
         },
         ReceiptLineRow {
             name: "Nasiya (Qarzga sotuv)".into(),
             qty_price_text: "Mijozlar qarzi".into(),
             total_text: format!("{} so'm", format_uzs(shift.total_debt_sales)).into(),
             marking_text: "".into(),
+            components: ModelRc::default(),
         },
         ReceiptLineRow {
             name: "Vozvrat (Qaytarilgan)".into(),
             qty_price_text: "Chek qaytarishlar".into(),
             total_text: format!("-{} so'm", format_uzs(shift.total_refunds)).into(),
             marking_text: "".into(),
+            components: ModelRc::default(),
         },
         ReceiptLineRow {
             name: "Kassadagi kutilgan naqd".into(),
             qty_price_text: format!("Boshlang'ich: {}", format_uzs(shift.opening_cash)).into(),
             total_text: format!("{} so'm", format_uzs(shift.expected_cash)).into(),
             marking_text: "".into(),
+            components: ModelRc::default(),
         },
     ];
     if let Some(actual) = shift.actual_cash {
@@ -350,6 +367,7 @@ pub(crate) fn populate_shift_report_preview(
             qty_price_text: format!("Kassa farqi: {diff_str}").into(),
             total_text: format!("{} so'm", format_uzs(actual)).into(),
             marking_text: "".into(),
+            components: ModelRc::default(),
         });
     }
 

@@ -195,6 +195,33 @@ fn receipt_and_kitchen_lines() {
 }
 
 #[test]
+fn on_screen_receipt_components_match_the_printed_receipt_rule() {
+    let c = ComboComponentLine { product_id: "c".into(), name: "Cola".into(), qty: 2 };
+    let b = ComboComponentLine { product_id: "b".into(), name: "Burger".into(), qty: 1 };
+    assert_eq!(screen_component_lines(&[b.clone(), c.clone()]), vec!["   - Burger".to_string(), "   - Cola x2".to_string()]);
+    let combo = CafeOrderLine { product_id: "kombo".into(), name: "Kombo".into(), qty: 1, components: vec![b.clone(), c], ..Default::default() };
+    let plain = CafeOrderLine { product_id: "lavash".into(), name: "Lavash".into(), qty: 1, ..Default::default() };
+    let order = crate::cafe::orders::CafeOrderRecord {
+        id: "o".into(),
+        sale_id: "s".into(),
+        order_no: 1,
+        order_day: "2030-01-02".into(),
+        order_type: "takeaway".into(),
+        table_label: String::new(),
+        note: String::new(),
+        service_charge_uzs: 0,
+        kitchen_status: "pending".into(),
+        created_at: "2030-01-02T08:00:00Z".into(),
+        lines: vec![combo, plain],
+    };
+    assert_eq!(sale_item_components(Some(&order), 0, "kombo").len(), 2);
+    assert!(sale_item_components(Some(&order), 1, "lavash").is_empty());
+    assert!(sale_item_components(Some(&order), 0, "other").is_empty(), "different product at that position");
+    assert!(sale_item_components(Some(&order), 5, "kombo").is_empty());
+    assert!(sale_item_components(None, 0, "kombo").is_empty(), "shop sale");
+}
+
+#[test]
 fn new_fields_are_invisible_without_combos() {
     let meta = serde_json::to_value(CafeOrderMeta::default()).unwrap();
     assert!(meta.get("combos").is_none());

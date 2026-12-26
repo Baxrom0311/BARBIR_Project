@@ -782,11 +782,13 @@ pub(crate) fn fill_receipt_detail(ui: &MainWindow, state: &AppState, sale_id: &s
     let lines: Vec<ReceiptLineRow> = sale
         .items
         .iter()
-        .map(|item| ReceiptLineRow {
+        .enumerate()
+        .map(|(idx, item)| ReceiptLineRow {
             name: item.product_name.clone().into(),
             qty_price_text: item.qty_price_label().into(),
             total_text: format_uzs(item.line_total).into(),
             marking_text: SharedString::default(),
+            components: component_rows(&sale, idx, &item.product_id),
         })
         .collect();
     let discount = if sale.discount_uzs != 0 { format!("{} so'm", format_uzs(sale.discount_uzs.abs())) } else { String::new() };

@@ -150,6 +150,13 @@ export component ReceiptPaper inherits Rectangle {
                 font-weight: 600;
                 overflow: elide;
             }
+            // Cafe combo: components under the one priced line, unpriced (hardware/printer.rs).
+            for comp in item.components: Text {
+                text: comp;
+                color: #475569;
+                font-size: root.compact ? 9px : 11px;
+                overflow: elide;
+            }
         }
 
         Text {

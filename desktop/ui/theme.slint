@@ -151,6 +151,8 @@ export struct ReceiptLineRow {
     qty-price-text: string,
     total-text: string,
     marking-text: string,
+    // Cafe combo: its components ("   - Cola x2"), shown under the line unpriced like the printed receipt; [] otherwise.
+    components: [string],
 }
 
 // The receipt selected on the Cheklar / Vozvrat screens: header, lines and the payment split (empty text = not used).

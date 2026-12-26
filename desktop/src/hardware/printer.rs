@@ -115,10 +115,8 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
             push_ascii_line(&mut buf, &format!("   [Asl Belgisi: {short}]"));
         }
         // Cafe combo: its components under the one priced line, indented and unpriced (none for other lines).
-        if let Some(line) = sale.cafe.as_ref().and_then(|o| o.lines.get(idx)).filter(|l| l.product_id == item.product_id) {
-            for c in &line.components {
-                push_ascii_line(&mut buf, &crate::cafe::combos::receipt_component_line(c));
-            }
+        for c in crate::cafe::combos::sale_item_components(sale.cafe.as_ref(), idx, &item.product_id) {
+            push_ascii_line(&mut buf, &crate::cafe::combos::receipt_component_line(c));
         }
     }
 

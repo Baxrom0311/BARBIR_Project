@@ -279,6 +279,25 @@ pub fn kitchen_component_line(c: &ComboComponentLine, combo_qty: i64) -> String 
     format!("      - {} x{}", c.name.trim(), c.qty.max(1).saturating_mul(combo_qty.max(0)))
 }
 
+/// The combo components of sale item `index` (product `product_id`): the cafe order line at the same position when it
+/// is the same product (the printed receipt's rule), else nothing. Empty for shops and non-combo lines.
+pub fn sale_item_components<'a>(
+    order: Option<&'a super::orders::CafeOrderRecord>,
+    index: usize,
+    product_id: &str,
+) -> &'a [ComboComponentLine] {
+    order
+        .and_then(|o| o.lines.get(index))
+        .filter(|l| l.product_id == product_id)
+        .map(|l| l.components.as_slice())
+        .unwrap_or(&[])
+}
+
+/// On-screen receipt texts of the components (receipt preview, "Cheklar" panel): the printed line, less indented.
+pub fn screen_component_lines(components: &[ComboComponentLine]) -> Vec<String> {
+    components.iter().map(|c| format!("   {}", receipt_component_line(c).trim_start())).collect()
+}
+
 /// Picker radio rule: tapping choice `choice_idx` of slot `slot` sets the pick of that slot. Sold-out swaps can not
 /// be picked (the default always can: the till still sells it, checkout decides on stock).
 pub fn pick_choice(def: &ComboDef, picks: &mut Vec<ComboSlotPick>, slot_idx: usize, choice_idx: usize, available: impl Fn(&ComboChoice) -> bool) -> Result<(), String> {
