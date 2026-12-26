@@ -12,6 +12,7 @@ import '../stocktake/stocktake_screen.dart';
 import 'delivery_session_screen.dart';
 import 'product_form_sheet.dart';
 import 'quick_price_sheet.dart';
+import 'reorder_screen.dart';
 import 'quick_intake_sheet.dart';
 import 'receipt/receipt_entry_screen.dart';
 import 'writeoff_sheet.dart';
@@ -108,6 +109,15 @@ class WarehouseScreenState extends State<WarehouseScreen> {
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
         ),
         actions: [
+          IconButton(
+            tooltip: "Buyurtma ro'yxati",
+            icon: const Icon(Icons.shopping_cart_checkout, size: 22),
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => ReorderScreen(controller: c),
+              ),
+            ),
+          ),
           IconButton(
             tooltip: 'Inventarizatsiya',
             icon: Badge(
