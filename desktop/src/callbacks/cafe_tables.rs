@@ -24,7 +24,7 @@ use crate::cafe::open_orders::{
 };
 use crate::cafe::{CafeFeatures, CafeOrderMeta};
 use crate::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MODE_NORMAL: i32 = 0;
 const MODE_MOVE: i32 = 1;
@@ -383,7 +383,9 @@ fn reconcile_cart(
     }
     let local = cart_tuples(cart);
     let local_changed = qty_map(&local) != binding.base;
-    let merged = merge_lines(&order_tuples(&order), &binding.base, &local);
+    // Variant (`+ `) qatorlari o'z taomidan keyin qolsin.
+    let mods = db.cafe_modifier_product_ids().unwrap_or_default();
+    let merged = merge_lines(&order_tuples(&order), &binding.base, &local, &mods);
     let (db_notes, _) = order_notes(&order);
     let mut notes: HashMap<String, String> = db_notes.into_iter().filter(|(_, n)| !n.is_empty()).collect();
     let mut notes_changed = false;
@@ -470,10 +472,42 @@ fn cart_inputs(b: &Binding, cart: &[CartLine], notes: &HashMap<String, String>) 
     out
 }
 
-/// Bazadagi qatorlar + kassaning o'zgarishi (`local - base`, kalit bo'yicha). Qo'shilgan miqdor shu kalitning
-/// birinchi qatoriga (yo'q bo'lsa oxiriga yangi qator), kamaytirilgani birinchi qatorlardan olinadi. Telefon
-/// qo'shgan qatorlar (o'z izohi bilan) shu bilan saqlanib qoladi.
-fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT]) -> Vec<LineT> {
+/// Indeks: `start` dan boshlangan guruhning ("taom + uning `+ ` variant qatorlari") oxirgi qatoridan keyingisi.
+/// `start` dan keyingi ketma-ket modifikator qatorlari shu guruhga tegishli.
+fn group_end(lines: &[LineT], start: usize, mods: &HashSet<String>) -> usize {
+    let mut end = start.saturating_add(1);
+    while end < lines.len() && mods.contains(&lines[end].0) {
+        end += 1;
+    }
+    end
+}
+
+/// `lines` dagi `key` taom qatorining (variant emas) `nth`-uchrashuvi; shuncha bo'lmasa birinchisi.
+fn find_dish(lines: &[LineT], key: &Key, nth: usize, mods: &HashSet<String>) -> Option<usize> {
+    let hits: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !mods.contains(&l.0) && l.0 == key.0 && l.1 == key.1)
+        .map(|(i, _)| i)
+        .collect();
+    hits.get(nth).or(hits.first()).copied()
+}
+
+/// `qty` ni `key` ning birinchi qatoriga qo'shadi, yo'q bo'lsa oxiriga yangi qator.
+fn add_to_first(out: &mut Vec<LineT>, key: &Key, qty: i64) {
+    match out.iter().position(|l| l.0 == key.0 && l.1 == key.1) {
+        Some(i) => out[i].2 = out[i].2.saturating_add(qty),
+        None => out.push((key.0.clone(), key.1, qty)),
+    }
+}
+
+/// Bazadagi qatorlar + kassaning o'zgarishi (`local - base`, kalit bo'yicha). Kamaytirilgani birinchi qatorlardan
+/// olinadi. Qo'shilgani (har kalitning savatdagi OXIRGI qatorlariga tegishli deb olinadi — yangi qatorlar oxiriga
+/// qo'shiladi) savat guruhlari bo'yicha joylanadi: guruh = taom + undan keyingi ketma-ket modifikator (`mods`)
+/// qatorlari. Butunlay yangi taom variantlari bilan bitta blok bo'lib oxiriga qo'shiladi; variantsiz yangi taom
+/// shu taomning variantsiz qatoriga (yo'q bo'lsa oxiriga); mavjud taomga qo'shilgan variant shu taom guruhining
+/// oxiriga (taom topilmasa oxiriga). Telefon qo'shgan qatorlar (o'z izohi bilan) shu bilan saqlanib qoladi.
+fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT], mods: &HashSet<String>) -> Vec<LineT> {
     let local_map = qty_map(local);
     let mut keys: Vec<Key> = Vec::new();
     for (pid, as_pack, _) in local {
@@ -486,13 +520,11 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT]) ->
     rest.sort();
     keys.extend(rest);
     let mut out: Vec<LineT> = db_lines.iter().filter(|l| l.2 > 0).cloned().collect();
+    let mut surplus: HashMap<Key, i64> = HashMap::new();
     for k in keys {
         let delta = local_map.get(&k).copied().unwrap_or(0) - base.get(&k).copied().unwrap_or(0);
         if delta > 0 {
-            match out.iter().position(|l| l.0 == k.0 && l.1 == k.1) {
-                Some(i) => out[i].2 = out[i].2.saturating_add(delta),
-                None => out.push((k.0.clone(), k.1, delta)),
-            }
+            surplus.insert(k, delta);
         } else if delta < 0 {
             let mut left = -delta;
             while left > 0 {
@@ -505,6 +537,85 @@ fn merge_lines(db_lines: &[LineT], base: &HashMap<Key, i64>, local: &[LineT]) ->
                 }
             }
         }
+    }
+    if surplus.is_empty() {
+        return out;
+    }
+    // Har savat qatorining yangi (bazada yo'q) qismi: kalitning oxirgi qatorlaridan boshlab.
+    let mut fresh = vec![0i64; local.len()];
+    for (i, (pid, as_pack, qty)) in local.iter().enumerate().rev() {
+        if let Some(left) = surplus.get_mut(&(pid.clone(), *as_pack)) {
+            let take = (*qty).max(0).min(*left);
+            fresh[i] = take;
+            *left -= take;
+        }
+    }
+    let mut seen: HashMap<Key, usize> = HashMap::new();
+    let mut i = 0usize;
+    while i < local.len() {
+        let end = group_end(local, i, mods);
+        let head: Key = (local[i].0.clone(), local[i].1);
+        if mods.contains(&head.0) {
+            // Savat boshidagi taomsiz variantlar: bazadagi boshlang'ich taomsiz qatorlarga, aks holda oxiriga.
+            for j in i..end {
+                if fresh[j] <= 0 {
+                    continue;
+                }
+                let lead = out.iter().position(|l| !mods.contains(&l.0)).unwrap_or(out.len());
+                match (0..lead).find(|&y| out[y].0 == local[j].0 && out[y].1 == local[j].1) {
+                    Some(y) => out[y].2 = out[y].2.saturating_add(fresh[j]),
+                    None => out.push((local[j].0.clone(), local[j].1, fresh[j])),
+                }
+            }
+            i = end;
+            continue;
+        }
+        let nth = {
+            let n = seen.entry(head.clone()).or_insert(0);
+            let v = *n;
+            *n += 1;
+            v
+        };
+        let whole_new = fresh[i] > 0 && fresh[i] >= local[i].2;
+        let new_opts: Vec<usize> = (i + 1..end).filter(|&j| fresh[j] > 0).collect();
+        if whole_new && !new_opts.is_empty() {
+            // Yangi taom + variantlari — bitta blok.
+            out.push((head.0.clone(), head.1, fresh[i]));
+            for j in new_opts {
+                out.push((local[j].0.clone(), local[j].1, fresh[j]));
+            }
+        } else if whole_new {
+            let plain = (0..out.len()).find(|&x| {
+                !mods.contains(&out[x].0) && out[x].0 == head.0 && out[x].1 == head.1 && group_end(&out, x, mods) == x + 1
+            });
+            match plain {
+                Some(x) => out[x].2 = out[x].2.saturating_add(fresh[i]),
+                None => out.push((head.0.clone(), head.1, fresh[i])),
+            }
+        } else {
+            let dish = find_dish(&out, &head, nth, mods);
+            if fresh[i] > 0 {
+                match dish {
+                    Some(x) => out[x].2 = out[x].2.saturating_add(fresh[i]),
+                    None => add_to_first(&mut out, &head, fresh[i]),
+                }
+            }
+            for j in new_opts {
+                let qty = fresh[j];
+                match dish {
+                    Some(x) => {
+                        // Variant shu taomdan keyin qo'yiladi: taom indeksi o'zgarmaydi.
+                        let g_end = group_end(&out, x, mods);
+                        match (x + 1..g_end).find(|&y| out[y].0 == local[j].0 && out[y].1 == local[j].1) {
+                            Some(y) => out[y].2 = out[y].2.saturating_add(qty),
+                            None => out.insert(g_end, (local[j].0.clone(), local[j].1, qty)),
+                        }
+                    }
+                    None => out.push((local[j].0.clone(), local[j].1, qty)),
+                }
+            }
+        }
+        i = end;
     }
     out
 }
@@ -1309,18 +1420,66 @@ mod tests {
     fn merge_keeps_phone_lines_and_the_cashiers_unsaved_change() {
         // phone added a cola; the cashier (unsaved) went from 2 to 3 lavash
         let base: HashMap<Key, i64> = [(("L".to_string(), false), 2)].into_iter().collect();
-        let merged = merge_lines(&[t("L", 2), t("C", 1)], &base, &[t("L", 3)]);
+        let merged = merge_lines(&[t("L", 2), t("C", 1)], &base, &[t("L", 3)], &HashSet::new());
         assert_eq!(merged, vec![t("L", 3), t("C", 1)]);
         // the cashier removed the hot-dog; the phone's cola stays
         let base: HashMap<Key, i64> = [(("L".to_string(), false), 2), (("H".to_string(), false), 1)].into_iter().collect();
-        let merged = merge_lines(&[t("L", 2), t("H", 1), t("C", 1)], &base, &[t("L", 2)]);
+        let merged = merge_lines(&[t("L", 2), t("H", 1), t("C", 1)], &base, &[t("L", 2)], &HashSet::new());
         assert_eq!(merged, vec![t("L", 2), t("C", 1)]);
         // a reduction comes off the first (the till's) line, the phone's own line (with its note) stays
         let base: HashMap<Key, i64> = [(("L".to_string(), false), 2)].into_iter().collect();
-        let merged = merge_lines(&[t("L", 2), t("L", 1)], &base, &[t("L", 1)]);
+        let merged = merge_lines(&[t("L", 2), t("L", 1)], &base, &[t("L", 1)], &HashSet::new());
         assert_eq!(merged, vec![t("L", 1), t("L", 1)]);
         // nothing local: exactly the stored lines
-        let merged = merge_lines(&[t("L", 2), t("C", 1)], &HashMap::new(), &[]);
+        let merged = merge_lines(&[t("L", 2), t("C", 1)], &HashMap::new(), &[], &HashSet::new());
+        assert_eq!(merged, vec![t("L", 2), t("C", 1)]);
+    }
+
+    fn base_of(lines: &[LineT]) -> HashMap<Key, i64> {
+        qty_map(lines)
+    }
+
+    fn mods(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_option_added_to_a_dish_on_the_order_stays_right_after_that_dish() {
+        let m = mods(&["Ch", "S"]);
+        // the order had a lavash, the phone added a cola; the cashier (unsaved) added cheese to the lavash
+        let merged = merge_lines(&[t("L", 1), t("C", 1)], &base_of(&[t("L", 1)]), &[t("L", 1), t("Ch", 1)], &m);
+        assert_eq!(merged, vec![t("L", 1), t("Ch", 1), t("C", 1)]);
+        // an option on the SECOND lavash goes after that lavash's group
+        let stored = [t("L", 1), t("Ch", 1), t("L", 1), t("C", 1)];
+        let local = [t("L", 1), t("Ch", 1), t("L", 1), t("S", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..3]), &local, &m);
+        assert_eq!(merged, vec![t("L", 1), t("Ch", 1), t("L", 1), t("S", 1), t("C", 1)]);
+        // one more of an option the dish already has: same line
+        let stored = [t("L", 1), t("Ch", 1), t("C", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..2]), &[t("L", 1), t("Ch", 2)], &m);
+        assert_eq!(merged, vec![t("L", 1), t("Ch", 2), t("C", 1)]);
+        // the dish is gone from the stored order: the option goes to the end
+        let merged = merge_lines(&[t("C", 1)], &base_of(&[t("L", 1)]), &[t("L", 1), t("Ch", 1)], &m);
+        assert_eq!(merged, vec![t("C", 1), t("Ch", 1)]);
+    }
+
+    #[test]
+    fn a_new_dish_with_options_is_merged_as_one_group() {
+        let m = mods(&["Ch"]);
+        // a second lavash with cheese (new group) next to the stored plain lavash and the phone's cola
+        let merged = merge_lines(&[t("L", 1), t("C", 1)], &base_of(&[t("L", 1)]), &[t("L", 1), t("L", 1), t("Ch", 1)], &m);
+        assert_eq!(merged, vec![t("L", 1), t("C", 1), t("L", 1), t("Ch", 1)]);
+        // a plain lavash does not join the lavash-with-cheese line
+        let stored = [t("L", 1), t("Ch", 1), t("C", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..2]), &[t("L", 1), t("Ch", 1), t("L", 1)], &m);
+        assert_eq!(merged, vec![t("L", 1), t("Ch", 1), t("C", 1), t("L", 1)]);
+        // ...but joins a plain lavash line
+        let stored = [t("L", 1), t("Ch", 1), t("L", 2), t("C", 1)];
+        let local = [t("L", 1), t("Ch", 1), t("L", 2), t("L", 1)];
+        let merged = merge_lines(&stored, &base_of(&stored[..3]), &local, &m);
+        assert_eq!(merged, vec![t("L", 1), t("Ch", 1), t("L", 3), t("C", 1)]);
+        // no modifiers known: the old key-only merge
+        let merged = merge_lines(&[t("L", 1), t("C", 1)], &base_of(&[t("L", 1)]), &[t("L", 2)], &HashSet::new());
         assert_eq!(merged, vec![t("L", 2), t("C", 1)]);
     }
 

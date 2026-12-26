@@ -2190,6 +2190,7 @@ export component MainWindow inherits Window {
     // Built-in Instant 0ms POS Touch Keyboard + Numpad (works on 100% of inputs!)
     // Kafe / fast-food: "Biznes turi va modullar" (Ombor > Sozlamalar yoki birinchi ishga tushishda egasiga bir marta).
     if !root.splash-visible && (CafeState.setup-open || (CafeState.first-run && root.is-authenticated && root.is-owner-session)): CafeSetup {
+        keyboard-open: root.keyboard-open;
         request-keyboard => { root.keyboard-numeric = false; root.keyboard-open = true; }
     }
 

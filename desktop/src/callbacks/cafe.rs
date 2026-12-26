@@ -681,6 +681,9 @@ fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
     g.set_modules(ModelRc::new(VecModel::from(rows)));
 }
 
+/// Fiskal "Xizmat haqi" qatorining MXIK kodi saqlanadigan sozlama (`fiscal/queue.rs::SERVICE_MXIK_KEY` bilan bir xil).
+const SERVICE_MXIK_SETTING: &str = "cafe_service_mxik";
+
 /// Saqlangan sozlamalarni sozlash oynasiga yuklaydi.
 fn load_setup(ui: &MainWindow, db: &Database) {
     let f = features(db);
@@ -690,6 +693,15 @@ fn load_setup(ui: &MainWindow, db: &Database) {
     g.set_kitchen_printer_language(if f.kitchen_tspl() { "tspl" } else { "" }.into());
     g.set_service_pct(f.service_charge_pct.min(30) as i32);
     g.set_service_dine_in_only(f.service_charge_dine_in_only);
+    // Fiskal chekdagi "Xizmat haqi" qatorining MXIK kodi (`fiscal/queue.rs`). Standart kod yo'q.
+    let service_mxik = match db.get_setting(SERVICE_MXIK_SETTING) {
+        Ok(v) => v.unwrap_or_default(),
+        Err(err) => {
+            tracing::warn!(error = %err, "xizmat haqi MXIK sozlamasini o'qib bo'lmadi");
+            String::new()
+        }
+    };
+    g.set_service_mxik(service_mxik.trim().into());
     g.set_setup_status("".into());
     g.set_setup_status_error(false);
     render_draft(ui, &f);
@@ -984,6 +996,22 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         if f.is_cafe() && f.kitchen_printer && f.kitchen_printer_name.is_empty() {
             set_setup_status(&ui, "Oshxona printerining nomini kiriting yoki ro'yxatdan tanlang", true);
             return;
+        }
+        // Xizmat haqi MXIK: faqat xizmat haqi yoqilgan kafe/fast-food rejimida (maydon shunda ko'rinadi). Mahsulot
+        // MXIK'i bilan bir xil tekshiruv (17 ta raqam yoki bo'sh). Do'konda sozlamaga tegilmaydi.
+        if f.is_cafe() && f.service_charge_pct > 0 {
+            let typed = ui.global::<CafeState>().get_service_mxik();
+            let mxik = match crate::db::product_tax::ProductTax::parse(typed.as_str(), "", "") {
+                Ok(t) => t.mxik,
+                Err(err) => {
+                    set_setup_status(&ui, &err.to_string(), true);
+                    return;
+                }
+            };
+            if let Err(err) = st.db.set_setting(SERVICE_MXIK_SETTING, &mxik) {
+                set_setup_status(&ui, &err.to_string(), true);
+                return;
+            }
         }
         match f.save(&st.db) {
             Ok(()) => {
