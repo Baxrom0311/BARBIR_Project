@@ -53,6 +53,7 @@ var Tables = []Table{
 	{"inventory_audits", "id"},
 	{"inventory_audit_items", "id"},
 	{"shop_features", "shop_id"},
+	{"cafe_config", "kind, key"},
 	{"devices", "device_id"},
 	{"sync_events", "id"},
 	{"sync_log", "seq"},

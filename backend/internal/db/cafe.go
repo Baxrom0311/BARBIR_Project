@@ -70,6 +70,41 @@ func putShopFeatures(ctx context.Context, tx pgx.Tx, shop string, features json.
 	return err
 }
 
+// putCafeConfig stores one cafe configuration entity, last writer wins by updated_at (equal timestamps: the later
+// arrival applies). It reports false when a newer version is already stored (nothing changed).
+func putCafeConfig(ctx context.Context, tx pgx.Tx, shop string, c models.CafeConfig) (bool, error) {
+	var data *string
+	if !c.Deleted() {
+		s := string(c.Data)
+		data = &s
+	}
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO cafe_config (shop_id, kind, key, data, updated_at) VALUES ($1, $2, $3, $4::jsonb, $5)
+		ON CONFLICT (shop_id, kind, key) DO UPDATE SET data = EXCLUDED.data, updated_at = EXCLUDED.updated_at
+		WHERE EXCLUDED.updated_at >= cafe_config.updated_at
+	`, shop, c.Kind, c.Key, data, c.UpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// cafeConfigKey is the LocalStore map key of one entity.
+func cafeConfigKey(kind, key string) string { return kind + "\x00" + key }
+
+// putCafeConfigLocked is the JSON-store twin of putCafeConfig (caller holds l.mu).
+func (l *LocalStore) putCafeConfigLocked(c models.CafeConfig) bool {
+	k := cafeConfigKey(c.Kind, c.Key)
+	if old, ok := l.data.CafeConfig[k]; ok && old.UpdatedAt.After(c.UpdatedAt) {
+		return false
+	}
+	if l.data.CafeConfig == nil {
+		l.data.CafeConfig = make(map[string]models.CafeConfig)
+	}
+	l.data.CafeConfig[k] = c
+	return true
+}
+
 const cafeStatsSelect = `
 	SELECT COUNT(*),
 		COUNT(*) FILTER (WHERE o.order_type = 'dine_in'),

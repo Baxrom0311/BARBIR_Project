@@ -1,5 +1,6 @@
-//! Phase 2 (T): tables ("Stollar") and open, still unpaid table orders. Local only for now (no sync events): an open
-//! order lives in SQLite so it survives an app restart, and becomes an ordinary sale when it is paid
+//! Phase 2 (T): tables ("Stollar") and open, still unpaid table orders. The table map syncs (`cafe_config` `table`
+//! events, [`super::config_sync`]); open orders are local only (no sync events): an open order lives in SQLite so it
+//! survives an app restart, and becomes an ordinary sale when it is paid
 //! ([`super::orders::CafeOrderMeta::open_order_id`] marks it `paid` inside the checkout transaction).
 //!
 //! Kitchen rounds: "Oshxonaga yuborish" prints only the unsent remainder of every line (`qty - kitchen_sent_qty`) and
@@ -15,10 +16,10 @@ pub const STATUS_OPEN: &str = "open";
 pub const STATUS_PAID: &str = "paid";
 pub const STATUS_CANCELLED: &str = "cancelled";
 
-const MAX_LABEL_CHARS: usize = 20;
-const MAX_ZONE_CHARS: usize = 30;
+pub(crate) const MAX_LABEL_CHARS: usize = 20;
+pub(crate) const MAX_ZONE_CHARS: usize = 30;
 const MAX_NOTE_CHARS: usize = 200;
-const MAX_SEATS: i64 = 99;
+pub(crate) const MAX_SEATS: i64 = 99;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct CafeTable {
@@ -288,6 +289,7 @@ impl Database {
                 }
             };
             let table = active_table(&tx, &table_id)?;
+            super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_TABLE, &table_id)?;
             tx.commit()?;
             Ok(table)
         })
@@ -297,13 +299,16 @@ impl Database {
     /// removed: pay, move or cancel its order first.
     pub fn cafe_table_delete(&self, table_id: &str) -> DbResult<()> {
         self.with_conn(|conn| {
-            if open_order_id_of_table(conn, table_id)?.is_some() {
+            let tx = conn.transaction()?;
+            if open_order_id_of_table(&tx, table_id)?.is_some() {
                 return Err(DbError::Validation("Stol band: avval buyurtmani yoping yoki boshqa stolga ko'chiring".into()));
             }
-            let n = conn.execute("UPDATE cafe_tables SET is_active = 0 WHERE id = ?1 AND is_active = 1", params![table_id])?;
+            let n = tx.execute("UPDATE cafe_tables SET is_active = 0 WHERE id = ?1 AND is_active = 1", params![table_id])?;
             if n == 0 {
                 return Err(DbError::NotFound("Stol topilmadi".into()));
             }
+            super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_TABLE, table_id)?;
+            tx.commit()?;
             Ok(())
         })
     }

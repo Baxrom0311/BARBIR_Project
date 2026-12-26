@@ -18,6 +18,9 @@ const (
 	SectionSales     = "sales"
 	SectionShifts    = "shifts"
 	SectionCashOps   = "cash_ops"
+	// SectionCafeConfig: the shop's cafe configuration (menu tiles, modifier groups, dish links, recipes, tables),
+	// items shaped exactly like the cafe_config event payload, deletions included (data null).
+	SectionCafeConfig = "cafe_config"
 )
 
 const (
@@ -157,6 +160,17 @@ var snapshotSQL = map[string]string{
 				'kassa_no', kassa_no)::text
 			FROM customer_debt_txs WHERE shop_id = $1
 		) u WHERE (ord, id) > ($3::int, $4::text) ORDER BY ord, id LIMIT $5`,
+
+	// Cafe configuration in dependency order (tables, menu tiles, groups, dish links, recipes; then kind, key), so a
+	// client applying the stream in order never meets a link before its group. Items = cafe_config event payloads.
+	SectionCafeConfig: `
+		SELECT 0 AS ord, sk, j FROM (
+			SELECT ((CASE kind WHEN 'table' THEN '0' WHEN 'menu_item' THEN '1' WHEN 'modifier_group' THEN '2'
+				WHEN 'dish_modifiers' THEN '3' ELSE '4' END) || ':' || kind || ':' || key) COLLATE "C" AS sk,
+				jsonb_build_object('kind', kind, 'key', key, 'data', data,
+					'updated_at', to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))::text AS j
+			FROM cafe_config WHERE shop_id = $1 AND $2::int >= 0
+		) u WHERE (0, sk) > ($3::int, $4::text COLLATE "C") ORDER BY sk LIMIT $5`,
 
 	SectionSuppliers: `
 		SELECT ord, id, j FROM (

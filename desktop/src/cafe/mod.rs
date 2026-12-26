@@ -4,6 +4,7 @@
 // The UI wiring lands in a separate branch; until then some of the API has no caller.
 #![allow(dead_code)]
 
+pub mod config_sync;
 pub mod features;
 pub mod kitchen;
 pub mod menu;

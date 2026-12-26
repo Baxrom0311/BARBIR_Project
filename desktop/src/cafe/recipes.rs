@@ -10,8 +10,9 @@
 //! - a refund gives back exactly what its sale deducted (local `cafe_recipe_usage` rows) with reverse
 //!   `stock_adjust` events.
 //!
-//! Inert for shops and with the module off: no recipe rows are read, nothing changes. Recipes are local to this
-//! kassa (no sync event): another kassa only sees the resulting `stock_adjust` events.
+//! Inert for shops and with the module off: no recipe rows are read, nothing changes. Editing a recipe queues a
+//! `cafe_config` (`recipe`) event ([`super::config_sync`]) so every kassa of the shop holds the same recipes; the stock
+//! effects of a sale still travel only as `stock_adjust` events.
 //!
 //! Weighed dishes (sold by kg/litr) never use a recipe: a portion is one sale unit, which a gram amount is not.
 use crate::db::sales::SaleItemRecord;
@@ -392,7 +393,7 @@ impl Database {
         })
     }
 
-    /// Replaces the recipe of a dish (empty `lines` = no recipe). Local only: no sync event.
+    /// Replaces the recipe of a dish (empty `lines` = no recipe) and queues a `cafe_config` (`recipe`) event.
     pub fn cafe_set_recipe(&self, product_id: &str, lines: &[RecipeLineInput]) -> DbResult<()> {
         if lines.len() > MAX_INGREDIENTS {
             return Err(DbError::Validation(format!("Texnik kartada ko'pi bilan {MAX_INGREDIENTS} ta xomashyo bo'ladi")));
@@ -450,6 +451,7 @@ impl Database {
                     params![product_id, line.ingredient_id, line.qty_base],
                 )?;
             }
+            super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_RECIPE, product_id)?;
             tx.commit()?;
             Ok(())
         })

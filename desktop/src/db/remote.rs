@@ -424,6 +424,7 @@ fn own_event_missing(conn: &Connection, ev: &RemoteEvent) -> DbResult<bool> {
         "sale" => "sales",
         "stock_intake" => "stock_intakes",
         "writeoff" => "stock_writeoffs",
+        "cafe_config" => return crate::cafe::config_sync::own_missing(conn, &ev.payload),
         _ => return Ok(false),
     };
     let id = ev.entity_id.trim();
@@ -549,6 +550,7 @@ fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Va
         "staff_upsert" => super::staff::apply_staff_event(conn, &ev.payload),
         "handover_accept" => super::staff::apply_handover_event(conn, &ev.payload),
         "cafe_features" => crate::cafe::features::apply_remote(conn, &ev.payload),
+        "cafe_config" => crate::cafe::config_sync::apply_remote(conn, &ev.payload, defer),
         // shift_open / shift_close / cash_op are for the server and the phone; unknown types must never block the cursor.
         _ => Ok(RemoteOutcome::Ignored),
     }

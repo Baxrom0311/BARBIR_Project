@@ -145,3 +145,85 @@ func TestPostgresShopFeatures(t *testing.T) {
 		t.Fatalf("bad profile: %+v %v", eff, err)
 	}
 }
+
+func TestPostgresCafeConfigSync(t *testing.T) {
+	st, ctx := pgTestStore(t)
+	if _, err := st.pool.Exec(ctx, `TRUNCATE cafe_config`); err != nil {
+		t.Fatal(err)
+	}
+	cfg := func(id, kind, key, ts, data string) models.OutboxEvent {
+		return models.OutboxEvent{ID: id, EventType: "cafe_config", EntityID: kind + ":" + key, CreatedAt: ts,
+			Payload: json.RawMessage(`{"kind":"` + kind + `","key":"` + key + `","updated_at":"` + ts + `","data":` + data + `}`)}
+	}
+	push(t, st, ctx, "k1",
+		cfg("c1", "recipe", "dish", "2026-12-26T10:00:00Z", `{"product_id":"dish","lines":[{"ingredient_id":"meat","qty_base":150}]}`),
+		cfg("c2", "dish_modifiers", "dish", "2026-12-26T10:00:00Z", `{"product_id":"dish","group_ids":["g1"]}`),
+		cfg("c3", "modifier_group", "g1", "2026-12-26T10:00:00Z", `{"id":"g1","name":"Sous","options":[]}`),
+		cfg("c4", "menu_item", "dish", "2026-12-26T10:00:00Z", `{"product_id":"dish","tile_color":"#111111"}`),
+		cfg("c5", "table", "t1", "2026-12-26T10:00:00Z", `{"id":"t1","label":"5"}`),
+		cfg("c6", "menu_item", "dish", "2026-12-26T09:00:00Z", `{"product_id":"dish","tile_color":"#222222"}`), // stale
+		cfg("c7", "menu_item", "dish", "2026-12-26T15:30:00+05:00", `{"product_id":"dish","tile_color":"#333333"}`),
+		cfg("c8", "table", "t1", "2026-12-26T10:05:00Z", `null`),
+	)
+	// other shops never see it
+	push(t, st, WithShop(ctx, "shop-b"), "k9", cfg("b1", "table", "t1", "2026-12-26T11:00:00Z", `{"id":"t1","label":"B"}`))
+
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{cfg("bad", "wifi", "x", "2026-12-26T10:00:00Z", `null`)})
+	if err != nil || len(eff.RejectedIDs) != 1 {
+		t.Fatalf("bad kind: %+v %v", eff, err)
+	}
+
+	// the stale edit is not relayed
+	pull, err := st.PullEvents(ctx, "k2", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var relayed []string
+	for _, e := range pull.Events {
+		if e.EventType == "cafe_config" {
+			relayed = append(relayed, e.EventID)
+		}
+	}
+	if strings.Join(relayed, ",") != "c1,c2,c3,c4,c5,c7,c8" {
+		t.Fatalf("relayed = %v", relayed)
+	}
+
+	// the restore snapshot carries the current state, dependency ordered, deletions included
+	var items []map[string]any
+	cursor := ""
+	for {
+		page, err := st.Snapshot(ctx, SectionCafeConfig, 0, cursor, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range page.Items {
+			var m map[string]any
+			if err := json.Unmarshal(raw, &m); err != nil {
+				t.Fatal(err)
+			}
+			items = append(items, m)
+		}
+		if !page.More {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	var order []string
+	for _, m := range items {
+		order = append(order, m["kind"].(string)+":"+m["key"].(string))
+	}
+	if strings.Join(order, ",") != "table:t1,menu_item:dish,modifier_group:g1,dish_modifiers:dish,recipe:dish" {
+		t.Fatalf("snapshot order = %v", order)
+	}
+	if items[0]["data"] != nil || items[0]["updated_at"] != "2026-12-26T10:05:00.000000Z" {
+		t.Fatalf("table tombstone = %v", items[0])
+	}
+	if d, _ := items[1]["data"].(map[string]any); d["tile_color"] != "#333333" || items[1]["updated_at"] != "2026-12-26T10:30:00.000000Z" {
+		t.Fatalf("menu item = %v", items[1])
+	}
+	// shop-b has its own row
+	pageB, err := st.Snapshot(WithShop(ctx, "shop-b"), SectionCafeConfig, 0, "", 50)
+	if err != nil || len(pageB.Items) != 1 || !strings.Contains(string(pageB.Items[0]), `"label": "B"`) {
+		t.Fatalf("shop-b snapshot = %v %v", pageB, err)
+	}
+}

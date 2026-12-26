@@ -141,3 +141,53 @@ func TestLocalShopFeatures(t *testing.T) {
 		t.Fatalf("pull = %+v", r.Events)
 	}
 }
+
+func cafeConfigEv(id, kind, key, ts, data string) models.OutboxEvent {
+	return models.OutboxEvent{ID: id, EventType: "cafe_config", EntityID: kind + ":" + key, CreatedAt: ts,
+		Payload: json.RawMessage(`{"kind":"` + kind + `","key":"` + key + `","updated_at":"` + ts + `","data":` + data + `}`)}
+}
+
+func TestLocalCafeConfigLastWriterWins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cfg.json")
+	st, err := OpenLocal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		cafeConfigEv("c1", "menu_item", "p1", "2026-12-26T10:00:00Z", `{"tile_color":"#111111"}`),
+		cafeConfigEv("c2", "menu_item", "p1", "2026-12-26T09:00:00Z", `{"tile_color":"#222222"}`), // stale
+		cafeConfigEv("c3", "table", "t1", "2026-12-26T10:00:00Z", `{"label":"5"}`),
+		cafeConfigEv("c4", "table", "t1", "2026-12-26T10:05:00Z", `null`),
+		cafeConfigEv("bad", "wifi", "x", "2026-12-26T10:00:00Z", `null`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eff.AcceptedIDs) != 4 || len(eff.RejectedIDs) != 1 || eff.RejectedIDs[0] != "bad" {
+		t.Fatalf("accepted=%v rejected=%v", eff.AcceptedIDs, eff.RejectedIDs)
+	}
+	st2, err := OpenLocal(path) // persisted
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := st2.data.CafeConfig[cafeConfigKey("menu_item", "p1")]
+	if !strings.Contains(string(m.Data), "#111111") {
+		t.Fatalf("menu_item = %s", m.Data)
+	}
+	if tb := st2.data.CafeConfig[cafeConfigKey("table", "t1")]; !tb.Deleted() || !tb.UpdatedAt.Equal(time.Date(2026, 12, 26, 10, 5, 0, 0, time.UTC)) {
+		t.Fatalf("table tombstone = %+v", tb)
+	}
+	// the stale event is accepted but not relayed
+	pull, err := st2.PullEvents(ctx, "k2", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range pull.Events {
+		ids = append(ids, e.EventID)
+	}
+	if strings.Join(ids, ",") != "c1,c3,c4" {
+		t.Fatalf("relayed = %v", ids)
+	}
+}

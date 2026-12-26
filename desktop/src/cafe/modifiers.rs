@@ -2,7 +2,8 @@
 //! (price, stock or stockless, fiscal data, profit all work through the existing paths) that is hidden from the
 //! menu (`cafe_menu_items.is_visible = 0`). Groups of options are attached to dishes; tapping such a dish on the
 //! kassa opens a popup and the chosen options are added to the cart as ordinary lines (shown as `+ Pishloq`).
-//! Local only (no outbox event yet); inert for shops (tables stay empty, nothing reads them).
+//! Every change queues `cafe_config` events (`modifier_group`, `dish_modifiers`, `menu_item`, see
+//! [`super::config_sync`]) in its transaction; inert for shops (tables stay empty, nothing reads them).
 //! Contract: `docs/superpowers/specs/2026-12-26-cafe-phase2-design.md` ("M — Modifikatorlar").
 use crate::db::{format_uzs, new_id, Database, DbError, DbResult};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -380,6 +381,10 @@ impl Database {
                     params![pid],
                 )?;
             }
+            super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_MODIFIER_GROUP, &id)?;
+            for pid in &ids {
+                super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_MENU_ITEM, pid)?;
+            }
             tx.commit()?;
             Ok(id)
         })
@@ -389,11 +394,20 @@ impl Database {
     pub fn cafe_modifier_group_delete(&self, group_id: &str) -> DbResult<()> {
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
+            let dishes: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT product_id FROM cafe_product_modifier_groups WHERE group_id = ?1")?;
+                let rows = stmt.query_map(params![group_id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
             tx.execute("DELETE FROM cafe_product_modifier_groups WHERE group_id = ?1", params![group_id])?;
             tx.execute("DELETE FROM cafe_modifier_options WHERE group_id = ?1", params![group_id])?;
             let n = tx.execute("DELETE FROM cafe_modifier_groups WHERE id = ?1", params![group_id])?;
             if n == 0 {
                 return Err(DbError::NotFound(format!("Modifikator guruhi topilmadi: {group_id}")));
+            }
+            super::config_sync::enqueue_tx(&tx, super::config_sync::KIND_MODIFIER_GROUP, group_id, None)?;
+            for dish in &dishes {
+                super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_DISH_MODIFIERS, dish)?;
             }
             tx.commit()?;
             Ok(())
@@ -446,6 +460,7 @@ impl Database {
                 }
                 seen.push(gid);
             }
+            super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_DISH_MODIFIERS, product_id)?;
             tx.commit()?;
             Ok(())
         })
