@@ -4,6 +4,8 @@ import { UzPhoneInput } from "../components/uz_phone_input.slint";
 
 import { AnalyticsPeriodTab } from "analytics_period_tab.slint";
 import { SettingsTab } from "analytics_settings_tab.slint";
+import { CafeState } from "../cafe/cafe_state.slint";
+import { CafeAnalyticsTab, CafeAnalyticsState } from "../cafe/cafe_analytics_tab.slint";
 
 export component AnalyticsScreen inherits Rectangle {
     in property <bool> keyboard-open: false;
@@ -104,7 +106,13 @@ export component AnalyticsScreen inherits Rectangle {
         spacing: 8px;
 
         // SUB-TAB 2: ANALITIKA (100% OFFLINE SQLITE: BUGUN / HAFTALIK / OYLIK / BARCHASI + OYLIK ARXIV)
-        if root.sub-tab == 2: AnalyticsPeriodTab {
+        // Kafe rejimida "Kafe" tabi (CafeAnalyticsState.open); do'konda CafeState.active = false -> hech narsa o'zgarmaydi.
+        if root.sub-tab == 2 && CafeState.active && CafeAnalyticsState.open: CafeAnalyticsTab {
+            back => { CafeAnalyticsState.open = false; }
+        }
+        if root.sub-tab == 2 && !(CafeState.active && CafeAnalyticsState.open): AnalyticsPeriodTab {
+            show-cafe: CafeState.active;
+            open-cafe => { CafeAnalyticsState.open = true; }
             all-time-profit: root.all-time-profit;
             all-time-revenue: root.all-time-revenue;
             all-time-sales-count: root.all-time-sales-count;

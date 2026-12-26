@@ -74,4 +74,20 @@ extension AppControllerAnalytics on AppController {
       window: window,
     ),
   );
+
+  /// Cafe analytics of the last [days] Tashkent days (today included) from the cloud. An old server (404) gives
+  /// `unsupported` and the card stays hidden; a revoked session is handled like everywhere else.
+  Future<CafeStatsFetch> fetchCafeStats({int days = 1}) async {
+    final (from, to) = cafeStatsRange(days);
+    final r = await fetchCafeStatsRequest(
+      client: _httpClient,
+      baseUrl: _aiBase,
+      token: syncToken,
+      deviceId: deviceId,
+      from: from,
+      to: to,
+    );
+    if (r.sessionRevoked) await handleSessionRevoked();
+    return r;
+  }
 }

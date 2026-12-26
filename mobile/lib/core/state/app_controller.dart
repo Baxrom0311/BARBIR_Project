@@ -16,6 +16,7 @@ import '../../models/warehouse_movement.dart';
 import '../services/ai_api.dart';
 import '../services/analytics_api.dart';
 import '../services/api_client.dart';
+import '../services/cafe_stats_api.dart';
 import '../services/device_api.dart';
 import '../services/device_identity.dart';
 import '../app_navigator.dart';

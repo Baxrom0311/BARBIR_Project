@@ -17,6 +17,8 @@ type CafeStore interface {
 	CafeStatsToday(ctx context.Context) (models.CafeStats, error)
 	// CafeStatsForShift counts the non-refund cafe orders whose sale belongs to the shift.
 	CafeStatsForShift(ctx context.Context, shiftID string) (models.CafeStats, error)
+	// CafeStatsRange is the cafe analytics of the order days from..to (YYYY-MM-DD, inclusive; see cafe_stats.go).
+	CafeStatsRange(ctx context.Context, from, to string) (models.CafePeriodStats, error)
 	// GetShopFeatures returns the stored feature profile; never set = features {} and updated_at "".
 	GetShopFeatures(ctx context.Context) (models.ShopFeatures, error)
 }
