@@ -28,8 +28,24 @@ impl Database {
         self.complete_sale_unchecked(input)
     }
 
+    /// Like [`complete_sale`](Self::complete_sale), but a line may take the stock below zero. The caller must have
+    /// asked the OWNER's PIN for this very sale first (the cashier never sells into negative stock alone).
+    pub fn complete_sale_oversell_approved(&self, input: CheckoutInput) -> DbResult<SaleRecord> {
+        #[cfg(not(test))]
+        if !crate::license::sales_allowed() || !crate::license::current_state(self).allows_sales() {
+            return Err(DbError::Validation(
+                "Litsenziya yoki sinov muddati tugagan. Savdo uchun litsenziya kalitini kiriting.".into(),
+            ));
+        }
+        self.complete_sale_inner(input, true)
+    }
+
     /// The sale itself, without the licence gate (demo data seeding runs before any licence is loaded).
     pub(crate) fn complete_sale_unchecked(&self, input: CheckoutInput) -> DbResult<SaleRecord> {
+        self.complete_sale_inner(input, false)
+    }
+
+    fn complete_sale_inner(&self, input: CheckoutInput, allow_oversell: bool) -> DbResult<SaleRecord> {
         if input.items.is_empty() {
             return Err(DbError::Validation("Savat bo'sh".into()));
         }
@@ -144,14 +160,14 @@ impl Database {
                     .entry(item.product_id.clone())
                     .or_insert_with(|| (name.clone(), stock_qty, 0));
                 entry.2 = entry.2.saturating_add(base_qty);
-                if entry.1 <= 0 {
+                if !allow_oversell && entry.1 <= 0 {
                     return Err(DbError::Validation(format!(
                         "Omborda qoldiq qolmagan: {} (0 {})",
                         entry.0,
                         unit_code
                     )));
                 }
-                if entry.2 > entry.1 {
+                if !allow_oversell && entry.2 > entry.1 {
                     return Err(DbError::Validation(format!(
                         "Omborda yetarli qoldiq yo'q: {} (omborda: {}, so'raldi: {})",
                         entry.0,

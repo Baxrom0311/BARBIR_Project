@@ -98,6 +98,15 @@ fn margin_text(revenue: i64, profit: i64) -> String {
     format!("ustama {},{}%", tenths / 10, (tenths % 10).abs())
 }
 
+/// Under "YALPI FOYDA": the margin, or (instead of a misleading margin) how many sold lines had no purchase price.
+fn margin_or_missing_cost(margin: String, zero_cost_lines: i64) -> String {
+    if zero_cost_lines > 0 {
+        format!("Tannarxi kiritilmagan: {zero_cost_lines} ta qator")
+    } else {
+        margin
+    }
+}
+
 /// Caption suffix of the KPI cards: "TUSHUM (DEKABR)", "TUSHUM (BUGUN)" ...
 fn period_label(mode: i32) -> String {
     use chrono::Datelike;
@@ -118,7 +127,9 @@ pub(crate) fn refresh_analytics_and_suppliers(ui: &MainWindow, state: &AppState)
         ui.set_period_chart_title(rep.chart_title.into());
         ui.set_period_revenue(format_uzs(rep.revenue_uzs).into());
         ui.set_period_profit(format_uzs(rep.profit_uzs).into());
-        ui.set_period_margin_text(margin_text(rep.revenue_uzs, rep.profit_uzs).into());
+        ui.set_period_margin_text(
+            margin_or_missing_cost(margin_text(rep.revenue_uzs, rep.profit_uzs), rep.zero_cost_lines).into(),
+        );
         ui.set_period_label(period_label(period_mode).into());
         ui.set_period_sales_count(format!("{} chek", rep.sales_count).into());
         ui.set_period_cash_text(format_uzs(rep.cash_uzs).into());
@@ -273,4 +284,15 @@ pub(crate) fn refresh_analytics_and_suppliers(ui: &MainWindow, state: &AppState)
     ui.set_supplier_deadline_alert(format!("{deadline_alerts} ta").into());
     ui.set_suppliers(ModelRc::new(VecModel::from(sups)));
     refresh_supplier_selection_and_txs(ui, state, &raw_sups);
+}
+
+#[cfg(test)]
+mod missing_cost_tests {
+    use super::margin_or_missing_cost;
+
+    #[test]
+    fn lines_without_a_purchase_price_replace_the_margin_with_a_warning() {
+        assert_eq!(margin_or_missing_cost("ustama 20,0%".into(), 0), "ustama 20,0%");
+        assert_eq!(margin_or_missing_cost("ustama 20,0%".into(), 3), "Tannarxi kiritilmagan: 3 ta qator");
+    }
 }

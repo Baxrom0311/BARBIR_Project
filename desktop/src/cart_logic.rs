@@ -33,7 +33,8 @@ pub(crate) fn sync_carts_with_live_db(state: &mut AppState) -> bool {
             }
             let used = *used_per_product.get(&line.product.id).unwrap_or(&0);
             let avail = (line.product.stock_qty - used).max(0);
-            if line.base_qty() > avail {
+            // Piece goods may go over the stock (the owner's PIN is asked at checkout); measured goods stay capped.
+            if line.product.is_weighed && line.base_qty() > avail {
                 adjusted = true;
                 if avail <= 0 {
                     continue;
@@ -86,12 +87,43 @@ pub(crate) fn cart_drift(db: &Database, cart: &[CartLine]) -> usize {
         let avail = (live.stock_qty - already).max(0);
         let price_changed = live.sale_price != line.product.sale_price
             || live.effective_pack_sale_price() != line.product.effective_pack_sale_price();
-        if as_pack != line.sold_as_pack || base > avail || price_changed {
+        // Piece goods over the stock are not drift: checkout asks the owner's PIN for them (see `cart_oversold`).
+        if as_pack != line.sold_as_pack || (live.is_weighed && base > avail) || price_changed {
             drifted += 1;
         }
         *used.entry(live.id.clone()).or_insert(0) += base;
     }
     drifted
+}
+
+/// Pure: names of the products whose total quantity on one receipt exceeds their stock.
+/// Each line is `(product id, name, live stock, base units on this line)`; lines of one product are added up.
+pub(crate) fn oversold_names(lines: &[(String, String, i64, i64)]) -> Vec<String> {
+    let mut totals: Vec<(String, String, i64, i64)> = Vec::new();
+    for (id, name, stock, qty) in lines {
+        match totals.iter_mut().find(|t| t.0 == *id) {
+            Some(t) => t.3 = t.3.saturating_add(*qty),
+            None => totals.push((id.clone(), name.clone(), *stock, *qty)),
+        }
+    }
+    totals.into_iter().filter(|t| t.3 > t.2).map(|t| t.1).collect()
+}
+
+/// Pure: a sale that takes any stock below zero needs the owner's PIN, unless the owner is the one selling.
+pub(crate) fn oversell_needs_owner_pin(oversold: &[String], seller_is_owner: bool) -> bool {
+    !oversold.is_empty() && !seller_is_owner
+}
+
+/// Names of the products this receipt would take below zero stock (live stock from the database).
+pub(crate) fn cart_oversold(db: &Database, cart: &[CartLine]) -> Vec<String> {
+    let lines: Vec<(String, String, i64, i64)> = cart
+        .iter()
+        .map(|l| {
+            let stock = db.get_product_by_id(&l.product.id).map(|p| p.stock_qty).unwrap_or(l.product.stock_qty);
+            (l.product.id.clone(), l.product.name.clone(), stock, l.base_qty())
+        })
+        .collect();
+    oversold_names(&lines)
 }
 
 pub(crate) fn cart_base_qty_for_product(cart: &[CartLine], product_id: &str) -> i64 {
@@ -181,26 +213,9 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
         1
     };
     let already_in_cart = cart_base_qty_for_product(state.active_cart(), &scan_match.product.id);
-    if live_stock <= 0 {
-        set_toast(
-            ui,
-            state,
-            &format!("Omborda qoldiq tugagan: {} (0 dona)!", scan_match.product.name),
-            true,
-        );
-        return;
-    }
+    // Not enough stock does not block the scan: the sale itself then needs the owner's PIN (checkout).
     if already_in_cart.saturating_add(add_base) > live_stock {
-        set_toast(
-            ui,
-            state,
-            &format!(
-                "Omborda faqat {} dona bor: {} (savatda: {} dona)!",
-                live_stock, scan_match.product.name, already_in_cart
-            ),
-            true,
-        );
-        return;
+        set_toast(ui, state, "Qoldiq yetarli emas: egasi PIN kerak", true);
     }
 
     let unit_price = if sold_as_pack {
@@ -581,14 +596,15 @@ mod drift_tests {
     }
 
     #[test]
-    fn another_kassa_selling_the_stock_or_changing_the_price_is_drift_and_nothing_is_modified() {
+    fn another_kassa_changing_the_price_is_drift_and_nothing_is_modified_but_lower_stock_is_not() {
         let db = Database::open_in_memory().expect("db");
         let p = product(&db, "4780000000012", 10);
         let live = db.get_product_by_id(&p.id).expect("live");
         let cart = vec![line(&live, 4)];
 
         set(&db, "UPDATE products SET stock_qty = ?1 WHERE id = ?2", &p.id, 3);
-        assert_eq!(cart_drift(&db, &cart), 1, "only 3 left but the cart wants 4");
+        assert_eq!(cart_drift(&db, &cart), 0, "only 3 left but the cart wants 4: owner PIN at checkout, not drift");
+        assert_eq!(cart_oversold(&db, &cart), vec![p.name.clone()]);
         assert_eq!(cart[0].qty, 4, "the cart is not rewritten");
 
         set(&db, "UPDATE products SET stock_qty = ?1 WHERE id = ?2", &p.id, 10);
@@ -603,6 +619,21 @@ mod drift_tests {
         let p = product(&db, "4780000000013", 5);
         let live = db.get_product_by_id(&p.id).expect("live");
         let cart = vec![line(&live, 3), line(&live, 3)];
-        assert_eq!(cart_drift(&db, &cart), 1, "the second line no longer fits");
+        assert_eq!(cart_drift(&db, &cart), 0, "the second line goes over the stock: owner PIN, not drift");
+        assert_eq!(cart_oversold(&db, &cart), vec![p.name.clone()], "the two lines add up");
+    }
+
+    #[test]
+    fn oversell_decision_is_pure_and_adds_lines_of_one_product() {
+        let l = |id: &str, stock: i64, qty: i64| (id.to_string(), format!("T{id}"), stock, qty);
+        assert!(oversold_names(&[l("a", 5, 5), l("b", 0, 0)]).is_empty(), "exactly the stock is fine");
+        assert_eq!(oversold_names(&[l("a", 5, 6)]), vec!["Ta".to_string()]);
+        assert_eq!(oversold_names(&[l("a", 5, 3), l("a", 5, 3)]), vec!["Ta".to_string()], "lines add up");
+        assert_eq!(oversold_names(&[l("a", 0, 1)]), vec!["Ta".to_string()], "zero stock");
+        assert_eq!(oversold_names(&[l("a", -2, 1)]), vec!["Ta".to_string()], "already negative");
+        let over = vec!["Ta".to_string()];
+        assert!(oversell_needs_owner_pin(&over, false));
+        assert!(!oversell_needs_owner_pin(&over, true), "the owner selling needs no second PIN");
+        assert!(!oversell_needs_owner_pin(&[], false));
     }
 }

@@ -105,6 +105,14 @@ pub(crate) struct AppState {
     /// Last shop-profile version shown in the settings screen.
     pub(crate) profile_seen: u64,
     pub(crate) pending_refund: Option<String>,
+    /// The owner PIN was asked for a sale that takes some line's stock below zero.
+    pub(crate) pending_oversell: bool,
+    /// The owner approved the sale that is being re-submitted (used by exactly one checkout).
+    pub(crate) oversell_approved: bool,
+    /// The owner PIN was asked for a cash operation above the limit.
+    pub(crate) pending_cashop_owner: bool,
+    /// Name of the owner who approved the cash operation being re-submitted (used by exactly one confirm).
+    pub(crate) cashop_approver: Option<String>,
     /// Digits typed on the shift dialog's keypad (opening / closing cash).
     pub(crate) shift_cash_digits: String,
     /// The quick-products section that is open (Ombor editor and the sales screen share it).

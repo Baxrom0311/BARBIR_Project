@@ -33,6 +33,11 @@ pub fn discount_within_limit(subtotal: i64, discount: i64, pct: i64) -> bool {
     discount.saturating_mul(100) <= subtotal.saturating_mul(pct.max(0))
 }
 
+/// `true` when a cash out/in of `amount` (so'm) is above the owner limit and so needs the owner's PIN. `limit` 0 = no limit.
+pub fn cashop_needs_owner(limit: i64, amount: i64) -> bool {
+    limit > 0 && amount > limit
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Staff {
     pub id: String,
@@ -887,7 +892,7 @@ impl Database {
     ) -> DbResult<CashOp> {
         let approver = approved_by.map(str::trim).filter(|n| !n.is_empty());
         let limit = self.cashop_owner_limit();
-        if limit > 0 && amount > limit && approver.is_none() {
+        if cashop_needs_owner(limit, amount) && approver.is_none() {
             return Err(DbError::Validation(format!(
                 "{} so'mdan katta summa uchun do'kon egasining ruxsati (PIN) kerak",
                 crate::db::format_uzs(limit)

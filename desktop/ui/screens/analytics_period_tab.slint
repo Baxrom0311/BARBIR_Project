@@ -112,7 +112,7 @@ export component AnalyticsPeriodTab inherits VerticalLayout {
             VerticalLayout {
                 padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
                 alignment: start;
-                Text { text: "SOF FOYDA"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; overflow: elide; }
+                Text { text: "YALPI FOYDA"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; overflow: elide; }
                 Text { text: root.period-profit; font-size: 28px; font-weight: 800; color: Theme.dark-mode ? #4ADE80 : #166534; overflow: elide; }
                 Text { text: root.period-margin-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
             }
@@ -285,7 +285,7 @@ export component AnalyticsPeriodTab inherits VerticalLayout {
                                 VerticalLayout {
                                     alignment: center;
                                     Text { text: mr.revenue-text; font-size: 14px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; }
-                                    Text { text: "Foyda: " + mr.profit-text; font-size: 12px; font-weight: 700; color: Theme.dark-mode ? #4ADE80 : #166534; horizontal-alignment: right; }
+                                    Text { text: "Yalpi foyda: " + mr.profit-text; font-size: 12px; font-weight: 700; color: Theme.dark-mode ? #4ADE80 : #166534; horizontal-alignment: right; }
                                 }
                             }
                             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }

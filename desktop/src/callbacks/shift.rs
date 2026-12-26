@@ -56,6 +56,10 @@ pub(crate) fn sign_out(ui: &MainWindow, st: &mut AppState) {
     st.auth_pin_first.clear();
     st.shift_cash_digits.clear();
     st.pending_refund = None;
+    st.pending_oversell = false;
+    st.oversell_approved = false;
+    st.pending_cashop_owner = false;
+    st.cashop_approver = None;
     st.pin_buffer.clear();
     st.current_staff = None;
     st.no_receipt = false;
@@ -205,6 +209,8 @@ pub(crate) fn finish_closed_shift(ui: &MainWindow, st: &mut AppState, closed: cr
 /// a cashier who only stepped into Ombor goes back to their own till. The Kirim draft is never touched.
 pub(crate) fn lock_ombor(ui: &MainWindow, st: &mut AppState) {
     st.pending_refund = None;
+    st.pending_oversell = false;
+    st.pending_cashop_owner = false;
     st.pin_buffer.clear();
     ui.set_intake_modal_open(false);
     ui.set_keyboard_open(false);
