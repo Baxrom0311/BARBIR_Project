@@ -902,6 +902,39 @@ fn waiter_combo_fixture() -> (WaiterFixture, String, String, String, String) {
 }
 
 #[test]
+fn test_cafe_waiter_combo_with_a_stopped_default_part_is_refused_with_or_without_picks() {
+    let (fx, kombo, cola1, fanta, _sprite) = waiter_combo_fixture();
+    let def = fx.db.cafe_combo(&kombo).unwrap().expect("def");
+    let s1 = def.slots[1].slot_no;
+    let mut f = crate::cafe::features::CafeFeatures::load(&fx.db);
+    f.stop_list = true;
+    f.save(&fx.db).expect("features");
+    fx.db.cafe_stop_set(&cola1, true, "Ali").expect("stop");
+    let post = |req: &str, line: serde_json::Value| {
+        call_json(&fx.db, "POST", "/api/v1/cafe/orders", &order_body(req, &fx.table_a, serde_json::json!([line]), 0, false))
+    };
+
+    // Old phone (no picks): the stopped default drink would be sold -> 422, with an Uzbek hint.
+    let (code, resp) = post("st-1", serde_json::json!({"product_id": kombo, "qty": 1}));
+    assert_eq!(code, 422, "{resp}");
+    let msg = resp["message"].as_str().unwrap_or("").to_string();
+    assert!(msg.contains("Cola 1L") && msg.contains("tarkibi") && msg.contains("ilovani yangilang"), "{msg}");
+    // New phone picking the stopped default explicitly: same refusal.
+    let (code, _) = post("st-2", serde_json::json!({"product_id": kombo, "qty": 1, "combo_picks": [{"slot_no": s1, "product_id": cola1}]}));
+    assert_eq!(code, 422);
+    // Picks for another slot only: the drink slot still resolves to the stopped default -> refused too.
+    let (code, _) = post("st-3", serde_json::json!({"product_id": kombo, "qty": 1, "combo_picks": [{"slot_no": def.slots[0].slot_no, "product_id": fx.lavash}]}));
+    assert_eq!(code, 422);
+    // Swapped to Fanta: accepted.
+    let (code, resp) = post("st-4", serde_json::json!({"product_id": kombo, "qty": 1, "combo_picks": [{"slot_no": s1, "product_id": fanta}]}));
+    assert_eq!(code, 200, "{resp}");
+    // Stop lifted: the old phone's combo goes through again.
+    fx.db.cafe_stop_set(&cola1, false, "Ali").expect("resume");
+    let (code, resp) = post("st-1", serde_json::json!({"product_id": kombo, "qty": 1}));
+    assert_eq!(code, 200, "{resp}");
+}
+
+#[test]
 fn test_cafe_waiter_all_default_combo_picks_are_stored_like_no_picks() {
     let (fx, kombo, cola1, _fanta, _sprite) = waiter_combo_fixture();
     let def = fx.db.cafe_combo(&kombo).unwrap().expect("def");

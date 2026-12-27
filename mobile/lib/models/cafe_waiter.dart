@@ -210,15 +210,16 @@ class ComboSlot {
     return choices.first;
   }
 
-  /// Preselected in the sheet: the default when it can be sold, else the first sellable swap, else the default
-  /// (the kassa then explains why it cannot be sold).
+  /// Preselected in the sheet: the default when it can be sold; when the default is stopped, a sellable swap at no
+  /// extra price (surcharge 0) — the price must never go up without the waiter choosing it; otherwise nothing (null):
+  /// the waiter has to pick one before "Qo'shish" is enabled.
   ComboChoice? get initialChoice {
     final d = defaultChoice;
     if (d == null || d.available) return d;
     for (final c in choices) {
-      if (c.available) return c;
+      if (c.available && c.surcharge == 0) return c;
     }
-    return d;
+    return null;
   }
 
   ComboChoice? choiceById(String productId) {
@@ -284,9 +285,23 @@ class ComboPick {
   }
 }
 
+/// Swappable [slots] that still need a choice: no valid, sellable selection and no [ComboSlot.initialChoice] (the
+/// default is stopped and no free swap is on sale). The sheet keeps "Qo'shish" disabled while this is not empty.
+List<ComboSlot> comboSlotsMissingChoice(List<ComboSlot> slots, Map<int, String> selected) => [
+  for (final slot in slots)
+    if (slot.swappable && !_hasValidChoice(slot, selected[slot.slotNo])) slot,
+];
+
+bool _hasValidChoice(ComboSlot slot, String? id) {
+  final c = id == null ? null : slot.choiceById(id);
+  if (c != null) return c.available;
+  return slot.initialChoice != null;
+}
+
 /// Picks for the swappable [slots] from the sheet's selection (slot_no -> product id), sorted by slot. A slot
-/// without a valid selection falls back to its [ComboSlot.initialChoice]; slots that cannot be swapped are left
-/// out (the kassa fills them with the default).
+/// without a valid selection falls back to its [ComboSlot.initialChoice] (left out when there is none — the sheet
+/// does not let that happen, see [comboSlotsMissingChoice]); slots that cannot be swapped are left out (the kassa
+/// fills them with the default).
 List<ComboPick> comboPicksFor(List<ComboSlot> slots, Map<int, String> selected) {
   final out = <ComboPick>[];
   for (final slot in slots) {

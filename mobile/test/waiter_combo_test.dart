@@ -168,8 +168,20 @@ void main() {
       expect(s.choices.last.available, isFalse);
     });
 
-    test('a stopped default preselects the first sellable swap', () {
-      final s = ComboSlot.fromJson({
+    test('a stopped default preselects only a free swap, never a paid one', () {
+      final free = ComboSlot.fromJson({
+        'slot_no': 1,
+        'name': 'Ichimlik',
+        'choices': [
+          {'product_id': 'a', 'name': 'Cola', 'is_default': true, 'available': false},
+          {'product_id': 'b', 'name': 'Fanta', 'surcharge': 3000, 'available': true},
+          {'product_id': 'c', 'name': 'Sprite', 'surcharge': 0, 'available': true},
+        ],
+      });
+      expect(free.initialChoice?.productId, 'c');
+      expect(comboSlotsMissingChoice([free], {}), isEmpty);
+
+      final paidOnly = ComboSlot.fromJson({
         'slot_no': 1,
         'name': 'Ichimlik',
         'choices': [
@@ -177,7 +189,15 @@ void main() {
           {'product_id': 'b', 'name': 'Fanta', 'surcharge': 3000, 'available': true},
         ],
       });
-      expect(s.initialChoice?.productId, 'b');
+      expect(paidOnly.initialChoice, isNull);
+      expect(comboSlotsMissingChoice([paidOnly], {}).single.slotNo, 1);
+      expect(comboPicksFor([paidOnly], {}), isEmpty);
+      // chosen by the waiter: complete, priced with the surcharge
+      expect(comboSlotsMissingChoice([paidOnly], {1: 'b'}), isEmpty);
+      expect(comboPicksFor([paidOnly], {1: 'b'}).single.surcharge, 3000);
+      // a stopped choice never counts as chosen
+      expect(comboSlotsMissingChoice([paidOnly], {1: 'a'}).length, 1);
+
       final none = ComboSlot.fromJson({
         'slot_no': 1,
         'choices': [
@@ -185,7 +205,8 @@ void main() {
           {'product_id': 'b', 'name': 'Fanta', 'available': false},
         ],
       });
-      expect(none.initialChoice?.productId, 'a'); // the kassa then explains
+      expect(none.initialChoice, isNull);
+      expect(comboSlotsMissingChoice([none], {}).length, 1);
     });
 
     test('order line with chosen combo parts and the server price', () {
@@ -343,6 +364,63 @@ void main() {
   });
 
   group('combo sheet', () {
+    testWidgets('a stopped default with only paid swaps: nothing selected, Qo\'shish disabled until chosen', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final slot = ComboSlot.fromJson({
+        'slot_no': 3,
+        'name': 'Ichimlik',
+        'choices': [
+          {'product_id': 'p-cola', 'name': 'Cola', 'is_default': true, 'available': false, 'stop_label': 'TUGADI'},
+          {'product_id': 'p-fanta', 'name': 'Fanta', 'surcharge': 3000, 'available': true},
+        ],
+      });
+      DishChoice? result;
+      final item = _combo();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    result = await showDishSheet(context, item: item, groups: const [], comboSlots: [slot]);
+                  },
+                  child: const Text('ochish'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('ochish'));
+      await tester.pumpAndSettle();
+
+      // nothing preselected: the base price, a hint, and the button does nothing
+      expect(find.text("Qo'shish · ${formatUzs(45000)} so'm"), findsOneWidget);
+      expect(find.byKey(const Key('combo-missing')), findsOneWidget);
+      expect(tester.widget<FilledButton>(find.byKey(const Key('dish-add'))).onPressed, isNull);
+      await tester.tap(find.byKey(const Key('dish-add')));
+      await tester.pumpAndSettle();
+      expect(result, isNull);
+
+      await tester.ensureVisible(find.byKey(const Key('combo-3-p-fanta')));
+      await tester.tap(find.byKey(const Key('combo-3-p-fanta')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('combo-missing')), findsNothing);
+      expect(find.text("Qo'shish · ${formatUzs(48000)} so'm"), findsOneWidget);
+      await tester.tap(find.byKey(const Key('dish-add')));
+      await tester.pumpAndSettle();
+      expect(result!.comboPicks.map((p) => p.toRequest()).toList(), [
+        {'slot_no': 3, 'product_id': 'p-fanta'},
+      ]);
+    });
+
     testWidgets('defaults preselected, a swap adds its surcharge, Qo\'shish returns the picks', (
       tester,
     ) async {

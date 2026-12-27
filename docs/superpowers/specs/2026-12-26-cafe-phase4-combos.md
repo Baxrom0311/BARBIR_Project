@@ -49,6 +49,13 @@ yozilmaydi. To'lov oldidan savat "o'zgargan" tekshiruvi esa bunday qatorni oddiy
 Tanlov stol savatini birlashtirish kalitining bir qismi (boshqa tarkib = boshqa qator), oshxona bosqichi tanlangan
 tarkibni chiqaradi, to'lovda tanlov `CafeOrderMeta.combos` orqali ketadi.
 
+**Bitta stop qoidasi (kassa, `waiter_combo_picks`):** kombo qaysi komponentlardan yig'ilsa (tanlangan almashtirish,
+tanlanmagan bo'limda standart) — birortasi stop-listda bo'lsa POST 422 (o'zbekcha xabar, "\"Kombo\" tarkibi"),
+tanlov yuborilganmi-yo'qmi farqi yo'q. Eski telefonlar (tanlov yubormaydi) standart komponenti to'xtatilgan komboni
+endi buyura olmaydi: xabar "Kassada boshqa tarkib bilan qo'shing yoki ilovani yangilang" deydi (almashtirishsiz kombo —
+"Buyurtmadan olib tashlang"). Bu ataylab: avval bunday buyurtma qabul qilinib, oshxonaga tugagan taom ketardi.
+Stop-list bo'sh bo'lsa oddiy taomlar uchun hech qanday qo'shimcha so'rov yo'q.
+
 Ofitsiant telefoni: menyuda kombo `combo_items` (standart tarkib nomlari) + almashtiriladigan bo'limi bo'lsa `combo_slots`
 (`[{slot_no, name, qty, choices: [{product_id, name, surcharge, is_default, available}]}]`). `POST /api/v1/cafe/orders`
 qatorida ixtiyoriy `combo_picks: [{slot_no, product_id}]`: server ta'rifga qarshi tekshiradi (slot mavjud, bir marta,
@@ -57,7 +64,9 @@ kassa tanlovi bilan bir xil kanonik shaklda saqlaydi (faqat almashtirishlar, qo'
 yuborgan narx e'tiborga olinmaydi). Maydon yo'q = standart tarkib: eski telefonlar
 avvalgidek ishlaydi. Buyurtma javobida tanlovli qatorda `combo_items` va `combo_picks`; narx qo'shimcha narx bilan.
 Flutter ilovasi: almashtiriladigan bo'limli kombo bosilganda pastki oyna (har bo'limda standart oldindan tanlangan,
-almashtirishlar "+3 000 so'm" bilan, tugaganlari o'chiq) → "Qo'shish"; faqat almashtiriladigan bo'limlar `combo_picks`da
+almashtirishlar "+3 000 so'm" bilan, tugaganlari o'chiq) → "Qo'shish". Standart stop-listda bo'lsa faqat qo'shimcha
+narxsiz (0) sotuvdagi almashtirish oldindan tanlanadi; bunday bo'lmasa hech narsa tanlanmaydi, "standart tugagan —
+boshqasini tanlang" yoziladi va ofitsiant tanlamaguncha "Qo'shish" o'chiq (narx ofitsiant bilmasdan oshmasin); faqat almashtiriladigan bo'limlar `combo_picks`da
 yuboriladi (qolganini server standart bilan to'ldiradi). Savatda va "Buyurtma" bo'limida tanlangan tarkib qator ostida,
 narx server javobidan. Bir xil kombo boshqa tanlov bilan = alohida qator. 422 xabari snackbar'da. Bo'limsiz kombo — darhol
 qo'shiladi (avvalgidek); eski kassa `combo_slots` yubormasa ham shunday.
