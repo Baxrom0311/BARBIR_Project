@@ -95,18 +95,21 @@ func (b *Bot) ownerOnly(next tele.HandlerFunc) tele.HandlerFunc {
 
 func (b *Bot) registerHandlers() {
 	b.bot.Handle("/start", b.ownerOnly(func(c tele.Context) error {
-		return c.Send(
-			"Assalomu alaykum! Bari Biz! — Do'kon egasi nazorat boti.\n\n" +
-				"Buyruqlar:\n" +
-				"/bugun — Bugungi savdo va sof foyda\n" +
-				"/qoldiq <nomi> — Ombor qoldig'ini tekshirish\n" +
-				"/kam — Kam qolgan va tugagan tovarlar\n" +
-				"/kunlik — Kunlik xulosa (kam qolgan, harakatsiz tovar)\n" +
-				"/qarz — Ta'minotchi va nasiya qarzlari\n" +
-				"/bonus <telefon> — Mijozning bonus (keshbek) qoldig'i\n" +
-				"/holat — Server va sinxronizatsiya holati\n" +
-				"/xatolar — POS terminallardagi oxirgi crash/loglar",
-		)
+		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		defer cancel()
+		return c.Send(b.startText(ctx))
+	}))
+
+	b.bot.Handle("/kafe", b.ownerOnly(func(c tele.Context) error {
+		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		defer cancel()
+		return c.Send(b.kafeText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
+	}))
+
+	b.bot.Handle("/taom", b.ownerOnly(func(c tele.Context) error {
+		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		defer cancel()
+		return c.Send(b.taomText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/xatolar", b.ownerOnly(func(c tele.Context) error {
@@ -711,7 +714,29 @@ func (b *Bot) BuildDailyDigest(ctx context.Context) string {
 			dead = n
 		}
 	}
-	return FormatDigest(names, count, dead)
+	return FormatDigest(names, count, dead) + b.cafeDigestSection(ctx, time.Now())
+}
+
+// startHelp is the /start command list of every shop; cafeStartHelp is added for fast-food / cafe shops only.
+const startHelp = "Assalomu alaykum! Bari Biz! — Do'kon egasi nazorat boti.\n\n" +
+	"Buyruqlar:\n" +
+	"/bugun — Bugungi savdo va sof foyda\n" +
+	"/qoldiq <nomi> — Ombor qoldig'ini tekshirish\n" +
+	"/kam — Kam qolgan va tugagan tovarlar\n" +
+	"/kunlik — Kunlik xulosa (kam qolgan, harakatsiz tovar)\n" +
+	"/qarz — Ta'minotchi va nasiya qarzlari\n" +
+	"/bonus <telefon> — Mijozning bonus (keshbek) qoldig'i\n" +
+	"/holat — Server va sinxronizatsiya holati\n" +
+	"/xatolar — POS terminallardagi oxirgi crash/loglar"
+
+const cafeStartHelp = "\n/kafe [bugun|kecha|hafta] — Kafe hisoboti (TOP taomlar, soatlar)\n" +
+	"/taom <nomi> — Taomning 7 kunlik savdosi va stop holati"
+
+func (b *Bot) startText(ctx context.Context) string {
+	if b.isCafeShop(ctx) {
+		return startHelp + cafeStartHelp
+	}
+	return startHelp
 }
 
 // SendDailyDigest pushes the digest to the owner. Not scheduled yet: call it from a timer in main when wanted.
