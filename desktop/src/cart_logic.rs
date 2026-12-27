@@ -986,21 +986,24 @@ mod drift_tests {
         };
         db.cafe_combo_save(&kombo.id, &slots(3_000)).expect("combo");
         let live_kombo = db.get_product_by_id(&kombo.id).expect("live");
-        let picks = vec![ComboSlotPick { slot_no: 1, product_id: fanta.id.clone() }];
+        let picks = vec![ComboSlotPick { slot_no: 1, product_id: fanta.id.clone(), surcharge: None }];
         let mut l = line(&live_kombo, 1);
         l.combo = db.cafe_combo_live_pick(&kombo.id, &picks, false).expect("read");
         assert!(l.combo.is_some());
         assert_eq!(cart_drift(&db, &[l.clone()]), 0);
         assert_eq!(l.unit_price(), 5_000, "2 000 + Fanta 3 000");
 
-        // another kassa changes the surcharge: drift, and the refreshed line shows what checkout charges
+        // another kassa changes the surcharge: the line keeps its add-time surcharge (the pick carries the snapshot,
+        // checkout charges the same), so there is no drift
+        assert_eq!(l.combo.as_ref().map(|c| c.slot_picks()), Some(vec![ComboSlotPick { slot_no: 1, product_id: fanta.id.clone(), surcharge: Some(3_000) }]));
         db.cafe_combo_save(&kombo.id, &slots(5_000)).expect("combo");
-        assert_eq!(cart_drift(&db, &[l.clone()]), 1);
+        assert_eq!(cart_drift(&db, &[l.clone()]), 0);
         let mut fixed = l.clone();
-        assert!(refresh_combo_line(&db, &mut fixed));
-        assert_eq!(fixed.unit_price(), 7_000);
-        assert_eq!(cart_drift(&db, &[fixed.clone()]), 0);
-        assert!(!refresh_combo_line(&db, &mut fixed), "nothing left to change");
+        assert!(!refresh_combo_line(&db, &mut fixed), "nothing to change");
+        assert_eq!(fixed.unit_price(), 5_000);
+        // a NEW line picks the live surcharge
+        let fresh = db.cafe_combo_live_pick(&kombo.id, &picks, false).expect("read").expect("combo");
+        assert_eq!(fresh.surcharge(), 5_000);
 
         // the picked swap is deactivated: the line falls back to the default (no surcharge), visibly
         set(&db, "UPDATE products SET is_active = ?1 WHERE id = ?2", &fanta.id, 0);

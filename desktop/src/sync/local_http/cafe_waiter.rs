@@ -86,8 +86,9 @@ pub(crate) fn tashkent_rfc3339(iso: &str) -> String {
         .unwrap_or_else(|_| iso.to_string())
 }
 
-/// The live combo pick of a line with stored slot picks (`None` = no picks, not a combo, or combos off: the line is
-/// priced as a plain product, exactly as before).
+/// The combo pick of a line with stored slot picks, resolved like checkout does (live definition, the picks'
+/// add-time surcharges). `None` = no picks, not a combo, or combos off: the line is priced as a plain product, exactly
+/// as before.
 fn line_combo(db: &Database, product_id: &str, picks: &[ComboSlotPick], as_pack: bool) -> Option<crate::cafe::combos::ComboPick> {
     if picks.is_empty() {
         return None;
@@ -501,9 +502,10 @@ fn expand_lines(db: &Database, lines: &[PostOrderLine]) -> Result<Vec<WaiterLine
 }
 
 /// The phone's optional combo choices of one dish, validated against the live definition
-/// ([`crate::cafe::combos::validate_picks`]) and the stop-list. Returns the full canonical pick (every slot, the
-/// default where nothing was chosen) so the till's table cart keys it exactly like its own picker; empty when nothing
-/// was sent (default components, old phones). Choices for a dish that is no combo (or combos off) are refused.
+/// ([`crate::cafe::combos::validate_picks`]) and the stop-list. Returns the canonical pick the till's own picker
+/// stores ([`crate::cafe::combos::ComboPick::slot_picks`]): the picked slots, each with its surcharge snapshot taken
+/// NOW (the line keeps that price). Empty when nothing was sent (default components, old phones). Choices for a dish
+/// that is no combo (or combos off) are refused.
 fn waiter_combo_picks(
     db: &Database,
     stops: &HashMap<String, StopReason>,
