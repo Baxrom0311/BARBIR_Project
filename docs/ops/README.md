@@ -33,3 +33,13 @@ Other server state worth copying: `server.env` and the data directory (license s
 ## Reference script
 
 `baribiz-backup.sh` does `pg_dump` (custom format), copies `licenses.json`, `server_sync_data.json`, `updates/`, the built-in export directory and the env file, packs them with `tar` and encrypts with `age` to `BACKUP_AGE_RECIPIENT`, then keeps the newest `BACKUP_KEEP` archives. Needs `pg_dump`, `age`, `tar`. Run it as root (the env file is root-only) from cron or a systemd timer, and copy the result off the host. Adjust to match the live server before relying on it.
+
+## Optional Telegram alerts (env)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HEARTBEAT_ALERTS` | off | `true` warns the owner about silent kassas and failed sync events. |
+| `DAILY_DIGEST` | off | `true` sends the daily digest (low stock, dead stock) to the owner once a day. Needs the Telegram bot. |
+| `DIGEST_HOUR` | `21` | Hour 0-23 in Asia/Tashkent (UTC+5 fallback) at which the digest is sent. Invalid values fall back to 21. |
+
+The digest has no stored "last sent" marker: after a restart it waits for the next day's hour, so it is never sent twice, but it is skipped if the server is down exactly at that hour.
