@@ -20,12 +20,12 @@ import (
 
 // cafeKeptOrdersWhere is a WITH clause whose "kept" CTE lists the cafe orders matching cond (over cafe_orders o
 // and the order's sale s; $1 is the shop) net of their linked refunds: sale_id, order_type, service_charge_uzs,
-// kitchen_status, created_at, net_total, net_profit. Shared by the analytics (order-day window) and the Telegram
+// kitchen_status, created_at, order_day, net_total, net_profit. Shared by the analytics (order-day window) and the Telegram
 // summaries (today / one shift), so every cafe number nets refunds the same way.
 func cafeKeptOrdersWhere(cond string) string {
 	return `
 	WITH orders AS (
-		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at,
+		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at, o.order_day,
 			s.total_uzs, s.net_profit_uzs
 		FROM cafe_orders o
 		JOIN sales s ON s.shop_id = o.shop_id AND s.id = o.sale_id AND NOT s.is_refund
@@ -39,7 +39,7 @@ func cafeKeptOrdersWhere(cond string) string {
 		GROUP BY x.refund_of_sale_id
 	),
 	kept AS (
-		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at,
+		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at, o.order_day,
 			o.total_uzs + COALESCE(r.total, 0) AS net_total,
 			o.net_profit_uzs + COALESCE(r.profit, 0) AS net_profit
 		FROM orders o
@@ -53,6 +53,18 @@ var cafeKeptOrders = cafeKeptOrdersWhere(`o.order_day >= $2 AND o.order_day <= $
 
 // CafeStatsRange implements CafeStore.
 func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.CafePeriodStats, error) {
+	st, dishes, err := s.cafeStatsRange(ctx, from, to)
+	if err != nil {
+		return st, err
+	}
+	st.Finish(dishes)
+	return st, nil
+}
+
+// cafeStatsRange is CafeStatsRange before Finish: the totals and hourly chart, plus the per-product sums of every
+// product on the window's orders (refunds netted). The caller calls Finish (the Telegram /kafe report also ranks
+// the full list by revenue and picks the combos).
+func (s *Store) cafeStatsRange(ctx context.Context, from, to string) (models.CafePeriodStats, []models.CafeTopDish, error) {
 	shop := ShopFrom(ctx)
 	st := models.NewCafePeriodStats(from, to)
 
@@ -69,26 +81,25 @@ func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.Caf
 		FROM kept`,
 		shop, from, to,
 	).Scan(&st.Orders, &dineIn, &takeaway, &delivery, &st.ServiceChargeUZS, &st.RevenueUZS, &st.ProfitUZS, &st.KitchenFailed); err != nil {
-		return st, err
+		return st, nil, err
 	}
 	st.DineIn, st.Takeaway, st.Delivery = dineIn, takeaway, delivery
 	if st.Orders == 0 {
-		st.Finish(nil)
-		return st, nil
+		return st, nil, nil
 	}
 
 	rows, err := s.pool.Query(ctx, cafeKeptOrders+`
 		SELECT EXTRACT(HOUR FROM (baribiz_safe_ts(created_at) AT TIME ZONE 'Asia/Tashkent'))::int AS h, COUNT(*)
 		FROM kept GROUP BY 1`, shop, from, to)
 	if err != nil {
-		return st, err
+		return st, nil, err
 	}
 	for rows.Next() {
 		var h *int
 		var n int64
 		if err := rows.Scan(&h, &n); err != nil {
 			rows.Close()
-			return st, err
+			return st, nil, err
 		}
 		if h != nil && *h >= 0 && *h < 24 {
 			st.Hourly[*h] += n
@@ -96,7 +107,7 @@ func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.Caf
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return st, err
+		return st, nil, err
 	}
 
 	// Dishes: the kept orders' lines plus the lines of their refunds (quantity negated, money already negative).
@@ -111,23 +122,22 @@ func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.Caf
 			OR (x.is_refund AND x.refund_of_sale_id IN (SELECT sale_id FROM kept)))
 		GROUP BY si.product_id`, shop, from, to)
 	if err != nil {
-		return st, err
+		return st, nil, err
 	}
 	var dishes []models.CafeTopDish
 	for rows.Next() {
 		var d models.CafeTopDish
 		if err := rows.Scan(&d.ProductID, &d.Name, &d.Qty, &d.RevenueUZS, &d.ProfitUZS); err != nil {
 			rows.Close()
-			return st, err
+			return st, nil, err
 		}
 		dishes = append(dishes, d)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return st, err
+		return st, nil, err
 	}
-	st.Finish(dishes)
-	return st, nil
+	return st, dishes, nil
 }
 
 // cafeLocalHour is the Tashkent hour of an RFC 3339 timestamp, -1 when it cannot be parsed.
@@ -145,6 +155,13 @@ func cafeLocalHour(ts string) int {
 func (l *LocalStore) CafeStatsRange(_ context.Context, from, to string) (models.CafePeriodStats, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
+	st, dishes := l.cafeStatsRangeLocked(from, to)
+	st.Finish(dishes)
+	return st, nil
+}
+
+// cafeStatsRangeLocked is the JSON-store twin of Store.cafeStatsRange (caller holds l.mu).
+func (l *LocalStore) cafeStatsRangeLocked(from, to string) (models.CafePeriodStats, []models.CafeTopDish) {
 	st := models.NewCafePeriodStats(from, to)
 
 	byProduct := map[string]int{}
@@ -183,8 +200,7 @@ func (l *LocalStore) CafeStatsRange(_ context.Context, from, to string) (models.
 			addItems(rs)
 		}
 	})
-	st.Finish(dishes)
-	return st, nil
+	return st, dishes
 }
 
 // forKeptCafeOrdersLocked is the JSON-store twin of cafeKeptOrdersWhere (caller holds l.mu): it calls fn for every
