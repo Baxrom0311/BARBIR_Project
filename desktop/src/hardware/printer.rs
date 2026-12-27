@@ -1354,7 +1354,6 @@ mod safety_tests {
     }
 
     #[test]
-    fn qr_stays_narrow_for_long_urls() {    #[test]
     fn qr_stays_narrow_for_long_urls() {
         let mut b = Vec::new();
         push_qr(&mut b, &"x".repeat(300));
