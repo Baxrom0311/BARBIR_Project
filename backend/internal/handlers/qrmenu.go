@@ -26,8 +26,9 @@ const (
 	qrMenuCacheMax = 1000
 	// qrMenuMissPerMinute: store reads (cache misses, unknown tokens) allowed per client IP and minute.
 	qrMenuMissPerMinute = 60
-	// qrMenuCSP: the page has no scripts and no external resources at all.
-	qrMenuCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	// qrMenuCSP: the page has no scripts and no external resources at all. The only form (a table card's guest call,
+	// qrcall.go) posts back to this server.
+	qrMenuCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 
 type qrMenuEntry struct {
@@ -40,11 +41,17 @@ type qrMenuCache struct {
 	mu      sync.Mutex
 	entries map[string]qrMenuEntry
 	limiter *ipLimiter
+	// callLimiter bounds guest calls (POST /menu/{token}/call) per client IP, see qrcall.go.
+	callLimiter *ipLimiter
 }
 
 func (a *API) qrMenuCache() *qrMenuCache {
 	a.qrMenuInit.Do(func() {
-		a.qrMenu = &qrMenuCache{entries: map[string]qrMenuEntry{}, limiter: newIPLimiter(qrMenuMissPerMinute, time.Minute)}
+		a.qrMenu = &qrMenuCache{
+			entries:     map[string]qrMenuEntry{},
+			limiter:     newIPLimiter(qrMenuMissPerMinute, time.Minute),
+			callLimiter: newIPLimiter(qrCallPerIPWindow, qrCallWindow),
+		}
 	})
 	return a.qrMenu
 }
@@ -76,7 +83,9 @@ func (c *qrMenuCache) put(key string, e qrMenuEntry, now time.Time) {
 }
 
 // handleQRMenu: GET /menu/{token} -> HTML menu, GET /menu/{token}.json -> models.QRMenu. Unknown token, a shop that
-// switched the module off (or is not a cafe / fast-food) -> 404 page in Uzbek.
+// switched the module off (or is not a cafe / fast-food) -> 404 page in Uzbek. A table card adds ?t={ref}: a known
+// active table shows "Stol: <name>" and, with qr_call on, the two guest call buttons; an unknown ref shows the plain
+// menu (never an error, the menu itself is public).
 func (a *API) handleQRMenu(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	asJSON := strings.HasSuffix(token, ".json")
@@ -93,6 +102,12 @@ func (a *API) handleQRMenu(w http.ResponseWriter, r *http.Request) {
 	key := token
 	if asJSON {
 		key += ".json"
+	}
+	ref := r.URL.Query().Get("t")
+	if models.ValidQRTableRef(ref) {
+		key += "?t=" + ref
+	} else {
+		ref = ""
 	}
 	if e, ok := cache.get(key, now); ok {
 		qrMenuWrite(w, e)
@@ -119,9 +134,17 @@ func (a *API) handleQRMenu(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	menu := models.BuildQRMenu(src, time.Now().In(qrMenuZone).Format("2006-01-02"))
+	view := qrMenuView{QRMenu: menu, Token: token}
+	if ref != "" {
+		if t, ok := models.FindQRTable(token, src.Tables, ref); ok {
+			view.Table = t.Label
+			view.Calls = models.QRCallEnabled(src.Features)
+			view.Ref = ref
+		}
+	}
 	var e qrMenuEntry
 	if asJSON {
-		body, err := json.Marshal(menu)
+		body, err := json.Marshal(view.QRMenu)
 		if err != nil {
 			qrMenuError(w, true, http.StatusInternalServerError, "Xatolik")
 			return
@@ -129,7 +152,7 @@ func (a *API) handleQRMenu(w http.ResponseWriter, r *http.Request) {
 		e = qrMenuEntry{body: body, ctype: "application/json; charset=utf-8"}
 	} else {
 		var buf bytes.Buffer
-		if err := qrMenuPage.Execute(&buf, menu); err != nil {
+		if err := qrMenuPage.Execute(&buf, view); err != nil {
 			log.Printf("[qrmenu] render failed: %v", err)
 			qrMenuError(w, false, http.StatusInternalServerError, "Xatolik")
 			return
@@ -139,6 +162,13 @@ func (a *API) handleQRMenu(w http.ResponseWriter, r *http.Request) {
 	e.expires = now.Add(qrMenuCacheTTL)
 	cache.put(key, e, now)
 	qrMenuWrite(w, e)
+}
+
+// qrMenuView is the HTML page's data: the menu plus what the guest call form posts (token in the action, table ref).
+type qrMenuView struct {
+	models.QRMenu
+	Token string
+	Ref   string
 }
 
 var qrMenuZone = time.FixedZone("Asia/Tashkent", 5*60*60)
@@ -187,6 +217,14 @@ li:first-child{border-top:0}
 .off .p{font-weight:500}
 .tag{display:inline-block;font-size:12px;color:#b91c1c;background:#fee2e2;border-radius:6px;padding:1px 6px;margin-top:3px}
 footer{color:var(--muted);font-size:12px;text-align:center;padding:16px}
+.table{display:inline-block;margin-top:8px;padding:4px 12px;border-radius:999px;background:var(--accent);color:#fff;font-weight:700;font-size:15px}
+.calls{max-width:640px;margin:0 auto;padding:8px 16px 4px}
+.calls form{display:flex;gap:10px;margin:0}
+.calls button{flex:1;min-height:56px;border:0;border-radius:12px;background:var(--accent);color:#fff;font:inherit;font-weight:700;font-size:16px;cursor:pointer}
+.calls button.alt{background:var(--card);color:var(--text);border:2px solid var(--accent)}
+.done{max-width:640px;margin:0 auto;padding:24px 16px;text-align:center}
+.done .ok{font-size:48px;line-height:1;color:var(--accent)}
+.done a{display:inline-block;margin-top:20px;padding:14px 24px;border-radius:12px;background:var(--card);border:1px solid var(--line);color:var(--text);text-decoration:none;font-weight:600}
 </style>`
 
 var qrMenuFuncs = template.FuncMap{
@@ -198,7 +236,8 @@ var qrMenuPage = template.Must(template.New("menu").Funcs(qrMenuFuncs).Parse(`<!
 <html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><meta name="robots" content="noindex">
 <title>{{.Title}} — Menyu</title>` + qrMenuStyle + `</head><body>
-<header><h1>{{.Title}}</h1><div class="sub">Menyu · narxlar so'mda</div></header>
+<header><h1>{{.Title}}</h1><div class="sub">Menyu · narxlar so'mda</div>{{if .Table}}<div class="table">Stol: {{.Table}}</div>{{end}}</header>
+{{if .Calls}}<div class="calls"><form method="post" action="{{.Token}}/call"><input type="hidden" name="t" value="{{.Ref}}"><button type="submit" name="kind" value="waiter">Ofitsiantni chaqirish</button><button type="submit" name="kind" value="bill" class="alt">Hisobni so'rash</button></form></div>{{end}}
 {{if gt (len .Categories) 1}}<nav>{{range $i, $c := .Categories}}<a href="#c{{inc $i}}">{{$c.Name}}</a>{{end}}</nav>{{end}}
 <main>
 {{range $i, $c := .Categories}}<h2 id="c{{inc $i}}">{{$c.Name}}</h2><ul>
@@ -206,7 +245,7 @@ var qrMenuPage = template.Must(template.New("menu").Funcs(qrMenuFuncs).Parse(`<!
 {{end}}</ul>
 {{else}}<p class="sub">Menyu hozircha bo'sh.</p>
 {{end}}</main>
-<footer>Buyurtma berish uchun ofitsiantga yoki kassaga murojaat qiling.</footer>
+<footer>{{if .Calls}}Buyurtma berish uchun ofitsiantni chaqiring.{{else}}Buyurtma berish uchun ofitsiantga yoki kassaga murojaat qiling.{{end}}</footer>
 </body></html>`))
 
 var qrMenuErrorPage = template.Must(template.New("menuerr").Parse(`<!doctype html>

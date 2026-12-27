@@ -80,6 +80,10 @@ type LocalStore struct {
 	mu   sync.RWMutex
 	path string
 	data localSnapshot
+
+	// Guest calls from table QR cards (qrcall.go): ephemeral, memory only.
+	callMu  sync.Mutex
+	qrCalls []models.QRCallRow
 }
 
 func OpenLocal(path string) (*LocalStore, error) {

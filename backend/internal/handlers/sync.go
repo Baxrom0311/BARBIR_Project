@@ -137,6 +137,7 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("GET /health", a.handleHealth)
 	mux.HandleFunc("GET /pair", a.handlePairingPage)
 	mux.HandleFunc("GET /menu/{token}", a.handleQRMenu)
+	mux.HandleFunc("POST /menu/{token}/call", a.handleQRCall)
 	mux.HandleFunc("GET /api/v1/pairing", a.requireAuth(a.handlePairingJSON))
 	mux.HandleFunc("POST /api/v1/sync/push", a.requireAuth(a.handleSyncPush))
 	mux.HandleFunc("GET /api/v1/sync/pull", a.requireAuth(a.handleSyncPull))
@@ -177,6 +178,8 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("PUT /api/v1/shop/features", a.requireAuth(a.handlePutShopFeatures))
 	mux.HandleFunc("GET /api/v1/cafe/stats", a.requireAuth(a.handleCafeStats))
 	mux.HandleFunc("GET /api/v1/loyalty/{phone}", a.requireAuth(a.handleLoyaltyBalance))
+	mux.HandleFunc("GET /api/v1/cafe/calls", a.requireAuth(a.handleQRCallsList))
+	mux.HandleFunc("POST /api/v1/cafe/calls/ack", a.requireAuth(a.handleQRCallsAck))
 
 	// Licensing: public (the POS has no token before activation) but IP rate-limited; admin needs LICENSE_ADMIN_TOKEN.
 	mux.HandleFunc("POST /api/v1/license/trial", a.handleLicenseTrial)

@@ -143,12 +143,20 @@ paths:
         that are visible in the menu, by category; stop-listed dishes have `available: false` ("Hozir yo'q"). Never
         contains cost prices, stock, suppliers or ids. `Cache-Control: public, max-age=60`; the server also caches each
         page for 30 s and limits cache misses to 60 per client IP and minute.
+        A table card (cafe module `qr_call`) adds `?t={ref}`: `ref` = first 10 hex characters of
+        sha256("qrt1:" + token + ":" + table_id). A ref of an active table shows "Stol: <name>" (`table` in JSON) and,
+        with `qr_call` on, the guest call form (`calls: true`); an unknown ref shows the plain menu.
       security: []
       parameters:
         - name: token
           in: path
           required: true
           description: 22..64 characters of A-Z a-z 0-9 _ -, optionally followed by `.json`.
+          schema: {type: string}
+        - name: t
+          in: query
+          required: false
+          description: Table ref (10 lowercase hex characters) from a per-table QR card.
           schema: {type: string}
       responses:
         "200":
@@ -160,6 +168,8 @@ paths:
                 type: object
                 properties:
                   title: {type: string}
+                  table: {type: string, description: "Label of the scanned table (only with a valid `t`)"}
+                  calls: {type: boolean, description: "The page offers the guest call buttons"}
                   categories:
                     type: array
                     items:
@@ -182,6 +192,50 @@ paths:
             text/html: {schema: {type: string}}
         "429":
           description: Too many cache misses from this IP (Retry-After 60).
+          content:
+            text/html: {schema: {type: string}}
+        "503":
+          description: Database unavailable.
+          content:
+            text/html: {schema: {type: string}}
+  /menu/{token}/call:
+    post:
+      tags: [Service]
+      summary: Guest call from a table QR card ("Ofitsiantni chaqirish" / "Hisobni so'rash")
+      description: |
+        Plain HTML form post (no JS) from the table menu page (cafe module `qr_call`). Accepted only for a live token of
+        a cafe / fast-food shop with `qr_menu` AND `qr_call` on, and a ref of one of its ACTIVE tables. One call per
+        table and kind per 60 s, and while a call of that table and kind is still live (not acknowledged, < 15 min)
+        a repeat is folded into it (the guest still sees the confirmation, "allaqachon yuborilgan"). At most 200 live
+        calls per shop; 20 posts per client IP per 10 minutes. Answers an Uzbek HTML page, `Cache-Control: no-store`.
+      security: []
+      parameters:
+        - {name: token, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [t, kind]
+              properties:
+                t: {type: string, description: Table ref (10 lowercase hex characters)}
+                kind: {type: string, enum: [waiter, bill]}
+      responses:
+        "200":
+          description: "\"Chaqiruv yuborildi\" page (new call or folded into the live one)."
+          content:
+            text/html: {schema: {type: string}}
+        "400":
+          description: Malformed token, ref or kind.
+          content:
+            text/html: {schema: {type: string}}
+        "404":
+          description: Unknown / rotated token, unknown or removed table, or the module is off.
+          content:
+            text/html: {schema: {type: string}}
+        "429":
+          description: Too many calls from this IP (Retry-After 600).
           content:
             text/html: {schema: {type: string}}
         "503":
@@ -861,6 +915,55 @@ paths:
               schema: {$ref: "#/components/schemas/LoyaltyBalance"}
         "400":
           description: "`invalid_phone`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /api/v1/cafe/calls:
+    get:
+      tags: [Sync]
+      summary: Live guest calls of the shop (table QR cards)
+      description: |
+        Calls guests made from table QR cards (`POST /menu/{token}/call`) that no kassa / phone acknowledged yet and
+        that are younger than 15 minutes, oldest first (max 200). Polled by the kassa every ~10 s while the cafe module
+        `qr_call` is on. Never contains client IPs or table ids (only the opaque `table_ref` and the label).
+      responses:
+        "200":
+          description: Live calls.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/QRCallsResponse"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`qr_calls_unsupported` (store without guest calls)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/cafe/calls/ack:
+    post:
+      tags: [Sync]
+      summary: Acknowledge guest calls ("OK" on the kassa or the waiter phone)
+      description: Idempotent. Unknown, foreign-shop and already acknowledged ids are ignored. At most 100 ids are used.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, items: {type: string}}
+      responses:
+        "200":
+          description: How many calls changed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  acked: {type: integer}
+        "400":
+          description: Invalid JSON.
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "401": {$ref: "#/components/responses/Unauthorized"}
@@ -2407,6 +2510,21 @@ components:
       content:
         application/json: {schema: {$ref: "#/components/schemas/Error"}}
   schemas:
+    QRCall:
+      type: object
+      properties:
+        id: {type: string}
+        table_ref: {type: string, description: Opaque per-table ref (same as the `t` of the table card)}
+        table_label: {type: string}
+        kind: {type: string, enum: [waiter, bill]}
+        created_at: {type: string, format: date-time}
+    QRCallsResponse:
+      type: object
+      properties:
+        calls:
+          type: array
+          items: {$ref: "#/components/schemas/QRCall"}
+        server_time: {type: string, format: date-time}
     ProductAnalysis:
       type: object
       properties:

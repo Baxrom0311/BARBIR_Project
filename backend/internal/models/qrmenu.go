@@ -100,12 +100,18 @@ type QRMenuSource struct {
 	MenuItems map[string]json.RawMessage
 	Stops     map[string]json.RawMessage
 	Combos    map[string]json.RawMessage
+	// Tables are the shop's cafe tables (cafe_config kind "table"), for the per-table QR (see qrcall.go).
+	Tables []QRTable
 }
 
 // QRMenu is the public menu (the JSON form of GET /menu/{token}.json, also rendered as HTML).
 type QRMenu struct {
 	Title      string           `json:"title"`
 	Categories []QRMenuCategory `json:"categories"`
+	// Table is the label of the table whose card was scanned (/menu/{token}?t={ref}); "" without / with an unknown ref.
+	Table string `json:"table,omitempty"`
+	// Calls is true when the page offers "Ofitsiantni chaqirish" / "Hisobni so'rash" (a known table + qr_call on).
+	Calls bool `json:"calls,omitempty"`
 }
 
 // QRMenuCategory is one menu section, in display order.

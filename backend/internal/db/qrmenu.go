@@ -117,7 +117,7 @@ func (s *Store) QRMenuByToken(ctx context.Context, token string) (models.QRMenuS
 	src.MenuItems, src.Stops, src.Combos = map[string]json.RawMessage{}, map[string]json.RawMessage{}, map[string]json.RawMessage{}
 	crow, err := s.pool.Query(ctx, `
 		SELECT kind, key, data::text FROM cafe_config
-		WHERE shop_id = $1 AND kind IN ('menu_item', 'stop', 'combo') AND data IS NOT NULL
+		WHERE shop_id = $1 AND kind IN ('menu_item', 'stop', 'combo', 'table') AND data IS NOT NULL
 	`, src.ShopID)
 	if err != nil {
 		return src, false, err
@@ -141,6 +141,10 @@ func qrMenuPut(src *models.QRMenuSource, kind, key string, data json.RawMessage)
 		src.Stops[key] = data
 	case models.CafeConfigCombo:
 		src.Combos[key] = data
+	case models.CafeConfigTable:
+		if t, ok := models.ParseQRTable(key, data); ok {
+			src.Tables = append(src.Tables, t)
+		}
 	}
 }
 
