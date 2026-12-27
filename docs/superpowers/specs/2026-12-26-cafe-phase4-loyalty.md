@@ -61,7 +61,10 @@ relay qilinmaydi. Boshqa kassalar pull'da `INSERT OR IGNORE` qiladi (o'z switchi
 "Cafe loyalty". Tenant backup'ga kiritildi.
 Tiklash: `GET /api/v1/restore/snapshot?section=loyalty` (butun do'kon ledger'i, `loyalty_entry` shaklida). Kassa o'z
 hodisalarini tiklash (own-event recovery) tugaganda shu bo'limni bir marta `INSERT OR IGNORE` bilan oladi
-(`Database::import_loyalty_snapshot`); eski server 400 qaytaradi — o'tkazib yuboriladi.
+(`Database::import_loyalty_snapshot`); eski server 400 `{"error":"invalid_section"}` (yoki 404 / JSON store 501)
+qaytaradi — o'tkazib yuboriladi. Boshqa har qanday 400 (`invalid_cursor` va h.k.) — log (WARN), tiklash qurollangan
+qoladi va keyingi tikda qayta uriniladi. 400 sahifa (`MAX_SNAPSHOT_PAGES`, 200 000 yozuv) chegarasiga yetilsa tiklash
+tugaydi, lekin WARN yoziladi (bonus tarixi to'liq bo'lmasligi mumkin).
 
 API: `GET /api/v1/loyalty/{phone}` → `{phone, balance, entries}` (20 ta oxirgisi). Telegram: `/bonus 90 123 45 67`.
 
