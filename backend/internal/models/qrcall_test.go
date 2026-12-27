@@ -35,8 +35,8 @@ func TestQRCallEnabledNeedsMenuAndSwitch(t *testing.T) {
 		`{"business_type":"cafe","qr_menu":false,"qr_call":true}`:    false,
 		`{"business_type":"cafe","qr_menu":true}`:                    false,
 		`{"business_type":"shop","qr_menu":true,"qr_call":true}`:     false,
-		``:          false,
-		`not json`:  false,
+		``:         false,
+		`not json`: false,
 	}
 	for raw, want := range cases {
 		if got := QRCallEnabled(json.RawMessage(raw)); got != want {

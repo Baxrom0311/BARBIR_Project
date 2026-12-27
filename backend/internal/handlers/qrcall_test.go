@@ -155,13 +155,16 @@ func TestQRCallFlowCooldownAckAndValidation(t *testing.T) {
 	}
 
 	// invalid inputs
-	for _, c := range []struct{ tok, ref, kind string; want int }{
+	for _, c := range []struct {
+		tok, ref, kind string
+		want           int
+	}{
 		{qrTok, ref, "pizza", 400},
 		{qrTok, "zz", "waiter", 400},
 		{"short", ref, "waiter", 400},
 		{qrTok, models.QRTableRef(qrTok, "tbl-9"), "waiter", 404}, // removed table
-		{qrTok, "0123456789", "waiter", 404},                       // unknown ref
-		{strings.Repeat("z", 32), ref, "waiter", 404},              // unknown token
+		{qrTok, "0123456789", "waiter", 404},                      // unknown ref
+		{strings.Repeat("z", 32), ref, "waiter", 404},             // unknown token
 	} {
 		if code, _ := postCall(h, c.tok, c.ref, c.kind, "2.2.2.2"); code != c.want {
 			t.Errorf("%+v: %d", c, code)
