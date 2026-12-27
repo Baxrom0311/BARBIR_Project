@@ -109,6 +109,13 @@ Design: `docs/superpowers/specs/2026-12-26-cafe-fastfood-v2-design.md`. A plain 
   `order_no > 0`, `order_type` in `dine_in|takeaway|delivery`, `service_charge_uzs >= 0`, `sale_id` empty or equal to the
   sale id, `order_day` empty (derived from `created_at` in Asia/Tashkent) or `YYYY-MM-DD`, text fields <= 500 bytes,
   <= 500 lines. `service_charge_uzs` is already part of the sale `total_uzs`. `"cafe": null` equals absent.
+- `sale` -> `cafe.delivery` (optional, migration 025, delivery orders of the `delivery` module only; absent everywhere else
+  and from older kassas): `{"phone": "+998 90 123 45 67", "address": "...", "landmark": "", "note": "", "fee_uzs": 10000,
+  "payment": "paid|cod"}`. `fee_uzs` (>= 0, negative rejects the sale) is already part of the sale `total_uzs` (like the
+  service charge). Stored as `cafe_orders.delivery` (JSONB) + `cafe_orders.delivery_fee_uzs`; dropped when `order_type`
+  is not `delivery`; unknown `payment` = `paid`; texts clipped to 500 characters. Returned by the restore snapshot.
+  The local delivery status / courier (Tayyorlanmoqda / Yo'lda / Yetkazildi) is NOT synced; a cancelled delivery is a
+  refund (normal `sale` refund row with `refund_of_sale_id`). Spec: `docs/superpowers/specs/2026-12-27-cafe-delivery.md`.
 - `cafe_features`: payload = the desktop `CafeFeatures` JSON object (`business_type` `shop|fastfood|cafe` + module switches).
   Stored per shop in `shop_features` (last pushed wins, `updated_at` = event `created_at`), always logged for pull, also
   readable/writable over `GET/PUT /api/v1/shop/features`. Not an object or an unknown `business_type` -> rejected.
