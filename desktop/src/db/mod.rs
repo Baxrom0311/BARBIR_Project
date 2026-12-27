@@ -252,6 +252,10 @@ impl Database {
         if !column_names("sales")?.iter().any(|c| c == "approved_by") {
             conn.execute("ALTER TABLE sales ADD COLUMN approved_by TEXT NOT NULL DEFAULT ''", [])?;
         }
+        // Block price printed on the shelf tag (local only; -1 = tag printed before it was remembered).
+        if !column_names("tag_prints")?.iter().any(|c| c == "pack_price_uzs") {
+            conn.execute("ALTER TABLE tag_prints ADD COLUMN pack_price_uzs INTEGER NOT NULL DEFAULT -1", [])?;
+        }
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku COLLATE NOCASE)",
             [],

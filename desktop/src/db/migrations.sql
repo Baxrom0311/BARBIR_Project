@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS quick_items (
 CREATE TABLE IF NOT EXISTS tag_prints (
     product_id TEXT PRIMARY KEY,
     price_uzs INTEGER NOT NULL,
+    pack_price_uzs INTEGER NOT NULL DEFAULT -1,
     printed_at TEXT NOT NULL
 );
 

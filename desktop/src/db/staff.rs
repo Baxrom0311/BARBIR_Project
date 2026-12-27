@@ -794,25 +794,28 @@ impl Database {
         })
     }
 
-    /// Remembers which price a product's shelf tag was printed with.
-    pub fn record_tag_print(&self, product_id: &str, price_uzs: i64) -> DbResult<()> {
+    /// Remembers which prices a product's shelf tag was printed with: one piece and the block price (0 when the
+    /// tag has no block line). Local only, never synced.
+    pub fn record_tag_print(&self, product_id: &str, price_uzs: i64, pack_price_uzs: i64) -> DbResult<()> {
         let now = now_iso();
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO tag_prints (product_id, price_uzs, printed_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(product_id) DO UPDATE SET price_uzs = excluded.price_uzs, printed_at = excluded.printed_at",
-                params![product_id, price_uzs, now],
+                "INSERT INTO tag_prints (product_id, price_uzs, pack_price_uzs, printed_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(product_id) DO UPDATE SET price_uzs = excluded.price_uzs,
+                     pack_price_uzs = excluded.pack_price_uzs, printed_at = excluded.printed_at",
+                params![product_id, price_uzs, pack_price_uzs, now],
             )?;
             Ok(())
         })
     }
 
-    /// product id -> price printed on its tag.
-    pub fn tag_print_prices(&self) -> DbResult<std::collections::HashMap<String, i64>> {
+    /// product id -> `(piece price, block price)` printed on its tag. The block price is -1 for a tag printed
+    /// before block prices were remembered (it is then not compared).
+    pub fn tag_print_prices(&self) -> DbResult<std::collections::HashMap<String, (i64, i64)>> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT product_id, price_uzs FROM tag_prints")?;
+            let mut stmt = conn.prepare("SELECT product_id, price_uzs, pack_price_uzs FROM tag_prints")?;
             let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))?
                 .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
             Ok(rows)
         })

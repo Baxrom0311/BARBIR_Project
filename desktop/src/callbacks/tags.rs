@@ -76,6 +76,20 @@ pub(crate) fn block_price(p: &crate::db::products::Product) -> Option<(i64, i64)
     (p.pack_qty > 1).then(|| (p.pack_qty, p.pack_sale_price.unwrap_or_else(|| p.sale_price.saturating_mul(p.pack_qty))))
 }
 
+/// Price of one block as printed on a tag (0 when the product has no block line).
+pub(crate) fn pack_price_of(p: &crate::db::products::Product) -> i64 {
+    block_price(p).map(|(_, price)| price).unwrap_or(0)
+}
+
+/// Does the shelf tag need reprinting? `printed` is `(piece price, block price)` of the last printed tag
+/// (block price -1 = unknown, then only the piece price is compared); `None` = never printed.
+pub(crate) fn tag_is_stale(printed: Option<(i64, i64)>, sale_price: i64, pack_price: i64) -> bool {
+    match printed {
+        None => true,
+        Some((old_sale, old_pack)) => old_sale != sale_price || (old_pack >= 0 && old_pack != pack_price),
+    }
+}
+
 /// Printer for shelf tags: the optional `label_printer_name` setting, else the receipt printer, else the default.
 pub(crate) fn pick_label_printer(label: Option<String>, receipt: Option<String>) -> String {
     [label, receipt]
@@ -124,10 +138,7 @@ pub(crate) fn refresh_tags_ui(ui: &MainWindow, st: &AppState) {
     let filter = ui.get_tags_filter();
     let printed = st.db.tag_print_prices().unwrap_or_default();
     let all = st.db.search_products(&query, crate::db::products::ProductFilter::All, None, 400).unwrap_or_default();
-    let changed = |p: &crate::db::products::Product| match printed.get(&p.id) {
-        Some(old) => *old != p.sale_price,
-        None => true,
-    };
+    let changed = |p: &crate::db::products::Product| tag_is_stale(printed.get(&p.id).copied(), p.sale_price, pack_price_of(p));
     let counts = vec![
         all.len() as i32,
         all.iter().filter(|p| changed(p)).count() as i32,
@@ -148,7 +159,8 @@ pub(crate) fn refresh_tags_ui(ui: &MainWindow, st: &AppState) {
             name: p.name.clone().into(),
             price_text: price_label(p).into(),
             note: match printed.get(&p.id) {
-                Some(old) if *old != p.sale_price => format!("Narxi o'zgargan · {} → {}", format_uzs(*old), format_uzs(p.sale_price)),
+                Some((old, _)) if *old != p.sale_price => format!("Narxi o'zgargan · {} → {}", format_uzs(*old), format_uzs(p.sale_price)),
+                Some(_) if changed(p) => "Blok narxi o'zgargan".to_string(),
                 None => "Teg hali chop etilmagan".to_string(),
                 _ => String::new(),
             }
@@ -174,6 +186,47 @@ pub(crate) fn refresh_tags_ui(ui: &MainWindow, st: &AppState) {
     ui.set_tag_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
     ui.set_tags_selected_count(st.tag_selection.len() as i32);
     ui.set_tags_total_copies(st.tag_selection.values().sum::<i64>() as i32);
+}
+
+/// Prints the selected tags on a worker thread and remembers the printed prices after a successful send.
+fn print_selected(ui: &MainWindow, st: &mut AppState) {
+    if st.tag_selection.is_empty() {
+        return;
+    }
+    let (printer, separate) = label_printer(&st.db);
+    let opts = tag_options(ui);
+    let mut picked: Vec<(crate::db::products::Product, i64)> = st
+        .tag_selection
+        .iter()
+        .filter_map(|(id, copies)| st.db.get_product_by_id(id).ok().map(|p| (p, *copies)))
+        .collect();
+    // tags come out in the order of the list on screen (by name), not in hash order
+    picked.sort_by(|a, b| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()));
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut done: Vec<(String, i64, i64)> = Vec::new();
+    for (p, copies) in &picked {
+        {
+            bytes.extend(crate::hardware::printer::build_price_tag_tspl_sized(&p.name, &p.barcode, p.sale_price, p.unit_code(), block_price(&p), *copies as u32, opts));
+            done.push((p.id.clone(), p.sale_price, pack_price_of(p)));
+        }
+    }
+    // The label printer can be slow or jammed: print on a worker thread, never on the UI thread.
+    let db = st.db.clone();
+    let printed_flag = Arc::clone(&st.tags_printed);
+    let ui_bg = ui.as_weak();
+    set_toast(ui, st, "Teglar chop etilmoqda...", false);
+    std::thread::spawn(move || {
+        let res = send_label_bytes(&printer, &bytes, separate);
+        let ok = res.sent_to_hardware && !res.fallback_used;
+        if res.sent_to_hardware {
+            for (id, price, pack) in done {
+                let _ = db.record_tag_print(&id, price, pack);
+            }
+            // the timer clears the selection on the UI thread
+            printed_flag.store(true, Ordering::Relaxed);
+        }
+        toast_from_thread(ui_bg, ok, format!("Teglar: {}", res.message));
+    });
 }
 
 pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
@@ -235,7 +288,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let printed = st.db.tag_print_prices().unwrap_or_default();
         let all = st.db.search_products("", crate::db::products::ProductFilter::All, None, 400).unwrap_or_default();
         for p in all {
-            if printed.get(&p.id) != Some(&p.sale_price) {
+            if tag_is_stale(printed.get(&p.id).copied(), p.sale_price, pack_price_of(&p)) {
                 st.tag_selection.entry(p.id).or_insert(1);
             }
         }
@@ -256,43 +309,24 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         refresh_tags_ui(&ui, &st);
     });
     on!(on_tags_print, |ui, st| {
+        print_selected(&ui, &mut st);
+    });
+    // "Hammasini chop etish" on the changed-price list: pick every stale tag (1 copy each), then print.
+    on!(on_tags_print_changed, |ui, st| {
+        let printed = st.db.tag_print_prices().unwrap_or_default();
+        let all = st.db.search_products("", crate::db::products::ProductFilter::All, None, 400).unwrap_or_default();
+        st.tag_selection.clear();
+        for p in all {
+            if tag_is_stale(printed.get(&p.id).copied(), p.sale_price, pack_price_of(&p)) {
+                st.tag_selection.insert(p.id, 1);
+            }
+        }
         if st.tag_selection.is_empty() {
-            return;
+            set_toast(&ui, &mut st, "Yangilanishi kerak bo'lgan teg yo'q", false);
+        } else {
+            print_selected(&ui, &mut st);
         }
-        let (printer, separate) = label_printer(&st.db);
-        let opts = tag_options(&ui);
-        let mut picked: Vec<(crate::db::products::Product, i64)> = st
-            .tag_selection
-            .iter()
-            .filter_map(|(id, copies)| st.db.get_product_by_id(id).ok().map(|p| (p, *copies)))
-            .collect();
-        // tags come out in the order of the list on screen (by name), not in hash order
-        picked.sort_by(|a, b| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()));
-        let mut bytes: Vec<u8> = Vec::new();
-        let mut done: Vec<(String, i64)> = Vec::new();
-        for (p, copies) in &picked {
-            {
-                bytes.extend(crate::hardware::printer::build_price_tag_tspl_sized(&p.name, &p.barcode, p.sale_price, p.unit_code(), block_price(&p), *copies as u32, opts));
-                done.push((p.id.clone(), p.sale_price));
-            }
-        }
-        // The label printer can be slow or jammed: print on a worker thread, never on the UI thread.
-        let db = st.db.clone();
-        let printed_flag = Arc::clone(&st.tags_printed);
-        let ui_bg = ui.as_weak();
-        set_toast(&ui, &mut st, "Teglar chop etilmoqda...", false);
-        std::thread::spawn(move || {
-            let res = send_label_bytes(&printer, &bytes, separate);
-            let ok = res.sent_to_hardware && !res.fallback_used;
-            if res.sent_to_hardware {
-                for (id, price) in done {
-                    let _ = db.record_tag_print(&id, price);
-                }
-                // the timer clears the selection on the UI thread
-                printed_flag.store(true, Ordering::Relaxed);
-            }
-            toast_from_thread(ui_bg, ok, format!("Teglar: {}", res.message));
-        });
+        refresh_tags_ui(&ui, &st);
     });
     on!(on_tags_print_test, |ui, st| {
         // one tag of the product shown in the preview; it is not remembered as "printed"

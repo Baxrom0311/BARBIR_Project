@@ -39,5 +39,9 @@ export global SyncHealth {
     in-out property <string> failed-reason: "";
     in-out property <int> pending-count: 0;
     in-out property <string> status: "";
+    // "19.12 14:40" of the last event the server accepted, or "hali yo'q"
+    in-out property <string> last-ok-text: "hali yo'q";
     callback retry();
+    // re-read the counts and the last-sync time (called when the Sinxronizatsiya section opens)
+    callback refresh();
 }

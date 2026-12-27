@@ -303,6 +303,7 @@ export component MainWindow inherits Window {
     callback tags-select-changed();
     callback tags-clear();
     callback tags-print();
+    callback tags-print-changed();
     // Boards O1/O5/O6/O7/O12 (home, suppliers, quick sections, tags, write-off) extra state
     in-out property <int> journal-filter: 0;
     in-out property <[int]> journal-counts: [0, 0, 0, 0];
@@ -1546,6 +1547,7 @@ export component MainWindow inherits Window {
                     search-edited => { root.tags-search-edited(); }
                     clear-selection => { root.tags-clear(); }
                     print => { root.tags-print(); }
+                    print-changed => { root.tags-print-changed(); }
                     counts: root.tags-counts;
                     size-index <=> root.tags-size;
                     show-barcode <=> root.tags-show-barcode;

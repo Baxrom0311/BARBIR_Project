@@ -220,6 +220,9 @@ export component SettingsTab inherits Rectangle {
             if (i == 2) {
                 DevicesState.refresh();
             }
+            if (i == 7) {
+                SyncHealth.refresh();
+            }
         }
     }
 
@@ -573,8 +576,16 @@ export component SettingsTab inherits Rectangle {
                             // ---------------------------------------------------------- 7: Sinxronizatsiya
                             if root.section == 7: Text { text: "Sinxronizatsiya"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
                             if root.section == 7: Text {
-                                text: "Yuborilmagan: " + SyncHealth.pending-count + " ta. Serverga o'tmagan (xato) hodisalar: " + SyncHealth.failed-count + " ta.";
-                                font-size: 13px; font-weight: 600; color: Theme.k-muted; wrap: word-wrap;
+                                text: "Yuborilmagan hodisalar: " + SyncHealth.pending-count;
+                                font-size: 14px; font-weight: 700; color: Theme.k-text; wrap: word-wrap;
+                            }
+                            if root.section == 7: Text {
+                                text: "Oxirgi muvaffaqiyatli sinxron: " + SyncHealth.last-ok-text;
+                                font-size: 14px; font-weight: 700; color: Theme.k-text; wrap: word-wrap;
+                            }
+                            if root.section == 7: Text {
+                                text: "Xatolik bilan rad etilgan: " + SyncHealth.failed-count;
+                                font-size: 14px; font-weight: 700; color: SyncHealth.failed-count > 0 ? (Theme.dark-mode ? #FCA5A5 : #B91C1C) : Theme.k-text; wrap: word-wrap;
                             }
                             if root.section == 7 && SyncHealth.failed-count > 0: Text {
                                 text: "Oxirgi xato: " + (SyncHealth.failed-reason == "" ? "noma'lum" : SyncHealth.failed-reason);
