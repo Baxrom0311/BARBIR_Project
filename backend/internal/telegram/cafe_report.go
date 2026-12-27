@@ -27,7 +27,7 @@ const (
 )
 
 // cafeOnlyHint is the reply of the cafe commands for a plain shop.
-const cafeOnlyHint = "Bu buyruq faqat kafe / fast-food rejimi uchun (kassada: Sozlamalar → Biznes turi)."
+const cafeOnlyHint = "Bu buyruq faqat kafe / fast-food rejimi uchun (kassada: Ombor → Sozlamalar → Biznes turi va modullar)."
 
 // cafePeriod resolves the /kafe argument into a label and an order-day window (Tashkent). ok = false for an
 // unknown argument.
