@@ -133,6 +133,9 @@ func main() {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("HEARTBEAT_ALERTS")), "true") {
 		go api.RunHeartbeatAlerts(ctx)
 	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("DAILY_DIGEST")), "true") && bot != nil {
+		go bot.RunDailyDigest(ctx, telegram.DigestHourFromEnv(os.Getenv("DIGEST_HOUR")), telegram.DigestLocation())
+	}
 
 	srv := &http.Server{
 		Addr:              os.Getenv("BIND_HOST") + ":" + cfg.Port, // BIND_HOST=127.0.0.1 behind a reverse proxy
