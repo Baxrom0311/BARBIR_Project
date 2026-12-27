@@ -69,7 +69,8 @@ pub(crate) fn on_timer_tick(ui: &MainWindow) {
 fn beep() {
     #[cfg(windows)]
     {
-        use windows::Win32::UI::WindowsAndMessaging::{MessageBeep, MB_ICONEXCLAMATION};
+        use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+        use windows::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
         // SAFETY: MessageBeep has no pointer arguments; it only queues the system sound.
         let _ = unsafe { MessageBeep(MB_ICONEXCLAMATION) };
     }
