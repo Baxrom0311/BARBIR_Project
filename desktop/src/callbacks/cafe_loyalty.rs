@@ -215,9 +215,9 @@ fn render_popup(ui: &MainWindow, st: &AppState) {
     let base = subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
     let cap = loyalty::spend_cap(spendable, base, settings.max_share_pct);
     g.set_can_spend(cap > 0);
-    // Oflayn: shu kassada yozilgan, hali serverga yetmagan bonus sarflanmaydi (boshqa kassada ikki marta sarflanmasin).
+    // Bir nechta kassali do'kon, oflayn: shu kassada yozilgan, server hali qabul qilmagan bonus kutadi.
     let waiting = if spendable < balance {
-        format!(" ({} so'm bonus internet tiklangach ishlatiladi)", format_uzs(balance - spendable.max(0)))
+        format!(" ({} so'm bonus server tasdiqlagach ishlatiladi)", format_uzs(balance - spendable.max(0)))
     } else {
         String::new()
     };

@@ -85,13 +85,22 @@ Kassada (menyu tugmalari ekrani) jami ustida "+ Bonus (mijoz telefoni)"; oddiy k
 1. **Bir chekda eng ko'pi** — egasi sozlaydigan `loyalty_max_share_pct` (standart 50%, 0..100): chekning (qo'lda
    chegirmadan keyin) shu foizidan ko'pi bonus bilan to'lanmaydi. Bitta noto'g'ri / ikki marta sarflangan bonusdan
    zarar shu bilan cheklanadi.
-2. **Tasdiqlanmagan bonus sarflanmaydi** (faqat bir nechta kassali do'kon, ya'ni `shop_sync_token` bo'lsa):
-   sarflash mumkin = balans − shu kassada yozilgan, hali serverga yetmagan musbat yozuvlar (`earn` / musbat
-   `refund_reversal`, outbox qatori `pending|failed`). Boshqacha aytganda: oxirgi server tasdiqlagan balans − hali
-   yuborilmagan sarflar. Kod: `loyalty::offline_spendable`, `spendable_conn`; UI (`bonus_for`, telefon oynasi) va
-   tranzaksiya (`plan_tx`) bir xil sonni ishlatadi. Onlayn outbox 10 soniyada bo'shaydi — farq sezilmaydi; oflayn
-   oynada "X so'm bonus internet tiklangach ishlatiladi" deb yoziladi. Boshqa kassadan pull bilan kelgan va restore
-   snapshot'dan olingan yozuvlar tasdiqlangan hisoblanadi. Bitta kassa (shop token yo'q, outbox hech qachon sync
-   bo'lmasligi mumkin) oddiy balansni ishlatadi — mijoz yig'ganini doim sarflay oladi.
+2. **Tasdiqlanmagan bonus sarflanmaydi** (faqat bir nechta kassali do'kon): sarflash mumkin =
+   `min(mahalliy balans, server tasdiqlagan balans − shu kassaning hali yuborilmagan sarflari)`, manfiy emas.
+   "Server tasdiqlagan balans" = ledger, shu kassaning outbox'da hali `pending` turgan yozuvlarisiz (pull'dan,
+   restore snapshot'dan kelgan va server qabul qilgan o'z yozuvlari). `failed` qatorlar hisobga olinmaydi (server ularni
+   butunlay rad etgan — ularni hech narsa tasdiqlamaydi, aks holda bunday bonus abadiy sarflanmay qolardi).
+   Amalda: oflayn shu kassada yig'ilgan bonus server qabul qilguncha kutadi. Kod: `loyalty::offline_spendable`,
+   `pending_conn`, `spendable_conn`; UI (`bonus_for`, telefon oynasi) va tranzaksiya (`plan_tx`) bir xil sonni
+   ishlatadi. Onlayn outbox 10 soniyada bo'shaydi — farq sezilmaydi; oflayn oynada "X so'm bonus server tasdiqlagach
+   ishlatiladi" deb yoziladi.
+   **"Bir nechta kassa" belgisi:** pull'da BOSHQA device_id'dan `sale` / `loyalty_entry` / `shift_open` /
+   `shift_close` / `cash_op` hodisasi kelgan bo'lsa (`settings.cafe_peer_kassa_seen`, birinchi ko'rilgan device_id,
+   `loyalty::note_remote_device`). `shop_sync_token` belgi EMAS — har bir litsenziyali kassada bor. Telefon ilovasi
+   (faqat ombor/katalog hodisalari) va web panel belgini qo'ymaydi. Belgi qo'yilgach o'chmaydi (ikkinchi kassa olib
+   tashlansa ham — faqat oflayn paytda farq qiladi). Bitta kassa oddiy balansni ishlatadi — mijoz yig'ganini doim
+   (oflayn ham) sarflay oladi. Ikkinchi kassa birinchi pull'gacha (bir-birini hali ko'rmagan) "bitta" hisoblanadi.
+   Halol baho: bu band ikki marta sarflashni TO'XTATMAYDI — u faqat boshqa kassalar hali ko'rmagan bonusni sarflashni
+   kechiktiradi; asosiy himoya 1-band (ulush chegarasi).
 3. Qolgan xavf: ikki kassa bir vaqtda oflayn bo'lib, bir xil TASDIQLANGAN balansni sarflasa — buni mahalliy ma'lumot
    bilan to'xtatib bo'lmaydi; 1-band zararni cheklaydi, balans manfiy bo'lib keyingi xaridlarda qoplanadi.
