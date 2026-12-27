@@ -151,7 +151,7 @@ table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/sr
   | `table` | table id | `{id, label, zone, seats, sort_order, is_active}`; a removed table is sent with `is_active: false` (tables are never hard-deleted; null also just hides it) |
   | `stop` | dish product id | `{product_id, stop_day ("YYYY-MM-DD", Tashkent day of the stop), stopped_at, stopped_by}`; null = not stopped (stop-list "TUGADI"). Kassas count a stop only on its `stop_day` unless the owner keeps stops overnight; the automatic "xomashyo tugadi" stop is computed locally and never sent |
   | `combo` | combo product id | `{product_id, slots: [{name, qty, default_product_id, swaps: [{product_id, surcharge}]}]}` (slot number = position); null = no longer a combo. Deferred while the combo or a component product is unknown |
-  | `qr_menu` | always `menu` | `{token, title}`: the public QR menu (`GET /menu/{token}`, docs/superpowers/specs/2026-12-27-cafe-qr-menu.md). `token` = 22..64 of `A-Z a-z 0-9 _ -`, `title` <= 100 characters; any other key is rejected. A token another shop already holds is rejected (unique across shops). The page is shown only while the shop profile is fastfood/cafe with `qr_menu: true` |
+  | `qr_menu` | always `menu` | `{token, title}`: the public QR menu (`GET /menu/{token}`, docs/superpowers/specs/2026-12-27-cafe-qr-menu.md). `token` = 22..64 of `A-Z a-z 0-9 _ -`, `title` <= 100 characters; any other key is rejected. A token another shop already holds is rejected (unique across shops). The page is shown only while the shop profile is fastfood/cafe with `qr_menu: true`. Optional `rotated_at` (RFC 3339, when the token was made): **not plain LWW** — the server and every kassa keep the token with the newest `rotated_at` (missing = oldest, tie = larger token) whatever the event's `updated_at`, while `title` stays last writer wins by `updated_at`; so a kassa that pushes a title change with a stale token never undoes another kassa's "Yangi havola". The per-table refs of table QR cards (`?t=`) derive from the token (spec 2026-12-27-cafe-qr-call.md) |
   A change that touches several entities queues one event per entity in the same SQLite transaction (saving a modifier group
   also sends `menu_item` for its options, which get hidden from the menu; deleting a group also sends the new `dish_modifiers`
   of every dish that used it; moving a tile sends `menu_item` for every tile of that category).
@@ -337,3 +337,16 @@ without it the files are plain gzip, so protect the directory (disk encryption /
 Restore: `DATABASE_URL=... go run ./cmd/tenantrestore --shop NEWSHOP --file <file> [--identity key.txt] [--force]`. One
 transaction, every row re-keyed to `--shop`, `ON CONFLICT DO NOTHING` (a re-run adds nothing, nothing is overwritten); a
 non-empty target is refused unless `--force` (merge). The `sync_log` sequence is advanced past the restored rows.
+
+## Guest calls from table QR cards (cafe module `qr_call`)
+
+Not an outbox event and not in the pull: guest calls are ephemeral (15 minutes). Spec:
+`docs/superpowers/specs/2026-12-27-cafe-qr-call.md`.
+
+- Guest page: `POST /menu/{token}/call` (public form, `t` = table ref, `kind` = `waiter|bill`) stores a row in `qr_calls`.
+- Kassa: while `CafeFeatures.qr_call_on()` the sync worker (after the heartbeat step) every ~10 s first sends the ids the
+  cashier / waiter dismissed (`POST /api/v1/cafe/calls/ack {"ids": [...]}`, idempotent, re-sent after a failure), then reads
+  `GET /api/v1/cafe/calls` (`{calls: [{id, table_ref, table_label, kind, created_at}], server_time}`, live = not acked and
+  younger than 15 min). The server list is the truth: a call acked by another kassa / phone disappears on the next poll. With the
+  module off nothing is sent. A 404/501 (older server) is ignored.
+

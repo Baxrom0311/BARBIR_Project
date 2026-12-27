@@ -60,5 +60,7 @@ o'zgartiriladi va odatdagi sinxron orqali serverga boradi; sahifa ~1 daqiqada ya
 - Rust: `cafe/qr_menu.rs` (token, ensure/rotate va outbox, pull qo'llash, config_sync orqali, features JSON inert),
   `hardware/printer.rs` (QR karta baytlari), `callbacks/cafe_qr_menu.rs` (server ogohlantirishi, QR rasmi).
 
-## Keyingi bosqich (qilinmagan)
-Stol raqami QR'da (`?t=5`), telefondan buyurtma / ofitsiantni chaqirish, rasm, til tanlash, menyuni oflayn LAN orqali berish.
+## Keyingi bosqich
+Stol QR kartasi va ofitsiantni chaqirish / hisob so'rash: `2026-12-27-cafe-qr-call.md` (u yerda token poygasi tuzatishi ham:
+`rotated_at`, oyna ochilganda token yaratilmaydi). Qilinmagan: telefondan buyurtma, rasm, til tanlash, menyuni oflayn LAN
+orqali berish.
