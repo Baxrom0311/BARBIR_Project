@@ -16,12 +16,24 @@ pub(crate) fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
     ui.global::<CafeQrMenu>().set_calls_on(f.qr_call_on());
 }
 
-/// `load_setup` dan: saqlangan modul yoqiq bo'lsa token tayyorlanadi (do'kon nomi o'zgargan bo'lsa yangilanadi) va
-/// havola ko'rsatiladi. O'chiq bo'lsa hech narsa yozilmaydi.
+/// `load_setup` dan: saqlangan modul yoqiq bo'lsa mavjud havola ko'rsatiladi (do'kon nomi o'zgargan bo'lsa sarlavha
+/// yangilanadi). O'chiq bo'lsa hech narsa yozilmaydi.
+// Oyna ochilganda token HECH QACHON yaratilmaydi: bu kassa do'konning tokenini hali pull qilmagan bo'lsa, raqobatchi
+// token chop etilgan QR'larni o'ldirardi. Token faqat modul yoqilganda / "Yangi havola" da yaratiladi.
 pub(crate) fn load(ui: &MainWindow, db: &Database, f: &CafeFeatures) {
     clear(ui);
-    if f.qr_menu_on() {
-        ensure_and_show(ui, db);
+    if !f.qr_menu_on() {
+        return;
+    }
+    match db.cafe_qr_menu_refresh_title(&store_title(db)) {
+        Ok(Some(s)) => show(ui, db, &s),
+        Ok(None) => ui
+            .global::<CafeQrMenu>()
+            .set_note("Havola hali yo'q: boshqa kassadan sinxron kelishini kuting yoki \"Yangi havola\" ni bosing".into()),
+        Err(err) => {
+            tracing::warn!(error = %err, "QR menyu havolasini o'qib bo'lmadi");
+            set_status(ui, &format!("QR menyu havolasini o'qib bo'lmadi: {err}"), true);
+        }
     }
 }
 

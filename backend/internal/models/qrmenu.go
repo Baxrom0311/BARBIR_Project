@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -47,6 +48,9 @@ func ValidQRMenuToken(s string) bool {
 type QRMenuSettings struct {
 	Token string `json:"token"`
 	Title string `json:"title"`
+	// RotatedAt (RFC 3339) is when Token was made ("Yangi havola" / module switched on). The token with the newest
+	// RotatedAt wins regardless of updated_at (see MergeQRMenu); "" = an older kassa (oldest).
+	RotatedAt string `json:"rotated_at,omitempty"`
 }
 
 // ParseQRMenuSettings validates the data object of a qr_menu entity: a well-formed token and a title of at most
@@ -58,6 +62,10 @@ func ParseQRMenuSettings(data json.RawMessage) (QRMenuSettings, error) {
 	}
 	s.Token = strings.TrimSpace(s.Token)
 	s.Title = strings.TrimSpace(s.Title)
+	s.RotatedAt = strings.TrimSpace(s.RotatedAt)
+	if len(s.RotatedAt) > 40 {
+		return QRMenuSettings{}, errors.New("qr_menu rotated_at too long")
+	}
 	if !ValidQRMenuToken(s.Token) {
 		return QRMenuSettings{}, errors.New("qr_menu token must be 22..64 characters of A-Z a-z 0-9 _ -")
 	}
@@ -65,6 +73,40 @@ func ParseQRMenuSettings(data json.RawMessage) (QRMenuSettings, error) {
 		return QRMenuSettings{}, errors.New("qr_menu title too long")
 	}
 	return s, nil
+}
+
+// QRRotationNewer reports whether token a (made at aAt) beats token b (made at bAt): the newer rotated_at wins, an
+// unreadable / missing one is the oldest, and equal times are broken by the larger token so every kassa and the
+// server pick the same one. The kassa (desktop cafe/qr_menu.rs rotation_newer) implements the same rule.
+func QRRotationNewer(aAt, aTok, bAt, bTok string) bool {
+	pa, ea := time.Parse(time.RFC3339Nano, strings.TrimSpace(aAt))
+	pb, eb := time.Parse(time.RFC3339Nano, strings.TrimSpace(bAt))
+	switch {
+	case ea == nil && eb == nil && !pa.Equal(pb):
+		return pa.After(pb)
+	case ea == nil && eb != nil:
+		return true
+	case ea != nil && eb == nil:
+		return false
+	}
+	return aTok > bTok
+}
+
+// MergeQRMenu merges an incoming qr_menu entity into the stored one: the token (with its rotated_at) is the one
+// rotated last (QRRotationNewer), the title is last writer wins by updated_at (an equal stamp applies, like every
+// cafe_config entity), and the result is stamped with the newer updated_at. So a kassa that pushes a title change
+// with a stale token can never undo another kassa's "Yangi havola", and a late rotation still wins over a newer
+// title-only edit. changed = false when the stored entity stays as it is.
+func MergeQRMenu(stored QRMenuSettings, storedAt time.Time, in QRMenuSettings, inAt time.Time) (QRMenuSettings, time.Time, bool) {
+	out, at := stored, storedAt
+	if QRRotationNewer(in.RotatedAt, in.Token, stored.RotatedAt, stored.Token) {
+		out.Token, out.RotatedAt = in.Token, in.RotatedAt
+	}
+	if !inAt.Before(storedAt) {
+		out.Title = in.Title
+		at = inAt
+	}
+	return out, at, out != stored || !at.Equal(storedAt)
 }
 
 // QRMenuEnabled reports whether a stored feature profile shows the QR menu: business_type fastfood|cafe AND the

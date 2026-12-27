@@ -189,7 +189,13 @@ func cafeConfigKey(kind, key string) string { return kind + "\x00" + key }
 // putCafeConfigLocked is the JSON-store twin of putCafeConfig (caller holds l.mu).
 func (l *LocalStore) putCafeConfigLocked(c models.CafeConfig) bool {
 	k := cafeConfigKey(c.Kind, c.Key)
-	if old, ok := l.data.CafeConfig[k]; ok && old.UpdatedAt.After(c.UpdatedAt) {
+	if old, ok := l.data.CafeConfig[k]; ok && c.Kind == models.CafeConfigQRMenu {
+		merged, apply := mergeQRMenuLocked(old, c) // token rotated last wins, see putQRMenuConfig
+		if !apply {
+			return false
+		}
+		c = merged
+	} else if ok && old.UpdatedAt.After(c.UpdatedAt) {
 		return false
 	}
 	if l.data.CafeConfig == nil {

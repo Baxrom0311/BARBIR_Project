@@ -190,3 +190,26 @@ func TestQRCallPerIPRateLimit(t *testing.T) {
 		t.Fatalf("after %d posts: %d", qrCallPerIPWindow+1, last)
 	}
 }
+
+func TestQRMenuStaleKassaCanNotUndoARotation(t *testing.T) {
+	_, h := pullAPI(t)
+	oldTok, newTok := strings.Repeat("o", 32), strings.Repeat("n", 32)
+	pushEvents(t, h, "secret-token", "kassa-1",
+		qrEv("f1", "cafe_features", `{"business_type":"cafe","qr_menu":true,"updated_at":"2026-12-27T08:00:00Z"}`),
+		qrCfg("q1", "qr_menu", "menu", fmt.Sprintf(`{"token":%q,"title":"Kafe","rotated_at":"2026-12-27T08:00:00Z"}`, oldTok), "2026-12-27T08:00:00Z"),
+	)
+	// kassa 1 rotates
+	pushEvents(t, h, "secret-token", "kassa-1",
+		qrCfg("q2", "qr_menu", "menu", fmt.Sprintf(`{"token":%q,"title":"Kafe","rotated_at":"2026-12-27T10:00:00Z"}`, newTok), "2026-12-27T10:00:00Z"))
+	// kassa 2 has not pulled yet and pushes a title change with the old token and a newer updated_at
+	pushEvents(t, h, "secret-token", "kassa-2",
+		qrCfg("q3", "qr_menu", "menu", fmt.Sprintf(`{"token":%q,"title":"Kafe Lavash","rotated_at":"2026-12-27T08:00:00Z"}`, oldTok), "2026-12-27T11:00:00Z"))
+	rec := devReq(h, http.MethodGet, "/menu/"+newTok+".json", "", "", nil, nil)
+	var m models.QRMenu
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &m) != nil || m.Title != "Kafe Lavash" {
+		t.Fatalf("new token after stale push: %d %s", rec.Code, rec.Body)
+	}
+	if rec := devReq(h, http.MethodGet, "/menu/"+oldTok+".json", "", "", nil, nil); rec.Code != 404 {
+		t.Fatalf("old token came back: %d", rec.Code)
+	}
+}

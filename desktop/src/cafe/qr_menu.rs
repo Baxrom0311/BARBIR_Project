@@ -29,6 +29,22 @@ const MAX_TITLE_CHARS: usize = 100;
 pub struct QrMenuSettings {
     pub token: String,
     pub title: String,
+    /// When `token` was made (RFC 3339; "" = an older kassa). The token rotated last wins everywhere, whatever the
+    /// `updated_at` of the event (see [`rotation_newer`]), so a title push with a stale token can't undo a rotation.
+    pub rotated_at: String,
+}
+
+/// Same rule as the server's `models.QRRotationNewer`: token `a` (made at `a_at`) beats `b` when its rotation is newer;
+/// a missing / unreadable time is the oldest; equal times -> the larger token (every node picks the same one).
+pub fn rotation_newer(a_at: &str, a_tok: &str, b_at: &str, b_tok: &str) -> bool {
+    let pa = chrono::DateTime::parse_from_rfc3339(a_at.trim()).ok();
+    let pb = chrono::DateTime::parse_from_rfc3339(b_at.trim()).ok();
+    match (pa, pb) {
+        (Some(x), Some(y)) if x != y => x > y,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        _ => a_tok > b_tok,
+    }
 }
 
 /// Same rule as the server: 22..64 characters of `A-Z a-z 0-9 _ -`.
@@ -75,25 +91,61 @@ pub(crate) fn qr_menu_data(conn: &Connection, key: &str) -> DbResult<Option<Valu
     if key != QR_MENU_KEY {
         return Ok(None);
     }
-    Ok(load_conn(conn)?.map(|s| json!({"token": s.token, "title": s.title})))
+    Ok(load_conn(conn)?.map(|s| {
+        let mut d = json!({"token": s.token, "title": s.title});
+        if !s.rotated_at.is_empty() {
+            d["rotated_at"] = json!(s.rotated_at);
+        }
+        d
+    }))
 }
 
-/// Pulled `qr_menu` entity (another kassa made / rotated the token): stored locally, never queued again. A bad payload
-/// is a validation error (reported as malformed). Never deferred.
-pub(crate) fn apply_remote_qr_menu(conn: &Connection, key: &str, data: Option<&Map<String, Value>>) -> DbResult<bool> {
+/// Pulled `qr_menu` entity (another kassa made / rotated the token): stored locally, never queued again. Merge rule
+/// (same as the server's `models.MergeQRMenu`): the token rotated last wins ([`rotation_newer`]) whatever the event's
+/// age; the title / a deletion apply only when `title_wins` (the event is not older than the stored version). Returns
+/// whether anything changed. A bad payload is a validation error (reported as malformed). Never deferred.
+pub(crate) fn apply_remote_qr_menu(
+    conn: &Connection,
+    key: &str,
+    data: Option<&Map<String, Value>>,
+    title_wins: bool,
+) -> DbResult<bool> {
     if key != QR_MENU_KEY {
         return Err(DbError::Validation(format!("cafe_config: qr_menu key {key:?}")));
     }
     let Some(d) = data else {
-        conn.execute("DELETE FROM settings WHERE key = ?1", params![KEY_QR_MENU])?;
-        return Ok(true);
+        if !title_wins {
+            return Ok(false);
+        }
+        let n = conn.execute("DELETE FROM settings WHERE key = ?1", params![KEY_QR_MENU])?;
+        return Ok(n > 0);
     };
     let token = d.get("token").and_then(Value::as_str).map(str::trim).unwrap_or("");
     if !valid_token(token) {
         return Err(DbError::Validation("cafe_config: qr_menu token".into()));
     }
-    let title = clean_title(d.get("title").and_then(Value::as_str).unwrap_or(""));
-    store_conn(conn, &QrMenuSettings { token: token.to_string(), title })?;
+    let incoming = QrMenuSettings {
+        token: token.to_string(),
+        title: clean_title(d.get("title").and_then(Value::as_str).unwrap_or("")),
+        rotated_at: d.get("rotated_at").and_then(Value::as_str).map(str::trim).unwrap_or("").chars().take(40).collect(),
+    };
+    let current = load_conn(conn)?;
+    let next = match current.as_ref() {
+        None => incoming,
+        Some(cur) => {
+            let (token, rotated_at) = if rotation_newer(&incoming.rotated_at, &incoming.token, &cur.rotated_at, &cur.token) {
+                (incoming.token, incoming.rotated_at)
+            } else {
+                (cur.token.clone(), cur.rotated_at.clone())
+            };
+            let title = if title_wins { incoming.title } else { cur.title.clone() };
+            QrMenuSettings { token, title, rotated_at }
+        }
+    };
+    if current.as_ref() == Some(&next) {
+        return Ok(false);
+    }
+    store_conn(conn, &next)?;
     Ok(true)
 }
 
@@ -103,9 +155,10 @@ impl Database {
         self.with_conn(|conn| load_conn(conn))
     }
 
-    /// Makes sure a token exists and carries `title`: creates one the first time, or updates the title when the store
-    /// name changed. Only a change is stored and queued (`cafe_config` qr_menu, same transaction); otherwise nothing is
-    /// written.
+    /// The owner switched the module ON (explicit action): makes sure a token exists and carries `title` — creates one
+    /// (stamped `rotated_at` = now) only when this kassa has none, else at most updates the title. Only a change is
+    /// stored and queued (`cafe_config` qr_menu, same transaction). Never called just because a screen opened: a kassa
+    /// that has not pulled the shop's token yet must not mint a competing one (see [`Database::cafe_qr_menu_refresh_title`]).
     pub fn cafe_qr_menu_ensure(&self, title: &str) -> DbResult<QrMenuSettings> {
         let title = clean_title(title);
         self.with_conn(|conn| {
@@ -113,8 +166,8 @@ impl Database {
             let current = load_conn(&tx)?;
             let next = match current {
                 Some(s) if s.title == title => return Ok(s),
-                Some(s) => QrMenuSettings { token: s.token, title },
-                None => QrMenuSettings { token: new_token(), title },
+                Some(s) => QrMenuSettings { title, ..s },
+                None => QrMenuSettings { token: new_token(), title, rotated_at: crate::db::now_iso() },
             };
             save_and_queue(&tx, &next)?;
             tx.commit()?;
@@ -122,9 +175,27 @@ impl Database {
         })
     }
 
+    /// Screen open (setup window): the stored settings, with the title updated (and queued) when the store name
+    /// changed. NEVER creates a token (`None` = none yet: pull brings the shop's, or the owner presses "Yangi havola").
+    /// A title push keeps this kassa's token and `rotated_at`, so even a stale token can't win (rotation rule).
+    pub fn cafe_qr_menu_refresh_title(&self, title: &str) -> DbResult<Option<QrMenuSettings>> {
+        let title = clean_title(title);
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let Some(current) = load_conn(&tx)? else { return Ok(None) };
+            if current.title == title {
+                return Ok(Some(current));
+            }
+            let next = QrMenuSettings { title, ..current };
+            save_and_queue(&tx, &next)?;
+            tx.commit()?;
+            Ok(Some(next))
+        })
+    }
+
     /// "Yangi havola": a new token replaces the old one (old printed QR codes stop working once synced).
     pub fn cafe_qr_menu_rotate(&self, title: &str) -> DbResult<QrMenuSettings> {
-        let next = QrMenuSettings { token: new_token(), title: clean_title(title) };
+        let next = QrMenuSettings { token: new_token(), title: clean_title(title), rotated_at: crate::db::now_iso() };
         if !valid_token(&next.token) {
             return Err(DbError::Validation("Havola yaratib bo'lmadi".into()));
         }
@@ -207,17 +278,17 @@ mod tests {
         let tok = "b".repeat(32);
         db.with_conn(|conn| {
             let ok = json!({"token": tok, "title": "Kafe"});
-            assert!(apply_remote_qr_menu(conn, QR_MENU_KEY, ok.as_object()).expect("apply"));
-            assert!(apply_remote_qr_menu(conn, "other", ok.as_object()).is_err());
+            assert!(apply_remote_qr_menu(conn, QR_MENU_KEY, ok.as_object(), true).expect("apply"));
+            assert!(apply_remote_qr_menu(conn, "other", ok.as_object(), true).is_err());
             let bad = json!({"token": "short"});
-            assert!(apply_remote_qr_menu(conn, QR_MENU_KEY, bad.as_object()).is_err());
+            assert!(apply_remote_qr_menu(conn, QR_MENU_KEY, bad.as_object(), true).is_err());
             Ok(())
         })
         .expect("conn");
-        assert_eq!(db.cafe_qr_menu().expect("read"), Some(QrMenuSettings { token: tok, title: "Kafe".into() }));
+        assert_eq!(db.cafe_qr_menu().expect("read"), Some(QrMenuSettings { token: tok, title: "Kafe".into(), rotated_at: String::new() }));
         // nothing queued by applying a pulled entity
         assert!(qr_events(&db).is_empty());
-        db.with_conn(|conn| apply_remote_qr_menu(conn, QR_MENU_KEY, None)).expect("delete");
+        db.with_conn(|conn| apply_remote_qr_menu(conn, QR_MENU_KEY, None, true)).expect("delete");
         assert!(db.cafe_qr_menu().expect("read").is_none());
     }
 
@@ -234,6 +305,48 @@ mod tests {
         assert!(serde_json::to_string(&f).expect("json").contains("\"qr_menu\":true"));
         let back: CafeFeatures = serde_json::from_str(r#"{"business_type":"fastfood"}"#).expect("parse");
         assert!(!back.qr_menu);
+    }
+
+    #[test]
+    fn refresh_title_never_mints_a_token_and_stale_title_pushes_keep_the_rotation() {
+        let db = db();
+        assert_eq!(db.cafe_qr_menu_refresh_title("Kafe").expect("refresh"), None, "screen open: no token made");
+        assert!(qr_events(&db).is_empty());
+        let s = db.cafe_qr_menu_ensure("Kafe").expect("enable");
+        assert!(!s.rotated_at.is_empty());
+        assert_eq!(qr_events(&db)[0]["data"]["rotated_at"], s.rotated_at.as_str());
+        let renamed = db.cafe_qr_menu_refresh_title("Kafe 2").expect("refresh").expect("some");
+        assert_eq!((renamed.token.as_str(), renamed.rotated_at.as_str()), (s.token.as_str(), s.rotated_at.as_str()));
+        assert_eq!(qr_events(&db).len(), 2);
+    }
+
+    #[test]
+    fn pulled_entities_merge_by_rotation_then_title() {
+        let db = db();
+        let (old, new) = ("o".repeat(32), "n".repeat(32));
+        db.with_conn(|conn| {
+            let rotated = json!({"token": new, "title": "Kafe", "rotated_at": "2026-12-27T10:00:00Z"});
+            assert!(apply_remote_qr_menu(conn, QR_MENU_KEY, rotated.as_object(), true)?);
+            // a newer title-only event from a kassa with the stale token: title yes, token no
+            let stale = json!({"token": old, "title": "Kafe Lavash", "rotated_at": "2026-12-27T08:00:00Z"});
+            assert!(apply_remote_qr_menu(conn, QR_MENU_KEY, stale.as_object(), true)?);
+            // an OLDER event with a newer rotation: token yes, title no
+            let late = json!({"token": "l".repeat(32), "title": "Eski", "rotated_at": "2026-12-27T11:00:00Z"});
+            assert!(apply_remote_qr_menu(conn, QR_MENU_KEY, late.as_object(), false)?);
+            // an older event with nothing new: no change; an old delete is ignored
+            assert!(!apply_remote_qr_menu(conn, QR_MENU_KEY, stale.as_object(), false)?);
+            assert!(!apply_remote_qr_menu(conn, QR_MENU_KEY, None, false)?);
+            Ok(())
+        })
+        .expect("conn");
+        let s = db.cafe_qr_menu().expect("read").expect("some");
+        assert_eq!(s.token, "l".repeat(32));
+        assert_eq!(s.title, "Kafe Lavash");
+        assert_eq!(s.rotated_at, "2026-12-27T11:00:00Z");
+        assert!(qr_events(&db).is_empty());
+        assert!(rotation_newer("2026-12-27T10:00:00Z", "a", "", "b"));
+        assert!(!rotation_newer("", "b", "2026-12-27T10:00:00Z", "a"));
+        assert!(rotation_newer("2026-12-27T10:00:00Z", "b", "2026-12-27T15:00:00+05:00", "a"), "tie: larger token");
     }
 
     #[test]

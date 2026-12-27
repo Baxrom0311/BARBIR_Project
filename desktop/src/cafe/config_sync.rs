@@ -292,6 +292,19 @@ fn group_exists(conn: &Connection, id: &str) -> DbResult<bool> {
 /// caller). Every reference is checked BEFORE the first write, so a deferred event leaves no partial state.
 pub(crate) fn apply_remote(conn: &Connection, payload: &Value, defer: &mut Vec<Value>) -> DbResult<RemoteOutcome> {
     let env = parse_envelope(payload)?;
+    if env.kind == KIND_QR_MENU {
+        // Not plain LWW: the token rotated last wins even from an older event (see qr_menu::apply_remote_qr_menu).
+        let title_wins = stored_version(conn, env.kind, env.key)?.map_or(true, |local| local <= env.updated_at);
+        let changed = super::qr_menu::apply_remote_qr_menu(conn, env.key, env.data, title_wins)?;
+        if title_wins {
+            set_version(conn, env.kind, env.key, &env.updated_at.to_rfc3339())?;
+        }
+        return Ok(if changed {
+            RemoteOutcome::Applied { catalog_changed: true, warnings: Vec::new() }
+        } else {
+            RemoteOutcome::Ignored
+        });
+    }
     if let Some(local) = stored_version(conn, env.kind, env.key)? {
         if local > env.updated_at {
             return Ok(RemoteOutcome::Ignored);
@@ -305,7 +318,7 @@ pub(crate) fn apply_remote(conn: &Connection, payload: &Value, defer: &mut Vec<V
         KIND_TABLE => apply_table(conn, env.key, env.data)?,
         KIND_STOP => super::stop_list::apply_remote_stop(conn, env.key, env.data)?,
         KIND_COMBO => super::combos::apply_remote_combo(conn, env.key, env.data)?,
-        KIND_QR_MENU => super::qr_menu::apply_remote_qr_menu(conn, env.key, env.data)?,
+        KIND_QR_MENU => super::qr_menu::apply_remote_qr_menu(conn, env.key, env.data, true)?,
         _ => return Err(bad(format!("noma'lum tur {:?}", env.kind))),
     };
     if !applied {

@@ -890,7 +890,11 @@ ON CONFLICT (shop_id, id) DO NOTHING
 		} else if taken {
 			return reject("qr_menu token already used by another shop")
 		}
-		won, err := putCafeConfig(ctx, tx, shop, cfg)
+		put := putCafeConfig
+		if cfg.Kind == models.CafeConfigQRMenu {
+			put = putQRMenuConfig // the token rotated last wins (two kassas)
+		}
+		won, err := put(ctx, tx, shop, cfg)
 		if err != nil {
 			return err
 		}
