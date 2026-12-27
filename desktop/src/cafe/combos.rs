@@ -8,8 +8,8 @@
 //! - On the receipt a combo is ONE priced sale line (combo price + surcharges, the combo's own MXIK, so the fiscal
 //!   receipt has one item); its components are printed under it, indented and unpriced. The components travel with
 //!   the cafe order line (`CafeOrderLine.components`, also used by the kitchen ticket), never as extra sale items.
-//! - Checkout ([`ComboBook`]): the combo line's `unit_price` = sale price + surcharges of the picked swaps (taken from
-//!   the stored definition, never from the till), `unit_cost` = sum of the components' costs (a stockless recipe dish
+//! - Checkout ([`ComboBook`]): the combo line's `unit_price` = sale price + surcharges of the picked swaps (the
+//!   add-time snapshot carried by the pick when it still resolves to that swap, else the stored definition's), `unit_cost` = sum of the components' costs (a stockless recipe dish
 //!   at its portion cost), so profit stays right. Stock: a stock-tracked component is checked like any cart line and
 //!   deducted exactly, recorded in `cafe_combo_usage` and queued as a `stock_adjust` (reason [`REASON_COMBO`]); a
 //!   stockless component with a texnik karta deducts its ingredients through the recipe path (`retsept` events,
@@ -126,11 +126,17 @@ impl ComboDef {
     }
 }
 
-/// The cashier's choice for one slot (what travels in held carts and in the checkout input).
+/// The cashier's choice for one slot (what travels in held carts, table / phone lines and the checkout input).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComboSlotPick {
     pub slot_no: i64,
     pub product_id: String,
+    /// The swap's surcharge (per combo) when the line was ADDED ([`resolve_pick`] fills it). The line keeps that price
+    /// even if the owner edits the surcharge later; checkout charges it while the pick still resolves to this
+    /// product. `None` = older stored lines / raw input: the live surcharge applies. Absent from the JSON when `None`,
+    /// so the stored `combo_picks` text of old lines is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surcharge: Option<i64>,
 }
 
 /// A resolved component of a combo in the cart.
@@ -141,9 +147,14 @@ pub struct ComboPickItem {
     pub name: String,
     pub qty: i64,
     pub surcharge: i64,
+    /// The pick to store for this slot (with its surcharge snapshot); `None` = the slot default (a default is never
+    /// stored, so a combo with only defaults keys as `""`, exactly like a line without picks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<ComboSlotPick>,
 }
 
-/// What a combo cart line contains (`CartLine::combo`). Prices are display only: checkout re-resolves the picks.
+/// What a combo cart line contains (`CartLine::combo`). Surcharges are the add-time snapshots; checkout re-resolves
+/// the picks against the live definition and charges the same snapshots ([`slot_surcharge`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComboPick {
     pub items: Vec<ComboPickItem>,
@@ -155,8 +166,9 @@ impl ComboPick {
         self.items.iter().fold(0i64, |a, i| a.saturating_add(i.surcharge.max(0)))
     }
 
+    /// The picks to store / send to checkout: only non-default slots, each with its surcharge snapshot.
     pub fn slot_picks(&self) -> Vec<ComboSlotPick> {
-        self.items.iter().map(|i| ComboSlotPick { slot_no: i.slot_no, product_id: i.product_id.clone() }).collect()
+        self.items.iter().filter_map(|i| i.picked.clone()).collect()
     }
 
     /// Cart row text: "Burger, Kartoshka fri, Fanta (+3 000)".
@@ -261,19 +273,65 @@ pub fn inactive_names(def: &ComboDef) -> Vec<String> {
     def.slots.iter().flat_map(|s| s.choices.iter()).filter(|c| !c.is_active).map(|c| c.name.clone()).collect()
 }
 
-/// The cart pick of `def` for `picks` (unknown / not allowed picks fall back to the slot default).
+/// The first pick of `slot_no` (the rule of [`resolve_choices`] and [`picks_key`]).
+fn pick_of(picks: &[ComboSlotPick], slot_no: i64) -> Option<&ComboSlotPick> {
+    picks.iter().find(|p| p.slot_no == slot_no)
+}
+
+/// Surcharge of the resolved `choice` of a slot: the pick's add-time snapshot when the pick IS this choice, else the
+/// live surcharge of the definition. Shared by the cart ([`resolve_pick`]) and checkout ([`ComboBook::resolve`]), so
+/// the screen price always equals the charged price.
+pub fn slot_surcharge(pick: Option<&ComboSlotPick>, choice: &ComboChoice) -> i64 {
+    match pick.filter(|p| p.product_id.trim() == choice.product_id).and_then(|p| p.surcharge) {
+        Some(s) => s.clamp(0, MAX_SURCHARGE),
+        None => choice.surcharge.max(0),
+    }
+}
+
+/// The cart pick of `def` for `picks` (unknown / not allowed picks fall back to the slot default). Every slot whose
+/// resolved choice is a swap carries the pick with its surcharge snapshot (filled from the live definition now when
+/// the pick has none: this is "add time"). A pick of the default is dropped (canonical: defaults are never stored).
 pub fn resolve_pick(def: &ComboDef, picks: &[ComboSlotPick]) -> ComboPick {
     let items = resolve_choices(def, picks)
         .into_iter()
-        .map(|(s, c)| ComboPickItem {
-            slot_no: s.slot_no,
-            product_id: c.product_id.clone(),
-            name: c.name.clone(),
-            qty: s.qty.max(1),
-            surcharge: c.surcharge.max(0),
+        .map(|(s, c)| {
+            let pick = pick_of(picks, s.slot_no);
+            let is_default = s.choices.first().is_some_and(|d| std::ptr::eq(d, c));
+            let surcharge = slot_surcharge(pick, c);
+            // Only a swap is stored; an unknown / deactivated pick fell back to the default above (visibly: the
+            // cart drift check refreshes such a line before payment).
+            let picked = pick
+                .filter(|p| !is_default && p.product_id.trim() == c.product_id)
+                .map(|_| ComboSlotPick { slot_no: s.slot_no, product_id: c.product_id.clone(), surcharge: Some(surcharge) });
+            ComboPickItem {
+                slot_no: s.slot_no,
+                product_id: c.product_id.clone(),
+                name: c.name.clone(),
+                qty: s.qty.max(1),
+                surcharge,
+                picked,
+            }
         })
         .collect();
     ComboPick { items }
+}
+
+/// Stored picks of a line whose combo can not be resolved at all (combos turned off, definition deleted, product
+/// now stock-tracked...): a display pick that keeps the picks verbatim (so saving the table writes them back
+/// unchanged) and charges no surcharge (checkout then sells the product plainly). `None` without picks.
+pub fn unresolved_pick(picks: &[ComboSlotPick], name_of: impl Fn(&str) -> Option<String>) -> Option<ComboPick> {
+    let items: Vec<ComboPickItem> = picks_from_key(&picks_key(picks))
+        .into_iter()
+        .map(|p| ComboPickItem {
+            slot_no: p.slot_no,
+            name: name_of(&p.product_id).unwrap_or_else(|| p.product_id.clone()),
+            product_id: p.product_id.clone(),
+            qty: 1,
+            surcharge: 0,
+            picked: Some(p),
+        })
+        .collect();
+    (!items.is_empty()).then_some(ComboPick { items })
 }
 
 /// Combo line unit price: the combo product's sale price + the picked swaps' surcharges.
@@ -328,7 +386,7 @@ pub fn pick_choice(def: &ComboDef, picks: &mut Vec<ComboSlotPick>, slot_idx: usi
         return Err(format!("Tugagan: {}", choice.name));
     }
     picks.retain(|p| p.slot_no != slot.slot_no);
-    picks.push(ComboSlotPick { slot_no: slot.slot_no, product_id: choice.product_id.clone() });
+    picks.push(ComboSlotPick { slot_no: slot.slot_no, product_id: choice.product_id.clone(), surcharge: None });
     Ok(())
 }
 
@@ -341,7 +399,7 @@ pub fn picks_key(picks: &[ComboSlotPick]) -> String {
         if pid.is_empty() || out.iter().any(|o| o.slot_no == p.slot_no) {
             continue;
         }
-        out.push(ComboSlotPick { slot_no: p.slot_no, product_id: pid.to_string() });
+        out.push(ComboSlotPick { slot_no: p.slot_no, product_id: pid.to_string(), surcharge: p.surcharge });
     }
     if out.is_empty() {
         return String::new();
@@ -386,7 +444,7 @@ pub fn validate_picks(
         if idx > 0 && !available(choice) {
             return Err(format!("\"{dish}\": tugagan: {}. Boshqasini tanlang", choice.name));
         }
-        out.push(ComboSlotPick { slot_no: p.slot_no, product_id: pid.to_string() });
+        out.push(ComboSlotPick { slot_no: p.slot_no, product_id: pid.to_string(), surcharge: None });
     }
     out.sort_by_key(|p| p.slot_no);
     Ok(out)
@@ -894,7 +952,8 @@ impl ComboBook {
                 name: c.name.clone(),
                 barcode: c.barcode.clone(),
                 qty: s.qty.max(1),
-                surcharge: c.surcharge.max(0),
+                // The cart's add-time snapshot when the pick is this choice (same rule as the screen).
+                surcharge: slot_surcharge(pick_of(picks, s.slot_no), c),
                 cost_price: c.cost_price,
                 track_stock: c.track_stock,
                 stock_qty: c.stock_qty,

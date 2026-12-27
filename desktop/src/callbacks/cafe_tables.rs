@@ -681,14 +681,21 @@ fn cart_from_tuples(db: &Database, lines: &[LineT]) -> (Vec<CartLine>, usize) {
     (cart, skipped)
 }
 
-/// Stol qatorining kombo tarkibi (tanlov saqlangan bo'lsa), checkout kabi jonli ta'rifdan. Tanlovsiz qator
-/// (eski telefon, skaner) `None` bo'lib qoladi — u standart tarkib bilan sotiladi (avvalgidek).
+/// Stol qatorining kombo tarkibi (tanlov saqlangan bo'lsa), checkout kabi jonli ta'rifdan, lekin almashtirish
+/// narxi qator QO'SHILGANDAGI narx (`ComboSlotPick.surcharge`, checkout ham shuni oladi). Tanlovsiz qator (standart
+/// tarkib, eski telefon, skaner) `None` bo'lib qoladi — u standart tarkib bilan sotiladi (avvalgidek). Kombo endi
+/// aniqlanmasa (modul o'chgan, ta'rif o'chirilgan, o'qish xatosi) saqlangan tanlov o'zgarmasdan qoladi
+/// (`unresolved_pick`): savat saqlanganda u `''` bo'lib yo'qolmaydi; narxga qo'shimcha qo'shilmaydi (checkout ham
+/// oddiy mahsulot sifatida sotadi).
 fn table_combo(db: &Database, product_id: &str, combo_key: &str, as_pack: bool) -> Option<crate::cafe::combos::ComboPick> {
     let picks = crate::cafe::combos::picks_from_key(combo_key);
     if picks.is_empty() {
         return None;
     }
-    db.cafe_combo_live_pick(product_id, &picks, as_pack).ok().flatten()
+    match db.cafe_combo_live_pick(product_id, &picks, as_pack) {
+        Ok(Some(pick)) => Some(pick),
+        Ok(None) | Err(_) => crate::cafe::combos::unresolved_pick(&picks, |id| db.get_product_by_id(id).ok().map(|p| p.name)),
+    }
 }
 
 // ------------------------------------------------------------------ saqlash va yuklash
@@ -1766,12 +1773,23 @@ mod tests {
         let def = db.cafe_combo(&kombo.id).expect("read").expect("def");
         let with_fanta = crate::cafe::combos::resolve_pick(
             &def,
-            &[crate::cafe::combos::ComboSlotPick { slot_no: def.slots[1].slot_no, product_id: fanta.id.clone() }],
+            &[crate::cafe::combos::ComboSlotPick { slot_no: def.slots[1].slot_no, product_id: fanta.id.clone(), surcharge: None }],
         );
         let mut picked = cl(&kombo, 2);
         picked.combo = Some(with_fanta.clone());
         let mut plain = cl(&kombo, 1);
         plain.combo = Some(crate::cafe::combos::resolve_pick(&def, &[]));
+        // A till combo confirmed with every default (explicitly) keys like a phone line without picks: one line.
+        let mut explicit = cl(&kombo, 1);
+        explicit.combo = Some(crate::cafe::combos::resolve_pick(
+            &def,
+            &[
+                crate::cafe::combos::ComboSlotPick { slot_no: def.slots[0].slot_no, product_id: burger.id.clone(), surcharge: None },
+                crate::cafe::combos::ComboSlotPick { slot_no: def.slots[1].slot_no, product_id: cola.id.clone(), surcharge: None },
+            ],
+        ));
+        assert_eq!(combo_key_of(&plain), "");
+        assert_eq!(combo_key_of(&explicit), "");
         let cart = vec![picked, plain];
         let (b, conflict) = save_cart(&db, "Ali", Binding::new(0, &tb.id, &tb.label), &cart).expect("save");
         assert!(!conflict);
@@ -1790,5 +1808,34 @@ mod tests {
         let round = db.cafe_open_order_kitchen_round(&stored).expect("round");
         assert_eq!(round.lines[0].components.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Burger", "Fanta"]);
         assert_eq!(round.lines[1].components.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Burger", "Cola"]);
+
+        // The owner raises the Fanta surcharge later: the table line keeps the price it was added with (the pick
+        // carries the snapshot, checkout charges the same), the stored text does not change.
+        db.cafe_combo_save(
+            &kombo.id,
+            &[
+                ComboSlotInput { name: String::new(), qty: 1, default_product_id: burger.id.clone(), swaps: vec![] },
+                ComboSlotInput {
+                    name: "Ichimlik".into(),
+                    qty: 1,
+                    default_product_id: cola.id.clone(),
+                    swaps: vec![ComboSwapInput { product_id: fanta.id.clone(), surcharge: 5_000 }],
+                },
+            ],
+        )
+        .expect("combo");
+        let (rebuilt, _) = cart_from_tuples(&db, &order_tuples(&stored));
+        assert_eq!(rebuilt[0].unit_price(), 20_000 + 3_000, "add-time surcharge");
+        assert_eq!(order_total(&db, &stored).0, 2 * 23_000 + 20_000);
+        assert_eq!(cart_tuples(&rebuilt), order_tuples(&stored), "same keys: nothing to re-save");
+
+        // Combos switched off: the line is priced plainly (as checkout sells it), but its stored pick survives a
+        // save instead of being written back as ''.
+        f.combos = false;
+        f.save(&db).expect("features");
+        let (rebuilt, _) = cart_from_tuples(&db, &order_tuples(&stored));
+        assert_eq!(rebuilt[0].unit_price(), 20_000);
+        assert_eq!(combo_key_of(&rebuilt[0]), crate::cafe::combos::picks_key(&stored.lines[0].combo_picks));
+        assert_eq!(cart_inputs(&rebuilt)[0].combo_picks, stored.lines[0].combo_picks);
     }
 }

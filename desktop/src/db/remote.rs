@@ -238,6 +238,10 @@ impl Database {
                     Err(e) => return Err(e),
                 }
             };
+            if !is_own && !matches!(outcome, RemoteOutcome::Duplicate) {
+                // A second selling kassa exists (loyalty offline guard, cafe/loyalty.rs).
+                crate::cafe::loyalty::note_remote_device(&tx, &ev.event_type, &ev.device_id)?;
+            }
             mark_known(&tx, &ev.event_id)?;
             if ev.seq > 0 {
                 set_cursor_max(&tx, ev.seq)?;

@@ -93,6 +93,9 @@ class _DishSheetState extends State<DishSheet> {
   }
 
   List<ComboPick> get _picks => comboPicksFor(_slots, _comboSel);
+
+  /// Combo slots whose default is stopped and where the waiter has not chosen a replacement yet.
+  List<ComboSlot> get _missing => comboSlotsMissingChoice(_slots, _comboSel);
   final Set<String> _chips = {};
   final TextEditingController _noteCtrl = TextEditingController();
   int _qty = 1;
@@ -133,6 +136,10 @@ class _DishSheetState extends State<DishSheet> {
       _picks.fold<int>(0, (s, p) => s + p.surcharge);
 
   void _submit() {
+    if (_missing.isNotEmpty) {
+      setState(() => _triedSubmit = true);
+      return;
+    }
     final err = validateModifierSelection(widget.groups, _selected);
     if (err != null) {
       setState(() => _triedSubmit = true);
@@ -152,6 +159,10 @@ class _DishSheetState extends State<DishSheet> {
   Widget build(BuildContext context) {
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     final err = validateModifierSelection(widget.groups, _selected);
+    final missing = _missing;
+    final comboHint = missing.isEmpty
+        ? null
+        : "${missing.map((s) => s.name.isEmpty ? 'tarkib' : s.name).join(', ')}: standart tugagan — boshqasini tanlang";
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -271,6 +282,18 @@ class _DishSheetState extends State<DishSheet> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (comboHint != null)
+                    Padding(
+                      key: const Key('combo-missing'),
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        comboHint,
+                        style: const TextStyle(
+                          color: BariBizColors.danger,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
                   if (_triedSubmit && err != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -294,7 +317,7 @@ class _DishSheetState extends State<DishSheet> {
                         child: FilledButton(
                           key: const Key('dish-add'),
                           style: FilledButton.styleFrom(
-                            backgroundColor: err == null
+                            backgroundColor: err == null && missing.isEmpty
                                 ? BariBizColors.omborOrange
                                 : BariBizColors.lightTextMuted,
                             foregroundColor: Colors.white,
@@ -303,7 +326,8 @@ class _DishSheetState extends State<DishSheet> {
                               borderRadius: BorderRadius.circular(14),
                             ),
                           ),
-                          onPressed: _submit,
+                          // Disabled until every swappable combo slot has a sellable choice.
+                          onPressed: missing.isEmpty ? _submit : null,
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
                             child: Text(

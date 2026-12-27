@@ -102,7 +102,7 @@ fn fanta_pick(fx: &Fx) -> ComboLineInput {
     ComboLineInput {
         item_index: 0,
         product_id: fx.kombo.clone(),
-        picks: vec![ComboSlotPick { slot_no: 2, product_id: fx.fanta.clone() }],
+        picks: vec![ComboSlotPick { slot_no: 2, product_id: fx.fanta.clone(), surcharge: None }],
     }
 }
 
@@ -154,15 +154,28 @@ fn price_with_surcharges_and_pick_fallbacks() {
     assert_eq!(defaults.items.iter().map(|i| i.product_id.as_str()).collect::<Vec<_>>(), ["burger", "cola"]);
     assert_eq!(combo_unit_price(45_000, &defaults), 45_000);
 
-    let fanta = resolve_pick(&d, &[ComboSlotPick { slot_no: 1, product_id: "fanta".into() }]);
+    let fanta = resolve_pick(&d, &[ComboSlotPick { slot_no: 1, product_id: "fanta".into(), surcharge: None }]);
     assert_eq!(fanta.surcharge(), 3_000);
     assert_eq!(combo_unit_price(45_000, &fanta), 48_000);
     assert_eq!(fanta.items[1].qty, 2, "slot quantity per combo");
-    assert_eq!(fanta.slot_picks()[1], ComboSlotPick { slot_no: 1, product_id: "fanta".into() });
+    // only the swap is stored, with its add-time surcharge; the default slot is never stored
+    assert_eq!(fanta.slot_picks(), vec![ComboSlotPick { slot_no: 1, product_id: "fanta".into(), surcharge: Some(3_000) }]);
+    assert!(defaults.slot_picks().is_empty());
+    // every slot explicitly on its default (till picker confirmed as is, phone sheet) keys as "" like no picks
+    let all_default = [
+        ComboSlotPick { slot_no: 0, product_id: "burger".into(), surcharge: None },
+        ComboSlotPick { slot_no: 1, product_id: "cola".into(), surcharge: Some(0) },
+    ];
+    let p = resolve_pick(&d, &all_default);
+    assert_eq!(p, defaults);
+    assert_eq!(picks_key(&p.slot_picks()), "");
+    // a default next to a swap: only the swap is kept
+    let mixed = [all_default[0].clone(), ComboSlotPick { slot_no: 1, product_id: "fanta".into(), surcharge: None }];
+    assert_eq!(resolve_pick(&d, &mixed).slot_picks(), fanta.slot_picks());
 
     // a swap of another slot, an inactive swap or an unknown product fall back to the default (no surcharge)
     for bad in ["burger", "choy", "nope"] {
-        let p = resolve_pick(&d, &[ComboSlotPick { slot_no: 1, product_id: bad.into() }]);
+        let p = resolve_pick(&d, &[ComboSlotPick { slot_no: 1, product_id: bad.into(), surcharge: None }]);
         assert_eq!(p.items[1].product_id, "cola", "{bad}");
         assert_eq!(combo_unit_price(45_000, &p), 45_000, "{bad}");
     }
@@ -175,7 +188,7 @@ fn price_with_surcharges_and_pick_fallbacks() {
     assert!(pick_choice(&d, &mut picks, 1, 2, |_| true).is_err(), "inactive");
     assert!(pick_choice(&d, &mut picks, 1, 1, |_| false).is_err(), "sold out");
     pick_choice(&d, &mut picks, 1, 0, |_| false).expect("default always");
-    assert_eq!(picks, vec![ComboSlotPick { slot_no: 1, product_id: "cola".into() }]);
+    assert_eq!(picks, vec![ComboSlotPick { slot_no: 1, product_id: "cola".into(), surcharge: None }]);
     pick_choice(&d, &mut picks, 9, 0, |_| true).expect("unknown slot ignored");
 
     assert_eq!(combo_unit_cost([(9_000, 1), (4_000, 1), (6_000, 2)]), 25_000);
@@ -452,16 +465,16 @@ fn deactivate(db: &Database, pid: &str) {
 fn inactive_component_names_the_dead_pick_or_default() {
     let d = def();
     assert!(inactive_component(&d, &[]).is_none());
-    assert!(inactive_component(&d, &[ComboSlotPick { slot_no: 1, product_id: "fanta".into() }]).is_none());
+    assert!(inactive_component(&d, &[ComboSlotPick { slot_no: 1, product_id: "fanta".into(), surcharge: None }]).is_none());
     // an explicitly picked swap that was deactivated is refused (never silently swapped)
-    let off = inactive_component(&d, &[ComboSlotPick { slot_no: 1, product_id: "choy".into() }]);
+    let off = inactive_component(&d, &[ComboSlotPick { slot_no: 1, product_id: "choy".into(), surcharge: None }]);
     assert_eq!(off.map(|c| c.product_id.as_str()), Some("choy"));
     assert_eq!(inactive_names(&d), vec!["CHOY".to_string()]);
     // a deactivated default: refused when the pick resolves to it, fine when an active swap is picked
     let mut d2 = def();
     d2.slots[1].choices[0].is_active = false;
     assert_eq!(inactive_component(&d2, &[]).map(|c| c.product_id.as_str()), Some("cola"));
-    assert!(inactive_component(&d2, &[ComboSlotPick { slot_no: 1, product_id: "fanta".into() }]).is_none());
+    assert!(inactive_component(&d2, &[ComboSlotPick { slot_no: 1, product_id: "fanta".into(), surcharge: None }]).is_none());
 }
 
 #[test]
@@ -521,7 +534,7 @@ fn live_pick_follows_the_definition_and_the_module() {
     let db = Database::open_in_memory().unwrap();
     enable(&db, true);
     let fx = setup(&db);
-    let fanta = vec![ComboSlotPick { slot_no: 2, product_id: fx.fanta.clone() }];
+    let fanta = vec![ComboSlotPick { slot_no: 2, product_id: fx.fanta.clone(), surcharge: None }];
     let p = db.cafe_combo_live_pick(&fx.kombo, &fanta, false).unwrap().expect("combo");
     assert_eq!(p.surcharge(), 3_000);
     assert!(db.cafe_combo_live_pick(&fx.kombo, &fanta, true).unwrap().is_none(), "a pack line is no combo at checkout");
@@ -605,8 +618,45 @@ fn pulled_combo_with_a_weighed_or_nested_component_is_refused_or_deferred() {
 }
 
 #[test]
+fn a_line_keeps_its_add_time_surcharge_through_checkout() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let fx = setup(&db);
+    let raw = vec![ComboSlotPick { slot_no: 2, product_id: fx.fanta.clone(), surcharge: None }];
+    // added to a table / cart now: the pick snapshots the 3 000 surcharge
+    let added = db.cafe_combo_live_pick(&fx.kombo, &raw, false).unwrap().expect("combo");
+    let stored = added.slot_picks();
+    assert_eq!(stored, vec![ComboSlotPick { slot_no: 2, product_id: fx.fanta.clone(), surcharge: Some(3_000) }]);
+    // the owner raises it to 5 000 afterwards
+    let mut s = slots(&fx.burger, &fx.fries, &fx.cola, &fx.fanta);
+    s[2].swaps[0].surcharge = 5_000;
+    db.cafe_combo_save(&fx.kombo, &s).unwrap();
+    let again = db.cafe_combo_live_pick(&fx.kombo, &stored, false).unwrap().expect("combo");
+    assert_eq!(again, added, "rebuilt from the stored picks: same price, same picks");
+    let line = ComboLineInput { item_index: 0, product_id: fx.kombo.clone(), picks: stored };
+    let sale = try_sell(&db, vec![(&fx.kombo, 1)], Some(meta_with(vec![line]))).expect("sale");
+    assert_eq!(sale.items[0].unit_price, 45_000 + 3_000, "checkout charges the snapshot too");
+    // a pick without a snapshot (raw input) pays today's surcharge
+    let sale = try_sell(&db, vec![(&fx.kombo, 1)], Some(meta_with(vec![fanta_pick(&fx)]))).expect("sale");
+    assert_eq!(sale.items[0].unit_price, 45_000 + 5_000);
+}
+
+#[test]
+fn unresolved_picks_are_kept_verbatim_without_a_surcharge() {
+    let picks = vec![
+        ComboSlotPick { slot_no: 1, product_id: "fanta".into(), surcharge: Some(3_000) },
+        ComboSlotPick { slot_no: 0, product_id: "burger".into(), surcharge: None },
+    ];
+    let p = unresolved_pick(&picks, |id| (id == "fanta").then(|| "Fanta".to_string())).expect("pick");
+    assert_eq!(p.surcharge(), 0, "checkout sells the product plainly");
+    assert_eq!(picks_key(&p.slot_picks()), picks_key(&picks), "saved back unchanged");
+    assert_eq!(p.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["burger", "Fanta"]);
+    assert!(unresolved_pick(&[], |_| None).is_none());
+}
+
+#[test]
 fn picks_key_is_canonical_and_round_trips() {
-    let p = |slot: i64, id: &str| ComboSlotPick { slot_no: slot, product_id: id.into() };
+    let p = |slot: i64, id: &str| ComboSlotPick { slot_no: slot, product_id: id.into(), surcharge: None };
     assert_eq!(picks_key(&[]), "");
     assert_eq!(picks_key(&[p(1, "  ")]), "", "blank picks are no picks");
     // order-independent, one pick per slot (first wins), trimmed
@@ -621,7 +671,7 @@ fn picks_key_is_canonical_and_round_trips() {
 #[test]
 fn waiter_picks_are_checked_against_the_definition() {
     let d = def();
-    let p = |slot: i64, id: &str| ComboSlotPick { slot_no: slot, product_id: id.into() };
+    let p = |slot: i64, id: &str| ComboSlotPick { slot_no: slot, product_id: id.into(), surcharge: None };
     assert_eq!(validate_picks("Kombo", &d, &[], |_| true), Ok(vec![]));
     assert_eq!(validate_picks("Kombo", &d, &[p(1, "fanta")], |_| true), Ok(vec![p(1, "fanta")]));
     assert_eq!(validate_picks("Kombo", &d, &[p(1, "cola"), p(0, "burger")], |_| false), Ok(vec![p(0, "burger"), p(1, "cola")]), "defaults always");

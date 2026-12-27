@@ -90,8 +90,9 @@ pub(crate) fn tashkent_rfc3339(iso: &str) -> String {
         .unwrap_or_else(|_| iso.to_string())
 }
 
-/// The live combo pick of a line with stored slot picks (`None` = no picks, not a combo, or combos off: the line is
-/// priced as a plain product, exactly as before).
+/// The combo pick of a line with stored slot picks, resolved like checkout does (live definition, the picks'
+/// add-time surcharges). `None` = no picks, not a combo, or combos off: the line is priced as a plain product, exactly
+/// as before.
 fn line_combo(db: &Database, product_id: &str, picks: &[ComboSlotPick], as_pack: bool) -> Option<crate::cafe::combos::ComboPick> {
     if picks.is_empty() {
         return None;
@@ -505,9 +506,16 @@ fn expand_lines(db: &Database, lines: &[PostOrderLine]) -> Result<Vec<WaiterLine
 }
 
 /// The phone's optional combo choices of one dish, validated against the live definition
-/// ([`crate::cafe::combos::validate_picks`]) and the stop-list. Returns the full canonical pick (every slot, the
-/// default where nothing was chosen) so the till's table cart keys it exactly like its own picker; empty when nothing
-/// was sent (default components, old phones). Choices for a dish that is no combo (or combos off) are refused.
+/// ([`crate::cafe::combos::validate_picks`]) and the stop-list. Returns the canonical pick the till's own picker
+/// stores ([`crate::cafe::combos::ComboPick::slot_picks`]): only the swapped slots, each with its surcharge snapshot
+/// taken NOW (the line keeps that price); defaults are dropped, so an all-default choice is `[]` and merges with a
+/// phone line without picks and a till-added default combo. Empty when nothing was sent (default components, old
+/// phones). Choices for a dish that is no combo (or combos off) are refused.
+///
+/// One stop rule with or without picks: every component the combo would be made of (the picked swap, or the slot
+/// default where nothing was picked) must not be on the stop-list, else 422. A phone that sends no picks (an old app,
+/// or a combo without swaps) is refused too when a default part is stopped: selling a stopped component is what the
+/// stop-list exists to prevent; the message tells the waiter what to do (the till, or the updated app, can swap it).
 fn waiter_combo_picks(
     db: &Database,
     stops: &HashMap<String, StopReason>,
@@ -515,24 +523,35 @@ fn waiter_combo_picks(
     dish: &str,
     picks: &[ComboSlotPick],
 ) -> Result<Vec<ComboSlotPick>, String> {
-    if picks.is_empty() {
-        return Ok(Vec::new());
-    }
     if picks.len() > MAX_COMBO_PICKS_PER_LINE {
         return Err(format!("\"{dish}\": kombo tanlovlari juda ko'p"));
     }
+    if picks.is_empty() && stops.is_empty() {
+        return Ok(Vec::new()); // nothing to check: no combo reads for ordinary dishes
+    }
     let def = if db.cafe_combos_active() { db.cafe_combo(product_id).ok().flatten() } else { None };
-    let Some(def) = def.filter(|d| !d.slots.is_empty()) else {
+    let def = def.filter(|d| !d.slots.is_empty());
+    let Some(def) = def else {
+        if picks.is_empty() {
+            return Ok(Vec::new()); // not a combo (or combos off): a plain dish, checked by `stop_rejection`
+        }
         return Err(format!("\"{dish}\" kombo emas: tarkib tanlab bo'lmaydi (menyuni yangilang)"));
     };
     let valid = crate::cafe::combos::validate_picks(dish, &def, picks, |c| !c.track_stock || c.stock_qty > 0)?;
-    for p in &valid {
-        if let Some(reason) = stops.get(&p.product_id) {
-            let name = db.get_product_by_id(&p.product_id).map(|x| x.name).unwrap_or_else(|_| p.product_id.clone());
-            return Err(format!("{} (\"{dish}\" tarkibi). Boshqasini tanlang (menyuni yangilang)", blocked_message(&name, *reason)));
+    let resolved = crate::cafe::combos::resolve_pick(&def, &valid);
+    for item in &resolved.items {
+        if let Some(reason) = stops.get(&item.product_id) {
+            let hint = if !def.has_swaps() {
+                "Buyurtmadan olib tashlang (menyuni yangilang)"
+            } else if picks.is_empty() {
+                "Kassada boshqa tarkib bilan qo'shing yoki ilovani yangilang"
+            } else {
+                "Boshqasini tanlang (menyuni yangilang)"
+            };
+            return Err(format!("{} (\"{dish}\" tarkibi). {hint}", blocked_message(&item.name, *reason)));
         }
     }
-    Ok(crate::cafe::combos::resolve_pick(&def, &valid).slot_picks())
+    Ok(resolved.slot_picks())
 }
 
 /// The 422 message when the dish or one of its options is on the stop-list (`None` = all sellable).

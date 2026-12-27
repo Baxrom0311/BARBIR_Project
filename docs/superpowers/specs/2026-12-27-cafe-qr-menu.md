@@ -34,8 +34,13 @@ o'zgartiriladi va odatdagi sinxron orqali serverga boradi; sahifa ~1 daqiqada ya
   - Stop-list (modul yoqiq bo'lsa): taom o'chirilmaydi, xira va **"Hozir yo'q"** yorlig'i bilan qoladi. Stop faqat o'z
     `stop_day` (Toshkent kuni) da hisoblanadi, egasi "kechasi saqlash" ni yoqgan bo'lsa doim. Avto "xomashyo tugadi" stop
     serverga bormaydi, demak ko'rinmaydi.
+  - Qoldiq tugagan taom ham **"Hozir yo'q"**: qoldig'i hisoblanadigan mahsulot (`track_stock = true`, yoki qoldiqsiz qoida
+    o'chiq bo'lsa har qanday mahsulot) serverdagi `stock_qty <= 0` bo'lsa. Qoldiqsiz qoida (`models.StocklessEnabled`:
+    fast-food / kafe + "Qoldiqsiz taomlar") yoqiq bo'lsa `track_stock = false` taom qoldiqqa qaramay doim mavjud.
+    Server qoldig'i hodisalardan (kirim, sotuv, tuzatish) — kassa oflayn sotgan bo'lsa bir oz kechikadi. Son o'zi
+    mehmonga chiqmaydi.
   - Kombo (modul yoqiq bo'lsa): tavsif = standart tarkib nomlari ("2× Burger + Kola").
-  - Hech qachon chiqmaydi: tannarx, qoldiq, ta'minotchi, mahsulot/do'kon id, xodim ismlari.
+  - Hech qachon chiqmaydi: tannarx, qoldiq soni, ta'minotchi, mahsulot/do'kon id, xodim ismlari.
   - Kesh: `Cache-Control: public, max-age=60`; server har token sahifasini 30 s xotirada saqlaydi (1000 tagacha).
     Keshdan tashqari so'rovlar (noma'lum tokenlar ham) IP bo'yicha daqiqasiga 60 ta, keyin 429.
   - Xavfsizlik sarlavhalari: `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; ...`,

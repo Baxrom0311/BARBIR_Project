@@ -32,11 +32,13 @@ func seedQRMenu(t *testing.T, h http.Handler, enabled bool) {
 		qrEv("p3", "product_upsert", `{"id":"p3","name":"Un (xomashyo)","category":"Xomashyo","sale_price":9000,"cost_price":7000,"is_active":true}`),
 		qrEv("p4", "product_upsert", `{"id":"p4","name":"Eski taom","category":"Fast-fud","sale_price":5000,"is_active":false}`),
 		qrEv("p5", "product_upsert", `{"id":"p5","name":"Choy <b>","category":"Ichimlik","sale_price":4000,"is_active":true}`),
+		// Lavash in stock (stock only moves through events); the others stay at 0 (the profile is not stockless).
+		qrEv("s1", "stock_adjust", `{"id":"adj-p1","product_id":"p1","delta_base":41,"reason":"initial","created_by":"owner","created_at":"2026-12-27T08:00:00Z"}`),
 		qrCfg("c1", "menu_item", "p3", `{"product_id":"p3","sort_order":0,"tile_color":"","is_visible":false,"send_to_kitchen":false}`, "2026-12-27T08:00:00Z"),
 		qrCfg("c2", "stop", "p2", fmt.Sprintf(`{"product_id":"p2","stop_day":%q,"stopped_at":"","stopped_by":"Vali"}`, today), "2026-12-27T08:00:00Z"),
 		qrCfg("c3", "qr_menu", "menu", fmt.Sprintf(`{"token":%q,"title":"Oqtepa <Test>"}`, qrTok), "2026-12-27T08:00:00Z"),
 	)
-	if len(resp.RejectedIDs) != 0 || len(resp.AcceptedIDs) != 9 {
+	if len(resp.RejectedIDs) != 0 || len(resp.AcceptedIDs) != 10 {
 		t.Fatalf("seed push: %+v", resp)
 	}
 }

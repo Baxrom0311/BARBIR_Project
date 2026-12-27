@@ -645,8 +645,8 @@ mod tests {
     fn pick(drink: &str, surcharge: i64) -> ComboPick {
         ComboPick {
             items: vec![
-                ComboPickItem { slot_no: 0, product_id: "burger".into(), name: "Burger".into(), qty: 1, surcharge: 0 },
-                ComboPickItem { slot_no: 1, product_id: drink.into(), name: drink.into(), qty: 2, surcharge },
+                ComboPickItem { slot_no: 0, product_id: "burger".into(), name: "Burger".into(), qty: 1, surcharge: 0, picked: None },
+                ComboPickItem { slot_no: 1, product_id: drink.into(), name: drink.into(), qty: 2, surcharge, picked: None },
             ],
         }
     }

@@ -806,10 +806,19 @@ fn urlencode_cursor(c: &str) -> String {
         .collect()
 }
 
-/// A reply status that means "this server has no loyalty snapshot" (older server: 400 `invalid_section`; JSON
-/// store: 501; very old: 404). Nothing to import then: the recovery is complete.
-fn snapshot_unsupported(status: u16) -> bool {
-    matches!(status, 400 | 404 | 501)
+/// A reply that means "this server has no loyalty snapshot": an older server answers 400 with exactly
+/// `{"error":"invalid_section"}` (backend handlers/restore.go), the JSON store 501, a very old server 404. Nothing to
+/// import then: the recovery is complete. Any OTHER 400 (`invalid_cursor`, `invalid_limit`, a proxy page...) is a
+/// real problem: the recovery stays armed and retries.
+fn snapshot_unsupported(status: u16, body: &str) -> bool {
+    match status {
+        404 | 501 => true,
+        400 => serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(|e| e == "invalid_section"))
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -833,6 +842,7 @@ async fn restore_loyalty_snapshot(
 ) -> bool {
     let mut cursor = String::new();
     let mut inserted = 0usize;
+    let mut reached_end = false;
     for _ in 0..MAX_SNAPSHOT_PAGES {
         let url = loyalty_snapshot_url(base_url, &cursor);
         let resp = match identity(db, client.get(&url), device_id, sync_token).send().await {
@@ -843,11 +853,19 @@ async fn restore_loyalty_snapshot(
             }
         };
         let status = resp.status();
-        if snapshot_unsupported(status.as_u16()) {
-            return true;
-        }
         if !status.is_success() {
-            debug!(status = %status, "Bonus snapshot javobi muvaffaqiyatsiz — keyingi urinishda");
+            let code = status.as_u16();
+            // Only the small error bodies matter; a failed read is just "not the unsupported answer".
+            let body = if matches!(code, 400 | 404 | 501) { resp.text().await.unwrap_or_default() } else { String::new() };
+            if snapshot_unsupported(code, &body) {
+                return true;
+            }
+            if code == 400 {
+                let head: String = body.chars().take(200).collect();
+                warn!(status = %status, body = %head, "Bonus snapshot: server so'rovni rad etdi — keyingi urinishda");
+            } else {
+                debug!(status = %status, "Bonus snapshot javobi muvaffaqiyatsiz — keyingi urinishda");
+            }
             return false;
         }
         let page = match resp.json::<SnapshotPageDto>().await {
@@ -870,9 +888,17 @@ async fn restore_loyalty_snapshot(
             }
         }
         if !page.more || page.next_cursor.is_empty() || page.next_cursor == cursor {
+            reached_end = true;
             break;
         }
         cursor = page.next_cursor;
+    }
+    if !reached_end {
+        // Retrying would read the same first pages again: finish, but say the ledger may be incomplete.
+        warn!(
+            pages = MAX_SNAPSHOT_PAGES,
+            inserted, "Bonus snapshot: sahifalar chegarasiga yetildi — bonus tarixi to'liq tiklanmagan bo'lishi mumkin"
+        );
     }
     if inserted > 0 {
         info!(inserted, "Bonus yozuvlari serverdan tiklandi");
@@ -992,8 +1018,14 @@ mod tests {
         );
         assert_eq!(urlencode_cursor("a+b/="), "a%2Bb%2F%3D");
         // Old servers (invalid_section), the JSON store and unknown routes: nothing to import, recovery completes.
-        assert!(snapshot_unsupported(400) && snapshot_unsupported(501) && snapshot_unsupported(404));
-        assert!(!snapshot_unsupported(500) && !snapshot_unsupported(401) && !snapshot_unsupported(429));
+        assert!(snapshot_unsupported(400, r#"{"error":"invalid_section"}"#));
+        assert!(snapshot_unsupported(501, "") && snapshot_unsupported(404, "not found"));
+        // Any other 400 keeps the recovery armed (bad cursor / limit, a proxy page, an empty body).
+        for body in [r#"{"error":"invalid_cursor"}"#, r#"{"error":"invalid_limit"}"#, "<html>Bad Request</html>", "", r#"{"error":5}"#] {
+            assert!(!snapshot_unsupported(400, body), "{body}");
+        }
+        assert!(!snapshot_unsupported(500, "") && !snapshot_unsupported(401, "") && !snapshot_unsupported(429, ""));
+        assert!(!snapshot_unsupported(200, r#"{"error":"invalid_section"}"#));
     }
 
     #[test]

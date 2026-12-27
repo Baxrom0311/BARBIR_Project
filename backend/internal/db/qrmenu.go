@@ -52,7 +52,7 @@ func qrMenuTokenTaken(ctx context.Context, tx pgx.Tx, shop string, cfg models.Ca
 }
 
 // QRMenuByToken (PostgreSQL): token -> shop through the unique index of migration 023, then only the columns the
-// guest page shows (never cost price, stock or suppliers).
+// guest page needs (never cost price or suppliers; stock only to mark a dish "Hozir yo'q").
 func (s *Store) QRMenuByToken(ctx context.Context, token string) (models.QRMenuSource, bool, error) {
 	var src models.QRMenuSource
 	if !models.ValidQRMenuToken(token) {
@@ -93,7 +93,7 @@ func (s *Store) QRMenuByToken(ctx context.Context, token string) (models.QRMenuS
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, COALESCE(category, ''), sale_price, COALESCE(unit, 'dona') FROM products
+		SELECT id, name, COALESCE(category, ''), sale_price, COALESCE(unit, 'dona'), track_stock, stock_qty FROM products
 		WHERE shop_id = $1 AND is_active AND sale_price > 0
 		ORDER BY name, id
 		LIMIT $2
@@ -103,7 +103,7 @@ func (s *Store) QRMenuByToken(ctx context.Context, token string) (models.QRMenuS
 	}
 	for rows.Next() {
 		var p models.QRMenuProduct
-		if err := rows.Scan(&p.ID, &p.Name, &p.Category, &p.SalePrice, &p.Unit); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Category, &p.SalePrice, &p.Unit, &p.TrackStock, &p.StockQty); err != nil {
 			rows.Close()
 			return src, false, err
 		}
@@ -176,7 +176,8 @@ func (l *LocalStore) QRMenuByToken(_ context.Context, token string) (models.QRMe
 		}
 		src.Products = append(src.Products, models.QRMenuProduct{
 			ID: p.ID, Name: p.Name, Category: p.Category, SalePrice: p.SalePrice,
-			Unit: models.NormalizeUnit(p.Unit, p.IsWeighed),
+			Unit:       models.NormalizeUnit(p.Unit, p.IsWeighed),
+			TrackStock: p.TracksStock(), StockQty: p.StockQty,
 		})
 		if len(src.Products) >= qrMenuMaxProducts {
 			break

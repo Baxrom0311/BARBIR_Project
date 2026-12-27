@@ -91,12 +91,14 @@ pub fn spend_cap(balance: i64, base: i64, max_share_pct: u32) -> i64 {
     balance.min(share).max(0)
 }
 
-/// Offline double-spend guard: what a phone may spend at this kassa = its ledger balance minus the bonus this kassa
-/// itself credited that the cloud has not confirmed yet (`pending_earn`, earn / positive reversal entries whose
-/// `loyalty_entry` outbox row is not synced). Equivalently: the last cloud-confirmed balance minus the spends still
-/// waiting to sync. Never negative.
-pub fn offline_spendable(balance: i64, pending_earn: i64) -> i64 {
-    balance.saturating_sub(pending_earn.max(0)).max(0)
+/// Offline guard of a multi-kassa shop: what a phone may spend at this kassa =
+/// `min(local balance, cloud-confirmed balance - this kassa's unsynced spends)`, never negative.
+/// `confirmed` = the ledger without this kassa's entries still waiting in the outbox (`pending`): pulled lines,
+/// restore-snapshot lines and own lines the server accepted (or rejected for good — `failed` rows are not waiting
+/// for anything, so they never block a balance forever). In effect bonus earned here offline waits for the cloud.
+/// It does NOT stop two offline kassas from spending the same confirmed balance; see the spec.
+pub fn offline_spendable(balance: i64, confirmed: i64, unsynced_spend: i64) -> i64 {
+    balance.min(confirmed.saturating_sub(unsynced_spend.max(0))).max(0)
 }
 
 /// The ledger key: `+998 90 123 45 67`. Empty / invalid numbers are an error (Uzbek message).
@@ -138,42 +140,68 @@ pub(crate) fn balance_conn(conn: &Connection, phone: &str) -> rusqlite::Result<i
     )
 }
 
-/// Positive entries of `phone` written by THIS kassa that are not synced yet (outbox `pending` / `failed`). Uses the
-/// outbox status index (only unsynced rows are read) and the ledger primary key.
-pub(crate) fn pending_earn_conn(conn: &Connection, phone: &str) -> rusqlite::Result<i64> {
+/// `(earn, spend)` of `phone` written by THIS kassa whose outbox row is still `pending` (not yet accepted by the
+/// server): earn = sum of positive deltas, spend = sum of |negative deltas|. `failed` rows are deliberately left
+/// out: the server refused them for good, nothing will ever confirm them. Reads only unsynced outbox rows (status
+/// index) and the ledger primary key.
+pub(crate) fn pending_conn(conn: &Connection, phone: &str) -> rusqlite::Result<(i64, i64)> {
     conn.query_row(
-        "SELECT COALESCE(SUM(e.delta), 0)
+        "SELECT COALESCE(SUM(CASE WHEN e.delta > 0 THEN e.delta ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN e.delta < 0 THEN -e.delta ELSE 0 END), 0)
          FROM sync_outbox o JOIN cafe_loyalty_entries e ON e.id = o.entity_id
-         WHERE o.status IN ('pending', 'failed') AND o.event_type = ?1 AND e.phone = ?2 AND e.delta > 0",
+         WHERE o.status = 'pending' AND o.event_type = ?1 AND e.phone = ?2",
         params![EVENT_TYPE, phone],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )
 }
 
-/// The kassa is one of several of a shop (a shop sync token: other kassas' ledger lines arrive by pull). Only then
-/// can a balance be spent twice while offline; a single kassa (or one without the cloud, whose outbox never syncs)
-/// keeps the plain balance so its customers can always spend what they earned.
+/// Settings key set (once, to the first such device id) when a pulled `sale` / `loyalty_entry` / shift event of
+/// ANOTHER device arrives: proof that a second kassa sells for this shop. Phones (the Flutter app pushes only stock /
+/// catalog events) and the web panel never set it. A shop sync token alone proves nothing: every licensed kassa
+/// stores one, single kassas included.
+pub const SETTING_PEER_KASSA: &str = "cafe_peer_kassa_seen";
+
+/// Pulled event types that only a selling kassa produces.
+fn is_kassa_event(event_type: &str) -> bool {
+    matches!(event_type, "sale" | EVENT_TYPE | "shift_open" | "shift_close" | "cash_op")
+}
+
+/// Called by the pull (inside its transaction) for every NEW event of another device: remembers that this shop has
+/// a second kassa. Cheap: one `INSERT OR IGNORE` only for kassa event types.
+pub(crate) fn note_remote_device(conn: &Connection, event_type: &str, device_id: &str) -> rusqlite::Result<()> {
+    let device = device_id.trim();
+    if device.is_empty() || !is_kassa_event(event_type) {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+        params![SETTING_PEER_KASSA, device],
+    )?;
+    Ok(())
+}
+
+/// The shop has more than one selling kassa (another device's sale / loyalty / shift event was ever pulled). Only
+/// then can a balance be spent twice while offline; a single kassa keeps the plain balance so its customers can
+/// always spend what they earned, online or not.
 fn multi_kassa_conn(conn: &Connection) -> bool {
-    conn.query_row(
-        "SELECT value FROM settings WHERE key = ?1",
-        params![crate::db::remote::SETTING_SHOP_TOKEN],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .is_some_and(|t| !t.trim().is_empty())
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", params![SETTING_PEER_KASSA], |r| r.get::<_, String>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some_and(|t| !t.trim().is_empty())
 }
 
-/// Balance a phone may spend now (the UI and [`plan_tx`] use the same number): the ledger balance, on a multi-kassa
-/// shop minus this kassa's unsynced credits ([`offline_spendable`]). Online the outbox drains every 10 s, so this is
-/// the plain balance; offline, bonus earned here only becomes spendable once the cloud has it.
+/// Balance a phone may spend now (the UI and [`plan_tx`] use the same number): the plain ledger balance on a single
+/// kassa; on a multi-kassa shop [`offline_spendable`]. Online the outbox drains every 10 s, so both are the same;
+/// offline, bonus earned here only becomes spendable once the cloud has it.
 pub(crate) fn spendable_conn(conn: &Connection, phone: &str) -> rusqlite::Result<i64> {
     let balance = balance_conn(conn, phone)?;
     if !multi_kassa_conn(conn) {
         return Ok(balance.max(0));
     }
-    Ok(offline_spendable(balance, pending_earn_conn(conn, phone)?))
+    let (pending_earn, pending_spend) = pending_conn(conn, phone)?;
+    let confirmed = balance.saturating_sub(pending_earn).saturating_add(pending_spend);
+    Ok(offline_spendable(balance, confirmed, pending_spend))
 }
 
 /// Checked loyalty part of one checkout (see [`plan_tx`]).
@@ -403,7 +431,7 @@ impl Database {
     }
 
     /// `(balance, spendable)` of a phone (see [`spendable_conn`]); spendable < balance only on a multi-kassa shop
-    /// with bonus credited here that has not synced yet. Invalid phone = error (Uzbek message).
+    /// with bonus credited here that the server has not accepted yet. Invalid phone = error (Uzbek message).
     pub fn loyalty_balance_spendable(&self, raw_phone: &str) -> DbResult<(i64, i64)> {
         let phone = normalize_phone(raw_phone)?;
         self.with_conn(|conn| Ok((balance_conn(conn, &phone)?, spendable_conn(conn, &phone)?)))

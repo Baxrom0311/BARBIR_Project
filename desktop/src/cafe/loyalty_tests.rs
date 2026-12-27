@@ -454,19 +454,73 @@ fn loyalty_works_the_same_on_the_plain_kassa_screen() {
 // ---- offline double-spend guard ----
 
 #[test]
-fn offline_spendable_excludes_unconfirmed_credits_only() {
-    assert_eq!(offline_spendable(10_000, 0), 10_000);
-    assert_eq!(offline_spendable(10_000, 4_000), 6_000);
-    assert_eq!(offline_spendable(3_000, 4_000), 0, "never negative");
-    assert_eq!(offline_spendable(-500, 0), 0);
-    assert_eq!(offline_spendable(10_000, -1), 10_000, "a bad pending sum never raises the balance");
+fn offline_spendable_is_the_smaller_of_balance_and_confirmed_minus_unsynced_spends() {
+    assert_eq!(offline_spendable(10_000, 10_000, 0), 10_000);
+    // 4 000 earned here offline: balance 10 000, confirmed 6 000
+    assert_eq!(offline_spendable(10_000, 6_000, 0), 6_000);
+    // a 2 000 unsynced spend is in the balance already (8 000) and not in the confirmed 10 000
+    assert_eq!(offline_spendable(8_000, 10_000, 2_000), 8_000);
+    assert_eq!(offline_spendable(3_000, 1_000, 4_000), 0, "never negative");
+    assert_eq!(offline_spendable(-500, 0, 0), 0);
+    assert_eq!(offline_spendable(10_000, 10_000, -1), 10_000, "a bad pending sum never raises the balance");
+}
+
+/// A pulled event of another device (kind decides whether it proves a second selling kassa).
+fn peer_event(db: &Database, event_id: &str, event_type: &str, device: &str) {
+    let ev = RemoteEvent {
+        seq: 1,
+        event_id: event_id.into(),
+        device_id: device.into(),
+        event_type: event_type.into(),
+        entity_id: event_id.into(),
+        payload: serde_json::json!({}),
+        created_at: crate::db::now_iso(),
+    };
+    db.apply_remote_event(&ev, "kassa-a").unwrap();
+}
+
+fn mark_multi_kassa(db: &Database) {
+    peer_event(db, "peer-shift", "shift_open", "kassa-b");
+}
+
+fn loyalty_outbox_ids(db: &Database) -> Vec<String> {
+    db.fetch_pending_outbox(1_000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type == EVENT_TYPE)
+        .map(|e| e.id)
+        .collect()
+}
+
+#[test]
+fn only_a_selling_peer_device_makes_the_shop_multi_kassa() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, 10, 0, 100);
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
+    // every licensed kassa has a shop token: it is NOT a multi-kassa signal
+    db.set_setting(crate::db::remote::SETTING_SHOP_TOKEN, "shop-token").unwrap();
+    // phone / web events (stock, catalog) and this kassa's own events do not count either
+    peer_event(&db, "p1", "stock_intake", "phone-1");
+    peer_event(&db, "p2", "product_upsert", "web");
+    peer_event(&db, "p3", "sale", "kassa-a");
+    peer_event(&db, "p4", "sale", "");
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 10_000));
+    assert_eq!(db.get_setting(SETTING_PEER_KASSA).unwrap(), None);
+    // another device's sale does
+    peer_event(&db, "p5", "sale", "kassa-b");
+    assert_eq!(db.get_setting(SETTING_PEER_KASSA).unwrap().as_deref(), Some("kassa-b"));
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 0));
+    // the first device id is kept
+    peer_event(&db, "p6", EVENT_TYPE, "kassa-c");
+    assert_eq!(db.get_setting(SETTING_PEER_KASSA).unwrap().as_deref(), Some("kassa-b"));
 }
 
 #[test]
 fn on_a_multi_kassa_shop_bonus_earned_offline_waits_for_the_cloud() {
     let db = Database::open_in_memory().unwrap();
     enable(&db, 10, 0, 100);
-    db.set_setting(crate::db::remote::SETTING_SHOP_TOKEN, "shop-token").unwrap();
+    mark_multi_kassa(&db);
     let osh = product(&db, "Osh", "4780000000011", 50_000);
     // earn 10 000 here; the outbox row is still pending (offline)
     sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
@@ -483,28 +537,52 @@ fn on_a_multi_kassa_shop_bonus_earned_offline_waits_for_the_cloud() {
     .unwrap();
     assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (13_000, 3_000));
 
-    // back online: the push marks the rows synced, the whole balance is spendable; an unsynced spend still counts
-    let ids: Vec<String> = db
-        .fetch_pending_outbox(1_000)
-        .unwrap()
-        .into_iter()
-        .filter(|e| e.event_type == EVENT_TYPE)
-        .map(|e| e.id)
-        .collect();
-    db.mark_outbox_synced(&ids).unwrap();
+    // back online: the push marks the rows synced, the whole balance is spendable
+    db.mark_outbox_synced(&loyalty_outbox_ids(&db)).unwrap();
     assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (13_000, 13_000));
     let sale = sell(&db, &osh, 1, 0, use_(PHONE, 13_000)).unwrap();
     assert_eq!(sale.discount_uzs, 13_000);
-    // the new earn of that sale (10% of 37 000) is pending again; the pending spend is already in the balance
+    // the new earn of that sale (10% of 37 000) is pending again; the pending 13 000 spend is already in the balance
     assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (3_700, 0));
+}
+
+#[test]
+fn an_unsynced_spend_is_deducted_once_not_twice() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, 10, 0, 100);
+    mark_multi_kassa(&db);
+    db.apply_remote_event(
+        &remote("ev-b", serde_json::json!({"id": "remote-1", "phone": PHONE, "delta": 20_000, "sale_id": "sale-b",
+            "kind": "earn", "created_at": "2026-12-26T10:00:00Z"})),
+        "kassa-a",
+    )
+    .unwrap();
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    // spend 5 000 offline on a 50 000 receipt: +4 500 earned (pending), -5 000 spent (pending)
+    sell(&db, &osh, 1, 0, use_(PHONE, 5_000)).unwrap();
+    // balance 19 500; confirmed 20 000; spendable = min(19 500, 20 000 - 5 000) = 15 000
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (19_500, 15_000));
+}
+
+#[test]
+fn a_server_rejected_earn_does_not_stay_unspendable_forever() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, 10, 0, 100);
+    mark_multi_kassa(&db);
+    let osh = product(&db, "Osh", "4780000000011", 50_000);
+    sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 0));
+    db.mark_outbox_rejected(&loyalty_outbox_ids(&db), "400 bad request").unwrap();
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 10_000), "failed rows wait for nothing");
 }
 
 #[test]
 fn a_single_kassa_spends_what_it_earned_even_without_the_cloud() {
     let db = Database::open_in_memory().unwrap();
     enable(&db, 10, 0, 100);
+    db.set_setting(crate::db::remote::SETTING_SHOP_TOKEN, "shop-token").unwrap();
     let osh = product(&db, "Osh", "4780000000011", 50_000);
     sell(&db, &osh, 2, 0, use_(PHONE, 0)).unwrap();
-    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 10_000), "no shop token: plain balance");
+    assert_eq!(db.loyalty_balance_spendable(PHONE).unwrap(), (10_000, 10_000), "single kassa: plain balance");
     assert_eq!(sell(&db, &osh, 1, 0, use_(PHONE, 10_000)).unwrap().discount_uzs, 10_000);
 }
