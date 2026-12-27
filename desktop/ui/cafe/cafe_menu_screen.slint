@@ -9,6 +9,7 @@ import { CafeModifierState, CafeModifierPopup } from "cafe_modifiers.slint";
 import { CafeCombo, CafeComboPopup } from "cafe_combos.slint";
 import { CafeTablesState, CafeTablesView } from "cafe_tables.slint";
 import { CafeLoyalty, CafeLoyaltyPopup } from "cafe_loyalty.slint";
+import { CafeDelivery, CafeDeliveryPopup, CafeDeliveryList } from "cafe_delivery.slint";
 
 // "Shu yerda | Olib ketish | Yetkazish" segmenti.
 component Seg inherits Rectangle {
@@ -581,6 +582,57 @@ export component CafeMenuScreen inherits Rectangle {
                             }
                         }
                     }
+                    // Yetkazish (modul yoqilgan va buyurtma turi "Yetkazish"): mijoz telefoni / manzil, narxi; "Ro'yxat".
+                    if CafeDelivery.enabled && CafeState.order-type == "delivery": HorizontalLayout {
+                        height: 44px;
+                        spacing: 6px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 12px;
+                            background: CafeDelivery.attached ? (CafeDelivery.chip-cod ? Theme.k-amber-bg : Theme.k-green-soft) : Theme.k-amber-bg;
+                            border-width: 1.5px;
+                            border-color: CafeDelivery.attached ? (CafeDelivery.chip-cod ? #F59E0B : Theme.k-green) : #F59E0B;
+                            TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.open(); } }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 6px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: CafeDelivery.attached ? CafeDelivery.chip-text : "+ Manzil va telefon";
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.k-text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if CafeDelivery.fee-text != "": Text {
+                                    text: CafeDelivery.fee-text;
+                                    font-size: 13px;
+                                    font-weight: 800;
+                                    color: Theme.k-text2;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Rectangle {
+                            width: 64px;
+                            border-radius: 12px;
+                            background: Theme.k-key-bg;
+                            border-width: 1.5px;
+                            border-color: Theme.k-border;
+                            TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.open-list(); } }
+                            Text {
+                                text: CafeDelivery.active-count > 0 ? "Ro'yxat " + CafeDelivery.active-count : "Ro'yxat";
+                                font-size: 12px;
+                                font-weight: 800;
+                                color: Theme.k-text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
                     HorizontalLayout {
                         height: 42px;
                         spacing: 4px;
@@ -865,6 +917,15 @@ export component CafeMenuScreen inherits Rectangle {
     if CafeCombo.popup-open: CafeComboPopup { }
     // Bonus (keshbek): mijoz telefoni oynasi (do'konda hech qachon ochilmaydi).
     if CafeLoyalty.popup-open: CafeLoyaltyPopup { }
+    // Yetkazish: ma'lumot oynasi va "Yetkazmalar" ro'yxati (do'konda / modul o'chiq bo'lsa hech qachon ochilmaydi).
+    if CafeDelivery.list-open: CafeDeliveryList {
+        keyboard-open: root.keyboard-open;
+        request-keyboard => { root.request-keyboard(); }
+    }
+    if CafeDelivery.popup-open: CafeDeliveryPopup {
+        keyboard-open: root.keyboard-open;
+        request-keyboard => { root.request-keyboard(); }
+    }
 
     if CafeTablesState.open: CafeTablesView {
         keyboard-open: root.keyboard-open;

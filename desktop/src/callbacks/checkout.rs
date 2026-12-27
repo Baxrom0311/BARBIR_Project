@@ -70,6 +70,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     }
                 }
 
+                // Kafe yetkazish: "Yetkazish" chekida telefon / manzil kiritilmagan bo'lsa oyna ochiladi (do'konda inert).
+                if crate::callbacks::cafe_delivery::needs_details(&ui, &st) {
+                    set_toast(&ui, &mut st, "Yetkazish: mijoz telefoni va manzilini kiriting", true);
+                    return;
+                }
+
                 let cashier = st.actor_name();
                 let Some(shift) = st.current_shift() else {
                     set_toast(&ui, &mut st, "Smena ochiq emas: avval smenani oching", true);
@@ -111,7 +117,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 let bonus = crate::callbacks::cafe_loyalty::bonus_for(&st, after_manual);
                 let after_discount = after_manual - bonus;
                 // Kafe: xizmat haqi jamiga qo'shiladi; do'konda 0 va `cafe: None`.
-                let total_now = after_discount + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount);
+                let total_now = after_discount
+                    + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount)
+                    // Kafe yetkazish narxi (do'kon / boshqa tur -> 0).
+                    + crate::callbacks::cafe_delivery::fee_at(&st);
                 let mut cafe = crate::callbacks::cafe::checkout_meta(&st, after_discount);
                 if let Some(meta) = cafe.as_mut() {
                     meta.loyalty = crate::callbacks::cafe_loyalty::checkout_use(&st, bonus);
@@ -127,7 +136,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     return;
                 }
                 // Plain cash sale keeps the old path (tendered cash -> change); any card/nasiya part is a split.
-                let paid = if pay.cash_auto { 0 } else { pay.tendered };
+                // Kafe "Kuryer oladi": pulni kuryer yetkazganda oladi, kassada qaytim yo'q (aniq naqd).
+                let paid = if pay.cash_auto || crate::callbacks::cafe_delivery::is_cod(&st) { 0 } else { pay.tendered };
                 let customer = ui.get_customer_name().to_string();
                 let raw_phone = ui.get_customer_phone().to_string();
                 let customer_phone = match validation::validate_uz_phone(&raw_phone, false) {
@@ -242,6 +252,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         // Kafe: buyurtma raqami, izohlarni tozalash, oshxona cheki (fon oqimida). Do'konda hech narsa.
                         crate::callbacks::cafe::after_sale(&ui, &st, &sale);
                         crate::callbacks::cafe_loyalty::after_sale(&ui, &sale);
+                        crate::callbacks::cafe_delivery::after_sale(&ui, &st, &sale);
                         // The card stays until the receipt on screen changes (next scan, another slot, sign-out).
                         st.done_card_sig.set(Some(st.active_cart_signature()));
 

@@ -102,6 +102,11 @@ fn current_order_type(f: &CafeFeatures, slot: usize) -> String {
     resolve_order_type(f, &t).to_string()
 }
 
+/// Faol chekning amaldagi buyurtma turi (`dine_in` | `takeaway` | `delivery`; modul o'chiq -> `dine_in`).
+pub(crate) fn order_type_at(st: &AppState) -> String {
+    current_order_type(&features(&st.db), st.active_slot)
+}
+
 /// Saqlangan tur -> amaldagi tur: yetkazish moduli o'chiq bo'lsa "delivery" ham, noma'lum ham "Shu yerda".
 fn resolve_order_type(f: &CafeFeatures, stored: &str) -> &'static str {
     match stored {
@@ -202,7 +207,8 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
         combos: crate::callbacks::cafe_combos::checkout_combos(st, &f),
         // Bonus (keshbek): checkout.rs `cafe_loyalty::checkout_use` bilan to'ldiradi (sarflangan summa shu yerda ma'lum).
         loyalty: None,
-        delivery: None,
+        // Yetkazish: "Yetkazish" turidagi chekning telefon / manzil / narxi (modul o'chiq yoki boshqa tur -> None).
+        delivery: crate::callbacks::cafe_delivery::checkout_info(st),
     };
     // Stollar (2-bosqich): stol nomi, oshxonaga oldin yuborilgan miqdorlar, ochiq buyurtma id. Modul o'chiq -> o'zgarmaydi.
     crate::callbacks::cafe_tables::fill_checkout_meta(st, &mut meta);
@@ -295,6 +301,7 @@ pub(crate) fn forget_slot_notes(slot: usize, carts_before: usize) {
     });
     crate::callbacks::cafe_tables::on_slot_closed(slot, carts_before);
     crate::callbacks::cafe_loyalty::on_slot_closed(slot, carts_before);
+    crate::callbacks::cafe_delivery::on_slot_closed(slot, carts_before);
 }
 
 /// Hamma cheklar yangidan boshlanganda (`AppState::reset_carts`: kirish / smena): eski turlar qolmaydi.
@@ -307,6 +314,7 @@ pub(crate) fn forget_all_notes() {
     });
     crate::callbacks::cafe_tables::forget_all();
     crate::callbacks::cafe_loyalty::forget_all();
+    crate::callbacks::cafe_delivery::forget_all();
 }
 
 /// Ekrandagi chekning kafe qatorlari: [buyurtma, buyurtma turi, xizmat haqi nomi, xizmat haqi summasi] —
@@ -605,6 +613,7 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
     crate::callbacks::cafe_tables::apply_features(ui, f);
     crate::callbacks::cafe_screens::apply_features(ui, f);
     crate::callbacks::cafe_loyalty::apply_features(ui, f);
+    crate::callbacks::cafe_delivery::apply_features(ui, f);
 }
 
 /// 250 ms status timeridan: sozlamalar boshqa kassa / bulutdan (`features::apply_remote`) yoki shu kassada
@@ -930,6 +939,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.global::<CafeState>().set_order_type(kind.into());
         // Xizmat haqi "faqat Shu yerda" bo'lishi mumkin: jami qayta hisoblanadi.
         refresh_cart_ui(&ui, &st);
+        // Yetkazish: telefon / manzil hali kiritilmagan bo'lsa oyna ochiladi (modul o'chiq -> hech narsa).
+        if kind == DELIVERY {
+            crate::callbacks::cafe_delivery::on_delivery_chosen(&ui, &st);
+        }
     });
 
     on!(on_open_note, |ui, st, idx| {

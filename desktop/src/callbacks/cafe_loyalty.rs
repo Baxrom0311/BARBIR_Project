@@ -157,7 +157,7 @@ fn short_phone(phone: &str) -> String {
 }
 
 /// 9 ta raqam -> "90 123 45 67" (kamroq bo'lsa shuncha).
-fn format_digits(d: &str) -> String {
+pub(crate) fn format_digits(d: &str) -> String {
     let mut out = String::with_capacity(12);
     for (i, c) in d.chars().enumerate() {
         if matches!(i, 2 | 5 | 7) {
@@ -169,7 +169,7 @@ fn format_digits(d: &str) -> String {
 }
 
 /// Telefon tugmalari: raqam qo'shadi (9 tagacha), "back" o'chiradi, "clear" tozalaydi.
-fn apply_key(digits: &str, key: &str) -> String {
+pub(crate) fn apply_key(digits: &str, key: &str) -> String {
     let mut d = digits.to_string();
     match key {
         "back" => {

@@ -407,6 +407,17 @@ impl Database {
         })
     }
 
+    /// Number of open deliveries (cooking / on the way), any day.
+    pub fn delivery_active_count(&self) -> DbResult<i64> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM cafe_deliveries WHERE status IN ('cooking', 'on_way')",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// Open deliveries (any day, oldest first) followed by today's finished ones (newest first), at most `limit`.
     pub fn delivery_rows(&self, limit: i64) -> DbResult<Vec<DeliveryRow>> {
         let today = super::orders::order_day_of(&now_iso());
