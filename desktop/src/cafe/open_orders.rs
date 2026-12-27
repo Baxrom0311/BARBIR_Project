@@ -776,6 +776,7 @@ impl Database {
                 created_at: now,
                 lines,
                 loyalty: None,
+                delivery: None,
             })
         })
     }

@@ -27,6 +27,10 @@ pub struct CafeOrderMeta {
     /// Phase 4 (loyalty): the customer's phone and the bonus spent on this sale. `None` without the module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loyalty: Option<super::loyalty::LoyaltyUse>,
+    /// Delivery (module `delivery`): customer phone, address, fee and payment of a `delivery` order. The fee is ADDED
+    /// to the receipt total. `None` for every other order (and without the module).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<super::delivery::DeliveryInfo>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -57,6 +61,10 @@ pub struct CafeOrderRecord {
     /// reload from `cafe_loyalty_entries`; never serialized (the ledger syncs as its own `loyalty_entry` events).
     #[serde(skip)]
     pub loyalty: Option<super::loyalty::LoyaltyReceipt>,
+    /// Delivery details of a `delivery` order (receipt, kitchen ticket, fiscal fee line, sync payload `cafe.delivery`).
+    /// Omitted when `None`, so payloads of other orders are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<super::delivery::DeliveryInfo>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -211,6 +219,14 @@ pub(crate) fn insert_order_tx_with_components(
     let table_label = clip(&meta.table_label, MAX_TABLE_CHARS);
     let note = clip(&meta.note, MAX_NOTE_CHARS);
     let service_charge_uzs = meta.service_charge_uzs.max(0);
+    // Delivery details only on a `delivery` order (checkout validated them already; normalized again here so a
+    // direct caller cannot store a bad phone / empty address).
+    let delivery = match meta.delivery.as_ref().filter(|_| order_type == "delivery") {
+        Some(d) => Some(super::delivery::normalize(d).map_err(|e| {
+            rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT), Some(e.to_string()))
+        })?),
+        None => None,
+    };
 
     let items: Vec<(String, String, i64, bool)> = {
         let mut stmt = tx.prepare(
@@ -271,6 +287,9 @@ pub(crate) fn insert_order_tx_with_components(
             ],
         )?;
     }
+    if let Some(d) = delivery.as_ref() {
+        super::delivery::insert_tx(tx, sale_id, &id, d, now)?;
+    }
     if !meta.open_order_id.trim().is_empty() {
         // The table is free the moment its order is paid (same transaction: no paid-but-still-open table).
         tx.execute(
@@ -292,6 +311,7 @@ pub(crate) fn insert_order_tx_with_components(
         created_at: now.to_string(),
         lines,
         loyalty: None,
+        delivery,
     };
     // Kitchen screen / order board (phase 4): inert unless those modules are on; never fails the sale.
     super::prep::on_paid_order_tx(tx, &record, meta.open_order_id.trim());
@@ -315,6 +335,7 @@ fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CafeOrderRecord> {
         created_at: r.get(9)?,
         lines: Vec::new(),
         loyalty: None,
+        delivery: None,
     })
 }
 
@@ -353,6 +374,8 @@ pub(crate) fn order_by_sale_conn(conn: &Connection, sale_id: &str) -> rusqlite::
             o.lines = load_lines(conn, &o.id)?;
             // Loyalty receipt lines (reprint). A read problem only drops those lines, never the order.
             o.loyalty = super::loyalty::receipt_for_sale_conn(conn, sale_id).ok().flatten();
+            // Delivery details (reprint, fiscal fee line). Same rule: a read problem only drops them.
+            o.delivery = super::delivery::info_for_sale_conn(conn, sale_id).ok().flatten();
             Ok(Some(o))
         }
         None => Ok(None),

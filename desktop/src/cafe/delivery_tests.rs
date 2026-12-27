@@ -1,0 +1,326 @@
+//! Delivery: validation, fee on top of the total, COD cash-only rule, status flow, refund cancel, courier summary,
+//! address memory, receipt / kitchen / payload output, shop and switch-off inertness.
+use super::*;
+use crate::cafe::features::CafeFeatures;
+use crate::cafe::orders::CafeOrderMeta;
+use crate::db::products::UpsertProductInput;
+use crate::db::sales::{CheckoutInput, CheckoutItemInput, PaymentMethod, PaymentSplit, SaleRecord};
+use crate::db::{Database, DbError};
+use crate::hardware::receipt_config::ReceiptConfig;
+use crate::hardware::text_enc::TextEnc;
+
+const PHONE: &str = "+998 90 123 45 67";
+
+fn product(db: &Database, price: i64) -> String {
+    db.upsert_product(UpsertProductInput {
+        id: None,
+        name: "Lavash".into(),
+        barcode: "4780000000001".into(),
+        pack_barcode: None,
+        category: "Taomlar".into(),
+        pack_qty: 1,
+        stock_qty: 1_000,
+        min_stock_qty: 0,
+        cost_price: price / 2,
+        sale_price: price,
+        pack_sale_price: None,
+        is_marked: false,
+    })
+    .expect("product")
+    .id
+}
+
+fn enable(db: &Database, on: bool) {
+    let mut f = CafeFeatures::preset("fastfood");
+    f.delivery = on;
+    f.save(db).expect("features");
+}
+
+fn info(fee: i64, payment: &str) -> DeliveryInfo {
+    DeliveryInfo {
+        phone: "90 123 45 67".into(),
+        address: "  Chilonzor 9-kvartal, 12-uy  ".into(),
+        landmark: "Metro yonida".into(),
+        note: "Domofon 12".into(),
+        fee_uzs: fee,
+        payment: payment.into(),
+    }
+}
+
+fn meta(order_type: &str, d: Option<DeliveryInfo>) -> Option<CafeOrderMeta> {
+    Some(CafeOrderMeta { order_type: order_type.into(), delivery: d, ..CafeOrderMeta::default() })
+}
+
+fn sell(db: &Database, pid: &str, split: Option<PaymentSplit>, cafe: Option<CafeOrderMeta>) -> Result<SaleRecord, DbError> {
+    let shift = db.ensure_open_shift("Ali", 0).expect("shift");
+    db.complete_sale(CheckoutInput {
+        split,
+        shift_id: shift.id,
+        cashier_name: "Ali".into(),
+        payment_method: PaymentMethod::Cash,
+        customer_name: if split.is_some() { "Vali Aliyev".into() } else { String::new() },
+        customer_phone: String::new(),
+        discount_uzs: 0,
+        paid_uzs: 0,
+        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: 2, marking_code: None }],
+        cafe,
+    })
+}
+
+fn sale_payload(db: &Database, sale_id: &str) -> serde_json::Value {
+    db.fetch_pending_outbox(1_000)
+        .expect("outbox")
+        .into_iter()
+        .find(|e| e.event_type == "sale" && e.entity_id == sale_id)
+        .map(|e| e.payload)
+        .expect("sale event")
+}
+
+fn status_of(db: &Database, sale_id: &str) -> (String, String) {
+    db.with_conn(|c| {
+        Ok(c.query_row("SELECT status, courier FROM cafe_deliveries WHERE sale_id = ?1", [sale_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?)
+    })
+    .unwrap()
+}
+
+// ---- pure rules ----
+
+#[test]
+fn normalize_cleans_and_validates() {
+    let d = normalize(&info(10_000, "")).unwrap();
+    assert_eq!(d.phone, PHONE);
+    assert_eq!(d.address, "Chilonzor 9-kvartal, 12-uy");
+    assert_eq!(d.payment, PAY_PAID, "empty payment = paid");
+    assert!(normalize(&DeliveryInfo { address: "   ".into(), ..info(0, "paid") }).is_err(), "address required");
+    assert!(normalize(&DeliveryInfo { phone: "12".into(), ..info(0, "paid") }).is_err(), "bad phone");
+    assert!(normalize(&info(-1, "paid")).is_err());
+    assert!(normalize(&info(MAX_DELIVERY_FEE + 1, "paid")).is_err());
+    assert!(normalize(&info(MAX_DELIVERY_FEE, "cod")).is_ok());
+    assert!(normalize(&info(0, "card")).is_err(), "unknown payment");
+    let long = normalize(&DeliveryInfo { address: "a".repeat(500), ..info(0, "cod") }).unwrap();
+    assert_eq!(long.address.chars().count(), 200);
+}
+
+#[test]
+fn status_flow_needs_on_way_before_delivered() {
+    assert!(transition_ok(ST_COOKING, ST_ON_WAY));
+    assert!(transition_ok(ST_ON_WAY, ST_ON_WAY), "another courier");
+    assert!(transition_ok(ST_ON_WAY, ST_DELIVERED));
+    assert!(!transition_ok(ST_COOKING, ST_DELIVERED));
+    assert!(!transition_ok(ST_DELIVERED, ST_ON_WAY));
+    assert!(!transition_ok(ST_CANCELLED, ST_ON_WAY));
+    assert!(!transition_ok(ST_ON_WAY, ST_CANCELLED), "cancel only through a refund");
+    assert_eq!(status_label(ST_ON_WAY), "Yo'lda");
+}
+
+#[test]
+fn courier_settings_drop_duplicates_and_blanks() {
+    let mut s = DeliverySettings::default();
+    s.add_courier(" Ali ").unwrap();
+    assert!(s.add_courier("ali").is_err(), "duplicate, any case");
+    assert!(s.add_courier("  ").is_err());
+    s.add_courier("Vali").unwrap();
+    assert_eq!(s.couriers, vec!["Ali".to_string(), "Vali".to_string()]);
+    let dirty = DeliverySettings { default_fee: 5_000, couriers: vec!["A".into(), " ".into(), "a".into(), "B".into()] };
+    assert_eq!(dirty.validated().unwrap().couriers, vec!["A".to_string(), "B".to_string()]);
+    assert!(DeliverySettings { default_fee: -1, couriers: vec![] }.validated().is_err());
+
+    let db = Database::open_in_memory().unwrap();
+    assert_eq!(DeliverySettings::load(&db), DeliverySettings::default(), "nothing stored");
+    dirty.save(&db).unwrap();
+    assert_eq!(DeliverySettings::load(&db).default_fee, 5_000);
+    db.set_setting(KEY_DELIVERY_SETTINGS, "{broken").unwrap();
+    assert_eq!(DeliverySettings::load(&db), DeliverySettings::default(), "broken document never stops the POS");
+}
+
+#[test]
+fn summary_groups_couriers_and_splits_cod_money() {
+    let rows = vec![
+        ("".to_string(), ST_COOKING.to_string(), PAY_COD.to_string(), 10_000, 60_000),
+        ("Ali".to_string(), ST_DELIVERED.to_string(), PAY_COD.to_string(), 10_000, 50_000),
+        ("Ali".to_string(), ST_ON_WAY.to_string(), PAY_COD.to_string(), 10_000, 40_000),
+        ("Ali".to_string(), ST_DELIVERED.to_string(), PAY_PAID.to_string(), 5_000, 30_000),
+        ("Vali".to_string(), ST_CANCELLED.to_string(), PAY_COD.to_string(), 10_000, 99_000),
+    ];
+    let s = summarize(&rows);
+    assert_eq!(s.len(), 2, "cancelled Vali left out");
+    assert_eq!(s[0], CourierSummary { courier: "".into(), delivered: 0, open: 1, fees: 10_000, cod_handed: 0, cod_pending: 60_000 });
+    assert_eq!(s[1], CourierSummary { courier: "Ali".into(), delivered: 2, open: 1, fees: 25_000, cod_handed: 50_000, cod_pending: 40_000 });
+    assert_eq!(pending_cod_total(&s), 100_000);
+    let lines = shift_report_lines(&s);
+    assert_eq!(lines[0].0, "YETKAZMALAR");
+    assert!(lines.iter().any(|(l, v)| l == "Kuryersiz:" && v == "0 ta yetkazdi"));
+    assert!(lines.iter().any(|(l, v)| l == "  Naqd topshirdi:" && v == "50 000 so'm"));
+    assert!(lines.iter().any(|(l, v)| l.starts_with("Kuryerlarda") && v == "100 000 so'm"));
+    assert!(rows_of(&s).iter().any(|(l, _, red)| l.starts_with("Kuryerlarda") && *red));
+    assert!(z_warning(&s).contains("100 000 so'm"));
+    assert!(shift_report_lines(&[]).is_empty(), "no deliveries: report unchanged");
+    assert_eq!(z_warning(&[]), "");
+}
+
+#[test]
+fn receipt_and_kitchen_lines_carry_the_address() {
+    let d = normalize(&info(10_000, "cod")).unwrap();
+    let r = receipt_lines(&d);
+    assert_eq!(r[0], format!("Tel: {PHONE}"));
+    assert!(r.contains(&"Manzil: Chilonzor 9-kvartal, 12-uy".to_string()));
+    assert!(r.iter().any(|l| l.contains("kuryerga naqd")));
+    let k = kitchen_lines(&d);
+    assert_eq!(k[0], "Manzil: Chilonzor 9-kvartal, 12-uy");
+    assert!(k.iter().any(|l| l.contains("KURYER PULNI OLADI")));
+    let paid = normalize(&DeliveryInfo { landmark: String::new(), note: String::new(), ..info(0, "paid") }).unwrap();
+    assert_eq!(receipt_lines(&paid).len(), 2, "phone + address only");
+}
+
+// ---- checkout ----
+
+#[test]
+fn delivery_fee_is_added_on_top_and_stored_with_the_order() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let pid = product(&db, 25_000);
+    let sale = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "paid")))).unwrap();
+    assert_eq!(sale.subtotal_uzs, 50_000);
+    assert_eq!(sale.total_uzs, 60_000, "fee on top");
+    assert_eq!(sale.cash_uzs, 60_000);
+    assert_eq!(sale.net_profit_uzs, 60_000 - 25_000, "fee is revenue with no cost");
+    let order = sale.cafe.as_ref().unwrap();
+    let d = order.delivery.as_ref().unwrap();
+    assert_eq!((d.phone.as_str(), d.fee_uzs, d.payment.as_str()), (PHONE, 10_000, "paid"));
+    assert_eq!(status_of(&db, &sale.id), (ST_COOKING.to_string(), String::new()));
+
+    // reload (reprint / fiscal) brings the delivery back
+    let again = db.cafe_order_by_sale(&sale.id).unwrap().unwrap();
+    assert_eq!(again.delivery, order.delivery);
+
+    // sync payload carries cafe.delivery
+    let p = sale_payload(&db, &sale.id);
+    assert_eq!(p["cafe"]["delivery"]["fee_uzs"], 10_000);
+    assert_eq!(p["cafe"]["delivery"]["address"], "Chilonzor 9-kvartal, 12-uy");
+    assert_eq!(p["total_uzs"], 60_000);
+
+    // phone -> last address remembered (any phone spelling)
+    assert_eq!(
+        db.delivery_last_address("901234567").unwrap(),
+        Some(("Chilonzor 9-kvartal, 12-uy".to_string(), "Metro yonida".to_string()))
+    );
+    assert_eq!(db.delivery_last_address("+998 93 000 00 00").unwrap(), None);
+    assert_eq!(db.delivery_last_address("bad").unwrap(), None);
+
+    // the printed receipt has the fee line and the address
+    let cfg = ReceiptConfig { encoding: TextEnc::Translit, ..ReceiptConfig::default() };
+    let text = String::from_utf8_lossy(&crate::hardware::printer::build_receipt_escpos("Kafe", "", &sale, &cfg, None)).to_string();
+    assert!(text.contains("Yetkazib berish:"), "{text}");
+    assert!(text.contains("10 000 so'm"));
+    assert!(text.contains("Manzil: Chilonzor"));
+    // and the kitchen ticket the address, no prices
+    let ticket = String::from_utf8_lossy(&crate::cafe::kitchen::build_kitchen_ticket_escpos("Kafe", order, "Ali", &cfg)).to_string();
+    assert!(ticket.contains("YETKAZIB BERISH"));
+    assert!(ticket.contains("Manzil: Chilonzor"));
+    assert!(!ticket.contains("10 000"));
+}
+
+#[test]
+fn other_orders_and_shops_are_unchanged() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let pid = product(&db, 25_000);
+    let take = sell(&db, &pid, None, meta("takeaway", None)).unwrap();
+    assert_eq!(take.total_uzs, 50_000);
+    assert!(take.cafe.as_ref().unwrap().delivery.is_none());
+    let p = sale_payload(&db, &take.id);
+    assert!(p["cafe"].get("delivery").is_none(), "no key for non-delivery orders");
+    // a delivery order without details (older till) is a plain labelled order
+    let bare = sell(&db, &pid, None, meta("delivery", None)).unwrap();
+    assert_eq!(bare.total_uzs, 50_000);
+    assert!(sale_payload(&db, &bare.id)["cafe"].get("delivery").is_none());
+    // shop sale: no cafe key at all
+    let shop = sell(&db, &pid, None, None).unwrap();
+    assert!(sale_payload(&db, &shop.id).get("cafe").is_none());
+}
+
+#[test]
+fn delivery_meta_is_refused_off_module_or_off_type() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, false);
+    let pid = product(&db, 25_000);
+    let err = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "paid")))).unwrap_err();
+    assert!(err.to_string().contains("moduli o'chiq"), "{err}");
+    enable(&db, true);
+    let err = sell(&db, &pid, None, meta("takeaway", Some(info(10_000, "paid")))).unwrap_err();
+    assert!(err.to_string().contains("Yetkazish"), "{err}");
+    let err = sell(&db, &pid, None, meta("delivery", Some(DeliveryInfo { address: String::new(), ..info(0, "paid") }))).unwrap_err();
+    assert!(err.to_string().contains("manzil"), "{err}");
+    // nothing was written by the refused sales
+    let n: i64 = db.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM cafe_deliveries", [], |r| r.get(0))?)).unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn cash_on_delivery_must_be_all_cash() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let pid = product(&db, 25_000);
+    let card = PaymentSplit { cash_tendered: 0, card: 60_000, debt: 0 };
+    let err = sell(&db, &pid, Some(card), meta("delivery", Some(info(10_000, "cod")))).unwrap_err();
+    assert!(err.to_string().contains("faqat naqd"), "{err}");
+    let nasiya = PaymentSplit { cash_tendered: 30_000, card: 0, debt: 30_000 };
+    assert!(sell(&db, &pid, Some(nasiya), meta("delivery", Some(info(10_000, "cod")))).is_err());
+    // paid-at-kassa delivery may use a card
+    assert!(sell(&db, &pid, Some(card), meta("delivery", Some(info(10_000, "paid")))).is_ok());
+    // COD in cash: the shift expects the cash (the courier brings it)
+    let shift_before = db.get_open_shift().unwrap().unwrap().expected_cash;
+    let cod = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    assert_eq!(cod.cash_uzs, 60_000);
+    assert_eq!(db.get_open_shift().unwrap().unwrap().expected_cash, shift_before + 60_000);
+}
+
+#[test]
+fn courier_flow_and_shift_summary() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let pid = product(&db, 25_000);
+    let a = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    let b = sell(&db, &pid, None, meta("delivery", Some(info(5_000, "paid")))).unwrap();
+
+    assert!(db.delivery_set_status(&a.id, ST_DELIVERED, "").is_err(), "courier first");
+    assert!(db.delivery_set_status(&a.id, ST_ON_WAY, "  ").is_err(), "courier required");
+    db.delivery_set_status(&a.id, ST_ON_WAY, " Ali ").unwrap();
+    assert_eq!(status_of(&db, &a.id), (ST_ON_WAY.to_string(), "Ali".to_string()));
+    db.delivery_set_status(&b.id, ST_ON_WAY, "Ali").unwrap();
+    db.delivery_set_status(&b.id, ST_DELIVERED, "").unwrap();
+    assert_eq!(status_of(&db, &b.id), (ST_DELIVERED.to_string(), "Ali".to_string()), "courier kept");
+    assert!(db.delivery_set_status(&b.id, ST_ON_WAY, "Vali").is_err(), "delivered is final");
+    assert!(db.delivery_set_status("nope", ST_ON_WAY, "Ali").is_err());
+
+    let shift = db.get_open_shift().unwrap().unwrap();
+    let s = db.delivery_shift_summary(&shift.id).unwrap();
+    assert_eq!(s, vec![CourierSummary { courier: "Ali".into(), delivered: 1, open: 1, fees: 15_000, cod_handed: 0, cod_pending: 60_000 }]);
+
+    // list: the open one first, then today's finished one
+    let rows = db.delivery_rows(50).unwrap();
+    assert_eq!(rows.iter().map(|r| r.sale_id.clone()).collect::<Vec<_>>(), vec![a.id.clone(), b.id.clone()]);
+    assert_eq!(rows[0].total_uzs, 60_000);
+    assert!(rows[0].order_no > 0);
+
+    db.delivery_set_status(&a.id, ST_DELIVERED, "").unwrap();
+    let s = db.delivery_shift_summary(&shift.id).unwrap();
+    assert_eq!((s[0].cod_handed, s[0].cod_pending), (60_000, 0));
+}
+
+#[test]
+fn refund_cancels_the_delivery_and_nets_the_cash() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let pid = product(&db, 25_000);
+    let before = db.ensure_open_shift("Ali", 0).unwrap().expected_cash;
+    let a = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    db.refund_sale(&a.id, "Ali").unwrap();
+    assert_eq!(status_of(&db, &a.id).0, ST_CANCELLED);
+    let shift = db.get_open_shift().unwrap().unwrap();
+    assert_eq!(shift.expected_cash, before, "COD sale + refund net to zero: the drawer never got that cash");
+    assert!(db.delivery_shift_summary(&shift.id).unwrap().is_empty());
+    assert!(db.delivery_set_status(&a.id, ST_ON_WAY, "Ali").is_err(), "cancelled is final");
+}

@@ -217,6 +217,11 @@ pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
     if b.other != 0 {
         push("Nasiya to'lovi va boshqa".into(), signed(b.other, true), b.other < 0);
     }
+    // Kafe yetkazish: kuryerlar bo'yicha qatorlar (do'konda / yetkazmasiz bo'sh).
+    let delivery = st.db.delivery_shift_summary(&shift.id).unwrap_or_default();
+    for (label, value, red) in crate::cafe::delivery::rows_of(&delivery) {
+        push(label, value, red);
+    }
     ui.set_z_lines(ModelRc::new(VecModel::from(lines)));
     let now = chrono::Utc::now().to_rfc3339();
     ui.set_z_sub(
@@ -241,7 +246,7 @@ pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
             i + 1,
             format_uzs(*sum)
         ),
-        None => String::new(),
+        None => crate::cafe::delivery::z_warning(&delivery),
     }
     .into());
 

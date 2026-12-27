@@ -707,6 +707,8 @@ pub(crate) fn refresh_shift_and_receipts(ui: &MainWindow, state: &AppState) {
     let x_lines: Vec<KvRow> = match state.current_shift() {
         Some(shift) => x_cash_lines(&state.db.shift_breakdown(&shift.id).unwrap_or_default())
             .into_iter()
+            // Kafe yetkazish: kuryerlar bo'yicha qatorlar (do'konda / yetkazmasiz bo'sh).
+            .chain(crate::cafe::delivery::screen_rows(&state.db, &shift.id))
             .map(|(label, value, red)| KvRow { label: label.into(), value: value.into(), kind: i32::from(red) })
             .collect(),
         None => Vec::new(),

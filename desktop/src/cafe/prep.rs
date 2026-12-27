@@ -698,6 +698,7 @@ mod tests {
             created_at: created_at.into(),
             lines,
             loyalty: None,
+            delivery: None,
         }
     }
 
