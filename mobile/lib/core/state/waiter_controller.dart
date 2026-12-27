@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/cafe_waiter.dart';
+import '../../models/guest_call.dart';
 import '../services/waiter_api.dart';
 import '../utils/uuid_v7.dart';
 
@@ -49,6 +50,9 @@ class WaiterController extends ChangeNotifier {
   String? tablesError;
   WaiterError? tablesErrorKind;
   DateTime? tablesUpdatedAt;
+
+  /// Guest calls from table QR cards (module `qr_call`), oldest first; refreshed with the tables.
+  List<GuestCall> calls = [];
 
   /// Table whose order screen is open (null = only the grid is shown).
   String? currentTableId;
@@ -217,12 +221,46 @@ class WaiterController extends ChangeNotifier {
       tablesError = null;
       tablesErrorKind = null;
       tablesUpdatedAt = DateTime.now();
+      unawaited(refreshCalls());
     } else {
       // Keep the last list on screen; just say why it is not fresh.
       tablesError = r.message;
       tablesErrorKind = r.error;
     }
     _notify();
+  }
+
+  bool _callsInFlight = false;
+
+  /// Guest calls; any failure (an older kassa = 404, Wi-Fi trouble) keeps the screen quiet: the last list stays,
+  /// a 404 clears it.
+  Future<void> refreshCalls() async {
+    if (_callsInFlight) return;
+    final api = _api();
+    if (api == null) return;
+    _callsInFlight = true;
+    final r = await api.fetchCalls();
+    _callsInFlight = false;
+    if (_disposed) return;
+    if (r.ok) {
+      calls = r.value!.enabled ? r.value!.calls : [];
+    } else if (r.error == WaiterError.notFound || r.error == WaiterError.notAvailable) {
+      calls = [];
+    } else {
+      return;
+    }
+    _notify();
+  }
+
+  /// "OK" on a guest call: gone from the list at once; on failure the next refresh brings it back.
+  Future<void> dismissCall(String id) async {
+    calls = [for (final c in calls) if (c.id != id) c];
+    _notify();
+    final api = _api();
+    if (api == null) return;
+    final r = await api.dismissCall(id);
+    if (_disposed) return;
+    if (!r.ok && r.error != WaiterError.notFound) unawaited(refreshCalls());
   }
 
   Future<void> loadMenu({bool force = false}) async {

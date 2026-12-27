@@ -8,6 +8,7 @@ import '../../core/state/waiter_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../models/cafe_waiter.dart';
+import '../../models/guest_call.dart';
 import 'waiter_order_screen.dart';
 
 /// "HH:MM" of [t] in the phone's local time.
@@ -221,6 +222,8 @@ class _WaiterScreenState extends State<WaiterScreen> with WidgetsBindingObserver
       return _NotPairedCard(onOpenSettings: widget.onOpenSettings);
     }
     final banners = <Widget>[
+      for (final call in w.calls)
+        GuestCallBanner(call: call, onDismiss: () => w.dismissCall(call.id)),
       if (w.pending != null) _pendingBanner(w),
       if (w.tablesError != null && w.tables.isNotEmpty)
         _ErrorStrip(text: w.tablesError!),
@@ -541,6 +544,51 @@ class _EmptyOrError extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// A guest call from a table QR card: "Stol 5: hisob so'ralmoqda" + "OK" (dismissed on the kassa and every phone).
+class GuestCallBanner extends StatelessWidget {
+  const GuestCallBanner({super.key, required this.call, required this.onDismiss});
+
+  final GuestCall call;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = call.isBill ? BariBizColors.warning : BariBizColors.kassaEmerald;
+    final age = call.ageText(DateTime.now());
+    return Container(
+      key: Key('guest-call-${call.id}'),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        border: Border.all(color: color, width: 1.5),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(call.isBill ? Icons.receipt_long_rounded : Icons.notifications_active_rounded, color: color),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(call.title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                if (age.isNotEmpty) Text(age, style: const TextStyle(fontSize: 12)),
+              ],
+            ),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: color, minimumSize: const Size(64, 44)),
+            onPressed: onDismiss,
+            child: const Text('OK', style: TextStyle(fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../../models/cafe_waiter.dart';
+import '../../models/guest_call.dart';
 
 /// Waiter app client for the kassa's Wi-Fi server (`desktop/src/sync/local_http/`), with the phone's
 /// existing pairing token. Contract: docs/superpowers/specs/2026-12-26-cafe-phase3-waiter-analytics.md.
@@ -139,6 +140,23 @@ class WaiterApi {
             .timeout(_postTimeout),
         _order,
       );
+
+  /// Guest calls from table QR cards (module `qr_call`). An older kassa answers 404: the caller shows nothing.
+  Future<WaiterResult<GuestCallList>> fetchCalls() => _get(
+    '/api/v1/cafe/calls',
+    GuestCallList.fromJson,
+  );
+
+  /// "OK" on a guest call: hidden on the kassa and every phone, acknowledged to the cloud.
+  Future<WaiterResult<bool>> dismissCall(String id) => _run(
+    () => client
+        .post(
+          Uri.parse('$_base/api/v1/cafe/calls/${Uri.encodeComponent(id)}/dismiss'),
+          headers: _headers,
+        )
+        .timeout(_getTimeout),
+    (d) => d is Map && d['ok'] == true ? true : null,
+  );
 
   static OpenOrder? _order(Object? d) {
     if (d is! Map) return null;
