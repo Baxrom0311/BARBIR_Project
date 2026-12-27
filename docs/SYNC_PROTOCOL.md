@@ -122,7 +122,8 @@ payload is unchanged.
   `sales.refund_of_sale_id` ('' = unknown); dropped on a non-refund sale or when equal to the sale's own id. The stats
   leave out an order whose linked refunds cover its total and subtract a partial refund (money, profit, dish quantities).
   Refunds without the link (older kassas) cannot be matched: their order still counts. The Telegram cafe summaries
-  (today / per shift) net refunds by the same rules. `GET /restore/snapshot?section=sales` returns the link on linked
+  (today / per shift, `/kafe [bugun|kecha|hafta]`, `/taom <nomi>`, the cafe part of `/kunlik`) net refunds by the
+  same rules; `/kafe` counts linked refunds and fully refunded orders on their order's day. `GET /restore/snapshot?section=sales` returns the link on linked
   refunds (key absent otherwise).
 - `cafe_kitchen_status`: `{"order_id": "...", "sale_id": "...", "kitchen_status": "pending|printed|failed|skipped",
   "updated_at": "<RFC 3339>"}`, entity id = order id. The kassa prints the kitchen ticket AFTER the sale (with
