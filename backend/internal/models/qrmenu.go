@@ -80,13 +80,16 @@ func QRMenuEnabled(features json.RawMessage) bool {
 	return (probe.BusinessType == BusinessFastfood || probe.BusinessType == BusinessCafe) && probe.QRMenu
 }
 
-// QRMenuProduct is the only product data the menu page ever reads (no cost price, stock or supplier).
+// QRMenuProduct is the only product data the menu page ever reads (no cost price or supplier). Stock is read only
+// to decide "available"; the number itself never reaches the guest.
 type QRMenuProduct struct {
-	ID        string
-	Name      string
-	Category  string
-	SalePrice int64
-	Unit      string
+	ID         string
+	Name       string
+	Category   string
+	SalePrice  int64
+	Unit       string
+	TrackStock bool
+	StockQty   int64
 }
 
 // QRMenuSource is everything the store hands to BuildQRMenu for one shop. MenuItems / Stops / Combos hold the data
@@ -120,7 +123,7 @@ type QRMenuItem struct {
 	PriceUZS int64  `json:"price_uzs"`
 	// Unit is "" for pieces, else kg|litr|metr (price per whole unit).
 	Unit string `json:"unit,omitempty"`
-	// Available is false while the dish is on the stop-list ("Hozir yo'q").
+	// Available is false while the dish is on the stop-list or out of stock ("Hozir yo'q").
 	Available bool `json:"available"`
 	// Description lists a combo's default components ("Burger + Kartoshka fri + Kola"), "" otherwise.
 	Description string `json:"description,omitempty"`
@@ -136,7 +139,9 @@ type qrMenuRow struct {
 // desktop cafe_menu): active products, hidden when their menu_item says is_visible = false, ordered by category
 // (case-insensitive), then sort_order, then name. Products without a price (sale_price <= 0: ingredients, free
 // modifier options) are left out. With the stop_list module on, a stopped dish is shown as not available; a stop
-// counts only on its own Tashkent day (today, YYYY-MM-DD) unless the profile keeps stops overnight.
+// counts only on its own Tashkent day (today, YYYY-MM-DD) unless the profile keeps stops overnight. A product whose
+// stock is counted and is <= 0 is shown as not available too; stock is NOT counted only for a track_stock = false
+// dish while the stockless rule is on (StocklessEnabled: fast-food / cafe + sell_without_stock), the kassa's rule.
 func BuildQRMenu(src QRMenuSource, today string) QRMenu {
 	var probe struct {
 		StopList          bool `json:"stop_list"`
@@ -146,6 +151,7 @@ func BuildQRMenu(src QRMenuSource, today string) QRMenu {
 	if len(src.Features) > 0 {
 		_ = json.Unmarshal(src.Features, &probe)
 	}
+	stockless := StocklessEnabled(src.Features)
 	names := make(map[string]string, len(src.Products))
 	for _, p := range src.Products {
 		names[p.ID] = strings.TrimSpace(p.Name)
@@ -169,6 +175,9 @@ func BuildQRMenu(src QRMenuSource, today string) QRMenu {
 		item := QRMenuItem{Name: strings.TrimSpace(p.Name), PriceUZS: p.SalePrice, Available: true}
 		if IsMeasuredUnit(p.Unit) {
 			item.Unit = p.Unit
+		}
+		if p.StockQty <= 0 && !(stockless && !p.TrackStock) {
+			item.Available = false
 		}
 		if probe.StopList {
 			if raw, ok := src.Stops[p.ID]; ok && stopActive(raw, today, probe.StopKeepOvernight) {

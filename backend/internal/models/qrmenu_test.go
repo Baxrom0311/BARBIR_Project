@@ -90,6 +90,9 @@ func TestBuildQRMenu(t *testing.T) {
 			"c": json.RawMessage(`{"product_id":"c","slots":[{"name":"Asosiy","qty":2,"default_product_id":"b"},{"name":"Ichimlik","qty":1,"default_product_id":"gone"}]}`),
 		},
 	}
+	for i := range src.Products {
+		src.Products[i].TrackStock, src.Products[i].StockQty = true, 5 // in stock: availability is the stop-list's
+	}
 	m := BuildQRMenu(src, today)
 	if m.Title != "Do'kon nomi" {
 		t.Fatalf("title %q", m.Title)
@@ -134,6 +137,44 @@ func TestBuildQRMenu(t *testing.T) {
 	src.StoreName, src.Settings.Title = "", "  "
 	if m := BuildQRMenu(src, today); m.Title != "Menyu" {
 		t.Fatalf("fallback title %q", m.Title)
+	}
+}
+
+func TestBuildQRMenuOutOfStock(t *testing.T) {
+	const today = "2026-12-27"
+	src := QRMenuSource{
+		Settings: QRMenuSettings{Token: strings.Repeat("k", 32)},
+		Products: []QRMenuProduct{
+			{ID: "a", Name: "A kola", Category: "X", SalePrice: 8000, TrackStock: true, StockQty: 3},
+			{ID: "b", Name: "B fanta", Category: "X", SalePrice: 8000, TrackStock: true, StockQty: 0},
+			{ID: "c", Name: "C sprite", Category: "X", SalePrice: 8000, TrackStock: true, StockQty: -2},
+			{ID: "d", Name: "D lavash", Category: "X", SalePrice: 28000, TrackStock: false, StockQty: 0},
+			{ID: "e", Name: "E go'sht", Category: "X", SalePrice: 90000, Unit: UnitKg, TrackStock: true, StockQty: 0},
+		},
+	}
+	avail := func(features string) string {
+		src.Features = json.RawMessage(features)
+		var out []string
+		for _, it := range BuildQRMenu(src, today).Categories[0].Items {
+			if it.Available {
+				out = append(out, it.Name[:1])
+			}
+		}
+		return strings.Join(out, "")
+	}
+	// stockless rule on: the track_stock = false dish is always available, counted stock <= 0 is not
+	if got := avail(`{"business_type":"cafe","qr_menu":true,"sell_without_stock":true}`); got != "AD" {
+		t.Fatalf("cafe stockless: %q", got)
+	}
+	if got := avail(`{"business_type":"fastfood","qr_menu":true,"sell_without_stock":true}`); got != "AD" {
+		t.Fatalf("fastfood stockless: %q", got)
+	}
+	// stockless rule off: the kassa counts every product's stock, track_stock = false included
+	if got := avail(`{"business_type":"cafe","qr_menu":true}`); got != "A" {
+		t.Fatalf("stockless off: %q", got)
+	}
+	if got := avail(`{"business_type":"shop","sell_without_stock":true}`); got != "A" {
+		t.Fatalf("shop: %q", got)
 	}
 }
 
