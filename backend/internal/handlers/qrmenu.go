@@ -40,17 +40,17 @@ type qrMenuEntry struct {
 type qrMenuCache struct {
 	mu      sync.Mutex
 	entries map[string]qrMenuEntry
-	limiter *ipLimiter
+	limiter *publicLimiter
 	// callLimiter bounds guest calls (POST /menu/{token}/call) per client IP, see qrcall.go.
-	callLimiter *ipLimiter
+	callLimiter *publicLimiter
 }
 
 func (a *API) qrMenuCache() *qrMenuCache {
 	a.qrMenuInit.Do(func() {
 		a.qrMenu = &qrMenuCache{
 			entries:     map[string]qrMenuEntry{},
-			limiter:     newIPLimiter(qrMenuMissPerMinute, time.Minute),
-			callLimiter: newIPLimiter(qrCallPerIPWindow, qrCallWindow),
+			limiter:     newPublicLimiter(qrMenuMissPerMinute, time.Minute, publicLimiterMaxIPs),
+			callLimiter: newPublicLimiter(qrCallPerIPWindow, qrCallWindow, publicLimiterMaxIPs),
 		}
 	})
 	return a.qrMenu
