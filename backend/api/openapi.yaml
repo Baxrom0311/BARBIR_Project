@@ -2989,6 +2989,18 @@ components:
               qty: {type: integer, format: int64}
               note: {type: string}
               to_kitchen: {type: boolean}
+        delivery:
+          description: "Delivery orders only (own couriers), optional: absent on other orders and from older kassas. Dropped by the server when order_type is not delivery."
+          allOf: [{$ref: "#/components/schemas/CafeDelivery"}]
+    CafeDelivery:
+      type: object
+      properties:
+        phone: {type: string, example: "+998 90 123 45 67"}
+        address: {type: string}
+        landmark: {type: string, description: "Mo'ljal (optional)."}
+        note: {type: string}
+        fee_uzs: {type: integer, format: int64, minimum: 0, description: Delivery fee, already included in the sale total_uzs.}
+        payment: {type: string, enum: [paid, cod], description: "paid = paid at the kassa; cod = the courier collects cash on delivery (unknown values are stored as paid)."}
     CafeTopDish:
       type: object
       properties:

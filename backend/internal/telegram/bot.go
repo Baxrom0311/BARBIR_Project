@@ -584,9 +584,10 @@ func (b *Bot) cafeLines(ctx context.Context, shiftID string) string {
 	return formatCafeLines(st)
 }
 
-// formatCafeLines renders the cafe block appended to /bugun and the Z-report.
+// formatCafeLines renders the cafe block appended to /bugun and the Z-report. The delivery fee line appears only
+// when there were delivery fees (own couriers), so the block of other cafes is unchanged.
 func formatCafeLines(st models.CafeStats) string {
-	return fmt.Sprintf(
+	out := fmt.Sprintf(
 		"\n-----------------\n"+
 			"Buyurtmalar: %d ta • O'rtacha chek: %s so'm\n"+
 			"Shu yerda: %d • Olib ketish: %d • Yetkazish: %d\n"+
@@ -595,6 +596,10 @@ func formatCafeLines(st models.CafeStats) string {
 		st.DineIn, st.Takeaway, st.Delivery,
 		formatUZS(st.ServiceChargeUZS),
 	)
+	if st.DeliveryFeeUZS > 0 {
+		out += fmt.Sprintf("\nYetkazish haqi: %s so'm", formatUZS(st.DeliveryFeeUZS))
+	}
+	return out
 }
 
 // bonusText is the /bonus <telefon> reply: the cafe loyalty balance of a phone and its last few entries.

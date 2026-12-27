@@ -228,3 +228,50 @@ func TestPostgresCafeConfigSync(t *testing.T) {
 		t.Fatalf("shop-b snapshot = %v %v", pageB, err)
 	}
 }
+
+// Runs only when BARIBR_TEST_DATABASE_URL points at a disposable PostgreSQL database.
+func TestPostgresCafeDelivery(t *testing.T) {
+	st, ctx := pgTestStore(t)
+	if _, err := st.pool.Exec(ctx, `TRUNCATE cafe_orders, cafe_order_lines, shop_features`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `DELETE FROM sales WHERE id IN ('pd1','pd2','pt1','pr1')`); err != nil {
+		t.Fatal(err)
+	}
+	delivery := func(id, saleID string, no int, fee int) string {
+		o := cafeOrder(id, saleID, "delivery", no, 0)
+		return strings.TrimSuffix(o, "}") + `,"delivery":{"phone":"+998 90 123 45 67","address":"Chilonzor 9","landmark":"Metro","note":"","fee_uzs":` + itoa(fee) + `,"payment":"cod"}}`
+	}
+	refund := `{"id":"pr1","shift_id":"psh","total_uzs":-50000,"is_refund":true,"refund_of_sale_id":"pd2","created_at":"` + nowISO() + `","items":[]}`
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		ev("pf0", "cafe_features", `{"business_type":"fastfood","delivery":true}`),
+		ev("ps1", "sale", cafeSale("pd1", "psh", 60000, "", delivery("pdo1", "pd1", 1, 10000))),
+		ev("ps2", "sale", cafeSale("pd2", "psh", 50000, "", delivery("pdo2", "pd2", 2, 5000))),
+		ev("ps3", "sale", cafeSale("pt1", "psh", 30000, "", cafeOrder("pto1", "pt1", "takeaway", 3, 0))),
+		ev("pr1", "sale", refund),
+	})
+	if err != nil || len(eff.RejectedIDs) != 0 {
+		t.Fatalf("push: %+v %v", eff, err)
+	}
+	var fee int64
+	var raw *string
+	if err := st.pool.QueryRow(ctx, `SELECT delivery_fee_uzs, delivery::text FROM cafe_orders WHERE id = 'pdo1'`).Scan(&fee, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if fee != 10000 || raw == nil || !strings.Contains(*raw, "Chilonzor 9") {
+		t.Fatalf("stored fee=%d delivery=%v", fee, raw)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT delivery_fee_uzs, delivery::text FROM cafe_orders WHERE id = 'pto1'`).Scan(&fee, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if fee != 0 || raw != nil {
+		t.Fatalf("takeaway fee=%d delivery=%v", fee, raw)
+	}
+	sh, err := st.CafeStatsForShift(ctx, "psh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sh.Orders != 2 || sh.Delivery != 1 || sh.DeliveryFeeUZS != 10000 {
+		t.Fatalf("shift stats = %+v", sh)
+	}
+}

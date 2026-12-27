@@ -66,3 +66,16 @@ func TestCafeLinesOnlyForCafeShops(t *testing.T) {
 		t.Fatalf("Z-report: %q", got)
 	}
 }
+
+func TestFormatCafeLinesDeliveryFee(t *testing.T) {
+	st := models.CafeStats{}
+	st.Add(models.OrderTakeaway, 0, 42000)
+	if strings.Contains(formatCafeLines(st), "Yetkazish haqi") {
+		t.Fatal("fee line without delivery fees")
+	}
+	st.Add(models.OrderDelivery, 0, 60000)
+	st.DeliveryFeeUZS = 10000
+	if got := formatCafeLines(st); !strings.Contains(got, "Yetkazish: 1") || !strings.Contains(got, "Yetkazish haqi: 10 000 so'm") {
+		t.Fatalf("got %q", got)
+	}
+}

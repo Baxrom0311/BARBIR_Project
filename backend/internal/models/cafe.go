@@ -49,6 +49,33 @@ type CafeOrder struct {
 	// KitchenStatusAt is when KitchenStatus was last changed by a cafe_kitchen_status event (RFC 3339, UTC).
 	// Server side only (the JSON store keeps it here); kassas never send it.
 	KitchenStatusAt string `json:"kitchen_status_at,omitempty"`
+	// Delivery is the optional "delivery" object of a delivery order (own couriers: customer phone, address, fee,
+	// payment). Absent on every other order and from older kassas. The fee is already inside the sale's total_uzs.
+	Delivery *CafeDelivery `json:"delivery,omitempty"`
+}
+
+// Payment of a delivery order: paid at the kassa, or cash collected by the courier on delivery.
+const (
+	DeliveryPaid = "paid"
+	DeliveryCOD  = "cod"
+)
+
+// CafeDelivery mirrors the desktop DeliveryInfo (desktop/src/cafe/delivery.rs).
+type CafeDelivery struct {
+	Phone    string `json:"phone"`
+	Address  string `json:"address"`
+	Landmark string `json:"landmark"`
+	Note     string `json:"note"`
+	FeeUZS   int64  `json:"fee_uzs"`
+	Payment  string `json:"payment"`
+}
+
+// DeliveryFee is the delivery fee of the order (0 for every non-delivery order).
+func (c *CafeOrder) DeliveryFee() int64 {
+	if c == nil || c.Delivery == nil {
+		return 0
+	}
+	return c.Delivery.FeeUZS
 }
 
 // Limits of the free-text fields of a cafe order (PostgreSQL TEXT is unbounded; these keep a payload sane).
@@ -95,6 +122,24 @@ func (c *CafeOrder) Normalize(saleID, saleCreatedAt string) error {
 	for i := range c.Lines {
 		c.Lines[i].Note = clipRunes(c.Lines[i].Note, maxCafeText)
 		c.Lines[i].Name = clipRunes(c.Lines[i].Name, maxCafeText)
+	}
+	if c.Delivery != nil {
+		if c.OrderType != OrderDelivery {
+			c.Delivery = nil // only a delivery order carries delivery details
+		} else {
+			d := *c.Delivery
+			if d.FeeUZS < 0 {
+				return fmt.Errorf("cafe delivery fee_uzs must be >= 0 (got %d)", d.FeeUZS)
+			}
+			d.Phone = clipRunes(strings.TrimSpace(d.Phone), maxCafeText)
+			d.Address = clipRunes(d.Address, maxCafeText)
+			d.Landmark = clipRunes(d.Landmark, maxCafeText)
+			d.Note = clipRunes(d.Note, maxCafeText)
+			if d.Payment != DeliveryCOD {
+				d.Payment = DeliveryPaid
+			}
+			c.Delivery = &d
+		}
 	}
 	if strings.TrimSpace(c.CreatedAt) == "" {
 		c.CreatedAt = saleCreatedAt
@@ -150,6 +195,8 @@ type CafeStats struct {
 	ServiceChargeUZS int64 `json:"service_charge_uzs"`
 	// RevenueUZS is the sum of the order sales' total_uzs (service charge included).
 	RevenueUZS int64 `json:"revenue_uzs"`
+	// DeliveryFeeUZS is the sum of the delivery orders' fees (already inside RevenueUZS).
+	DeliveryFeeUZS int64 `json:"delivery_fee_uzs,omitempty"`
 }
 
 // AvgCheckUZS is the average sale total per order (0 without orders).
