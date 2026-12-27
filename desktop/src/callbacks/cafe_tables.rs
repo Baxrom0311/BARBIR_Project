@@ -1779,6 +1779,17 @@ mod tests {
         picked.combo = Some(with_fanta.clone());
         let mut plain = cl(&kombo, 1);
         plain.combo = Some(crate::cafe::combos::resolve_pick(&def, &[]));
+        // A till combo confirmed with every default (explicitly) keys like a phone line without picks: one line.
+        let mut explicit = cl(&kombo, 1);
+        explicit.combo = Some(crate::cafe::combos::resolve_pick(
+            &def,
+            &[
+                crate::cafe::combos::ComboSlotPick { slot_no: def.slots[0].slot_no, product_id: burger.id.clone(), surcharge: None },
+                crate::cafe::combos::ComboSlotPick { slot_no: def.slots[1].slot_no, product_id: cola.id.clone(), surcharge: None },
+            ],
+        ));
+        assert_eq!(combo_key_of(&plain), "");
+        assert_eq!(combo_key_of(&explicit), "");
         let cart = vec![picked, plain];
         let (b, conflict) = save_cart(&db, "Ali", Binding::new(0, &tb.id, &tb.label), &cart).expect("save");
         assert!(!conflict);

@@ -158,9 +158,20 @@ fn price_with_surcharges_and_pick_fallbacks() {
     assert_eq!(fanta.surcharge(), 3_000);
     assert_eq!(combo_unit_price(45_000, &fanta), 48_000);
     assert_eq!(fanta.items[1].qty, 2, "slot quantity per combo");
-    // the swap is stored with its add-time surcharge
+    // only the swap is stored, with its add-time surcharge; the default slot is never stored
     assert_eq!(fanta.slot_picks(), vec![ComboSlotPick { slot_no: 1, product_id: "fanta".into(), surcharge: Some(3_000) }]);
     assert!(defaults.slot_picks().is_empty());
+    // every slot explicitly on its default (till picker confirmed as is, phone sheet) keys as "" like no picks
+    let all_default = [
+        ComboSlotPick { slot_no: 0, product_id: "burger".into(), surcharge: None },
+        ComboSlotPick { slot_no: 1, product_id: "cola".into(), surcharge: Some(0) },
+    ];
+    let p = resolve_pick(&d, &all_default);
+    assert_eq!(p, defaults);
+    assert_eq!(picks_key(&p.slot_picks()), "");
+    // a default next to a swap: only the swap is kept
+    let mixed = [all_default[0].clone(), ComboSlotPick { slot_no: 1, product_id: "fanta".into(), surcharge: None }];
+    assert_eq!(resolve_pick(&d, &mixed).slot_picks(), fanta.slot_picks());
 
     // a swap of another slot, an inactive swap or an unknown product fall back to the default (no surcharge)
     for bad in ["burger", "choy", "nope"] {

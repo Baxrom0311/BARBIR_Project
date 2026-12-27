@@ -147,7 +147,8 @@ pub struct ComboPickItem {
     pub name: String,
     pub qty: i64,
     pub surcharge: i64,
-    /// The pick to store for this slot (with its surcharge snapshot); `None` = nothing was picked for this slot.
+    /// The pick to store for this slot (with its surcharge snapshot); `None` = the slot default (a default is never
+    /// stored, so a combo with only defaults keys as `""`, exactly like a line without picks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picked: Option<ComboSlotPick>,
 }
@@ -165,7 +166,7 @@ impl ComboPick {
         self.items.iter().fold(0i64, |a, i| a.saturating_add(i.surcharge.max(0)))
     }
 
-    /// The picks to store / send to checkout, each with its surcharge snapshot.
+    /// The picks to store / send to checkout: only non-default slots, each with its surcharge snapshot.
     pub fn slot_picks(&self) -> Vec<ComboSlotPick> {
         self.items.iter().filter_map(|i| i.picked.clone()).collect()
     }
@@ -289,17 +290,18 @@ pub fn slot_surcharge(pick: Option<&ComboSlotPick>, choice: &ComboChoice) -> i64
 
 /// The cart pick of `def` for `picks` (unknown / not allowed picks fall back to the slot default). Every slot whose
 /// resolved choice is a swap carries the pick with its surcharge snapshot (filled from the live definition now when
-/// the pick has none: this is "add time").
+/// the pick has none: this is "add time"). A pick of the default is dropped (canonical: defaults are never stored).
 pub fn resolve_pick(def: &ComboDef, picks: &[ComboSlotPick]) -> ComboPick {
     let items = resolve_choices(def, picks)
         .into_iter()
         .map(|(s, c)| {
             let pick = pick_of(picks, s.slot_no);
+            let is_default = s.choices.first().is_some_and(|d| std::ptr::eq(d, c));
             let surcharge = slot_surcharge(pick, c);
-            // An unknown / deactivated pick fell back to the default above (visibly: the cart drift check refreshes
-            // such a line before payment).
+            // Only a swap is stored; an unknown / deactivated pick fell back to the default above (visibly: the
+            // cart drift check refreshes such a line before payment).
             let picked = pick
-                .filter(|p| p.product_id.trim() == c.product_id)
+                .filter(|p| !is_default && p.product_id.trim() == c.product_id)
                 .map(|_| ComboSlotPick { slot_no: s.slot_no, product_id: c.product_id.clone(), surcharge: Some(surcharge) });
             ComboPickItem {
                 slot_no: s.slot_no,

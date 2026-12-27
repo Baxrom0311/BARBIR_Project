@@ -503,9 +503,10 @@ fn expand_lines(db: &Database, lines: &[PostOrderLine]) -> Result<Vec<WaiterLine
 
 /// The phone's optional combo choices of one dish, validated against the live definition
 /// ([`crate::cafe::combos::validate_picks`]) and the stop-list. Returns the canonical pick the till's own picker
-/// stores ([`crate::cafe::combos::ComboPick::slot_picks`]): the picked slots, each with its surcharge snapshot taken
-/// NOW (the line keeps that price). Empty when nothing was sent (default components, old phones). Choices for a dish
-/// that is no combo (or combos off) are refused.
+/// stores ([`crate::cafe::combos::ComboPick::slot_picks`]): only the swapped slots, each with its surcharge snapshot
+/// taken NOW (the line keeps that price); defaults are dropped, so an all-default choice is `[]` and merges with a
+/// phone line without picks and a till-added default combo. Empty when nothing was sent (default components, old
+/// phones). Choices for a dish that is no combo (or combos off) are refused.
 fn waiter_combo_picks(
     db: &Database,
     stops: &HashMap<String, StopReason>,

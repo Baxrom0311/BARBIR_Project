@@ -38,8 +38,10 @@ mahsulotlar), kombo komponentlari esa narxsiz — fiskal chekda bitta qator bo'l
 ## Stollar va telefon
 Stol savatida ham kassir tanlov oynasini ko'radi (fast-food savatidagi oyna). Tanlov ochiq buyurtma qatoriga yoziladi:
 `cafe_open_order_lines.combo_picks TEXT ''` (JSON `[{slot_no, product_id, surcharge?}]`, `combos::picks_key` — slot
-bo'yicha tartiblangan, har slotda bitta). Tanlangan bo'limlar saqlanadi, har biri qo'shilgan paytdagi qo'shimcha narxi
-bilan (`surcharge`; eski qatorlarda yo'q — jonli narx, format orqaga mos). Stol savati qayta yuklanganda `CartLine.combo` jonli ta'rifdan
+bo'yicha tartiblangan, har slotda bitta). Faqat ALMASHTIRILGAN bo'limlar saqlanadi, har biri qo'shilgan paytdagi
+qo'shimcha narxi bilan (`surcharge`; eski qatorlarda yo'q — jonli narx, format orqaga mos). Standart tanlangan bo'lim
+saqlanmaydi: hammasi standart = `''` — kassa qo'shgan standart kombo, telefon tanlovsiz yuborgani va telefon hammasini
+standart tanlab yuborgani bitta qatorga qo'shiladi. Stol savati qayta yuklanganda `CartLine.combo` jonli ta'rifdan
 tiklanadi (`cafe_combo_live_pick`), narx snapshot'dan — egasi keyin qo'shimcha narxni o'zgartirsa stoldagi qator narxi
 o'zgarmaydi. Kombo umuman aniqlanmasa (modul o'chgan, ta'rif o'chirilgan) saqlangan tanlov o'zgarmasdan qoladi
 (`combos::unresolved_pick`, qo'shimcha narxsiz — checkout oddiy mahsulot sifatida sotadi), savat saqlanganda `''`

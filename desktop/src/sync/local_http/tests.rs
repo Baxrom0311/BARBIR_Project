@@ -902,6 +902,20 @@ fn waiter_combo_fixture() -> (WaiterFixture, String, String, String, String) {
 }
 
 #[test]
+fn test_cafe_waiter_all_default_combo_picks_are_stored_like_no_picks() {
+    let (fx, kombo, cola1, _fanta, _sprite) = waiter_combo_fixture();
+    let def = fx.db.cafe_combo(&kombo).unwrap().expect("def");
+    let (s0, s1) = (def.slots[0].slot_no, def.slots[1].slot_no);
+    let picks = serde_json::json!([{"slot_no": s0, "product_id": fx.lavash}, {"slot_no": s1, "product_id": cola1}]);
+    let body = order_body("d-1", &fx.table_a, serde_json::json!([{"product_id": kombo, "qty": 1, "combo_picks": picks}]), 0, false);
+    let (code, order) = call_json(&fx.db, "POST", "/api/v1/cafe/orders", &body);
+    assert_eq!(code, 200, "{order}");
+    assert_eq!(order["total"], serde_json::json!(45_000));
+    let stored = fx.db.cafe_open_order_for_table(&fx.table_a).unwrap().expect("order");
+    assert!(stored.lines[0].combo_picks.is_empty(), "same key as a till default combo / an old phone: one table line");
+}
+
+#[test]
 fn test_cafe_waiter_combo_picks_are_validated_priced_and_optional() {
     let (fx, kombo, cola1, fanta, sprite) = waiter_combo_fixture();
     let none = serde_json::Value::Null;
