@@ -970,3 +970,53 @@ fn test_cafe_waiter_combo_picks_are_validated_priced_and_optional() {
     }
     assert_eq!(fx.db.cafe_open_order_for_table(&fx.table_a).unwrap().expect("order").lines.len(), 2);
 }
+
+#[test]
+fn test_cafe_waiter_guest_calls_list_and_dismiss() {
+    use crate::cafe::qr_call::{self, CallsResponse, QrCall};
+    let none = serde_json::Value::Null;
+    let fx = waiter_fixture(true);
+    // qr_call off: the list answers but is empty and disabled; dismiss is 404
+    let (code, v) = call_json(&fx.db, "GET", "/api/v1/cafe/calls", &none);
+    assert_eq!(code, 200);
+    assert_eq!(v["enabled"], false);
+    assert_eq!(v["calls"].as_array().map(Vec::len), Some(0));
+
+    let qr = fx.db.cafe_qr_menu_rotate("Kafe").expect("token");
+    let mut f = crate::cafe::features::CafeFeatures::load(&fx.db);
+    f.qr_menu = true;
+    f.qr_call = true;
+    f.save(&fx.db).expect("features");
+    // ids unique to this test: the board is process-wide
+    let id = "lh-test-call-1";
+    let now = chrono::Utc::now();
+    qr_call::board().apply_fetch(
+        &CallsResponse {
+            calls: vec![QrCall {
+                id: id.into(),
+                table_ref: qr_call::table_ref(&qr.token, &fx.table_a),
+                table_label: "5".into(),
+                kind: "bill".into(),
+                created_at: now.to_rfc3339(),
+            }],
+            server_time: now.to_rfc3339(),
+        },
+        now.timestamp(),
+    );
+    let (code, v) = call_json(&fx.db, "GET", "/api/v1/cafe/calls", &none);
+    assert_eq!(code, 200);
+    assert_eq!(v["enabled"], true);
+    let mine: Vec<&serde_json::Value> = v["calls"].as_array().expect("calls").iter().filter(|c| c["id"] == id).collect();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0]["table_id"], fx.table_a.as_str());
+    assert_eq!(mine[0]["text"], "Stol 5: hisob so'ralmoqda");
+    assert!(mine[0].get("table_ref").is_none());
+
+    assert_eq!(call_json(&fx.db, "GET", &format!("/api/v1/cafe/calls/{id}/dismiss"), &none).0, 404);
+    assert_eq!(call_json(&fx.db, "POST", &format!("/api/v1/cafe/calls/{id}/dismiss"), &none).0, 200);
+    assert_eq!(call_json(&fx.db, "POST", &format!("/api/v1/cafe/calls/{id}/dismiss"), &none).0, 404, "already handled");
+    let (_, v) = call_json(&fx.db, "GET", "/api/v1/cafe/calls", &none);
+    assert!(v["calls"].as_array().expect("calls").iter().all(|c| c["id"] != id));
+    assert!(qr_call::board().take_acks().contains(&id.to_string()), "ack queued for the server");
+    assert_eq!(call_json(&fx.db, "POST", "/api/v1/cafe/calls/x/y/dismiss", &none).0, 404);
+}

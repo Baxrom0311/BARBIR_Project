@@ -1,0 +1,69 @@
+// Mehmon chaqiruvlari (kafe moduli `qr_call`): stol QR kartasidan "Ofitsiantni chaqirish" / "Hisobni so'rash".
+// Rust: `callbacks/cafe_qr_call.rs`, holat: `cafe/qr_call.rs`. Ekranni to'smaydi: o'ng yuqorida kichik kartalar, har
+// birida "OK" (barcha kassa va ofitsiant telefonlarida ham yopiladi). Modul o'chiq / do'kon rejimida ro'yxat doim bo'sh.
+import { Theme } from "../theme.slint";
+
+export struct QrCallRow {
+    id: string,
+    text: string,      // "Stol 5: ofitsiant chaqirilmoqda"
+    bill: bool,        // hisob so'ralgan (boshqa rang)
+    age: string,       // "2 daq oldin"
+}
+
+export global CafeQrCall {
+    in-out property <[QrCallRow]> calls: [];   // ko'pi bilan 3 ta (eng eskilari)
+    in-out property <int> more: 0;             // yana nechta chaqiruv bor
+    callback dismiss(string);                  // "OK"
+}
+
+export component QrCallBanner inherits VerticalLayout {
+    spacing: 6px;
+    for row in CafeQrCall.calls: Rectangle {
+        height: 56px;
+        border-radius: 14px;
+        background: Theme.card-bg;
+        border-width: 2px;
+        border-color: row.bill ? Theme.warning : Theme.kassa-accent;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000044;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 6px;
+            spacing: 10px;
+            alignment: stretch;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: row.bill ? Theme.warning : Theme.kassa-accent;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: row.text; font-size: 14px; font-weight: 800; color: Theme.text-primary; overflow: elide; }
+                Text { text: row.age; font-size: 11px; color: Theme.text-muted; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 64px;
+                    height: 44px;
+                    border-radius: 10px;
+                    background: row.bill ? Theme.warning : Theme.kassa-accent;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeQrCall.dismiss(row.id); } }
+                    Text { text: "OK"; font-size: 15px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+    if CafeQrCall.more > 0: Text {
+        text: "Yana " + CafeQrCall.more + " ta chaqiruv";
+        font-size: 12px;
+        font-weight: 700;
+        color: Theme.text-muted;
+        horizontal-alignment: right;
+    }
+}

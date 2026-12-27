@@ -235,6 +235,39 @@ pub fn build_qr_menu_card_escpos(store_name: &str, url: &str, cfg: &ReceiptConfi
     buf
 }
 
+/// Per-table QR card (cafe modules `qr_menu` + tables, spec `2026-12-27-cafe-qr-call.md`): shop name, the table name in
+/// big letters ("STOL 5"), a big QR of the table's menu URL (`/menu/<token>?t=<ref>`) and a hint ("... ofitsiantni
+/// chaqirish" when guest calls are on). Same ESC/POS-only rule as [`build_qr_menu_card_escpos`]; each card ends with
+/// its own cut, so several cards can be sent as one job ("Hammasini chop etish"). Never opens the till.
+pub fn build_qr_table_card_escpos(store_name: &str, table_label: &str, url: &str, calls: bool, cfg: &ReceiptConfig) -> Vec<u8> {
+    let _enc = EncGuard::set(cfg.encoding);
+    let mut buf: Vec<u8> = vec![0x1B, 0x40];
+    buf.extend_from_slice(cfg.encoding.init_bytes());
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01]); // centre
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    push_ascii_line(&mut buf, store_name.trim());
+    buf.extend_from_slice(&[0x1D, 0x21, 0x11]); // double width + height
+    push_ascii_line(&mut buf, &format!("STOL {}", table_label.trim()));
+    buf.extend_from_slice(&[0x1D, 0x21, 0x00, 0x1B, 0x45, 0x00]);
+    buf.push(b'\n');
+    // A table URL is ~90 characters (version 5-6 symbol): 7-dot modules still fit 58 mm paper.
+    let len = url.trim().len();
+    let module = if len <= 80 { 8 } else if len <= 110 { 7 } else { 0 };
+    push_qr_with_module(&mut buf, url.trim(), module);
+    buf.push(b'\n');
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    if calls {
+        push_ascii_line(&mut buf, "Menyu va ofitsiantni chaqirish");
+        push_ascii_line(&mut buf, "uchun skanerlang");
+    } else {
+        push_ascii_line(&mut buf, "Menyuni ko'rish uchun skanerlang");
+    }
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    buf.extend_from_slice(b"\n\n\n");
+    finish_receipt(&mut buf, cfg, false);
+    buf
+}
+
 /// The picker has room for this many printers; the printer name can always be typed by hand.
 const MAX_LISTED_PRINTERS: usize = 8;
 
@@ -1298,6 +1331,30 @@ mod safety_tests {
     }
 
     #[test]
+    fn qr_table_card_has_table_name_hint_and_one_cut_per_card() {
+        let mut cfg = ReceiptConfig::default();
+        cfg.drawer = true;
+        cfg.cut = true;
+        let url = "https://pos.baribiz.uz/menu/0123456789abcdef0123456789abcdef?t=6aff9a5f93";
+        let b = build_qr_table_card_escpos("Oqtepa", " 5 ", url, true, &cfg);
+        let text = String::from_utf8_lossy(&b);
+        assert!(text.contains("Oqtepa"));
+        assert!(text.contains("STOL 5"));
+        assert!(text.contains("ofitsiantni chaqirish"));
+        let n = url.len() + 3;
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, (n & 0xFF) as u8, (n >> 8) as u8, 0x31, 0x50, 0x30]));
+        // ~70 chars: 8-dot modules
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 8]));
+        assert!(!b.ends_with(&DRAWER_KICK));
+        assert_eq!(b.windows(4).filter(|w| *w == [0x1D, 0x56, 0x42, 0x00]).count(), 1);
+        let plain = build_qr_table_card_escpos("Oqtepa", "5", url, false, &cfg);
+        let plain_text = String::from_utf8_lossy(&plain);
+        assert!(plain_text.contains("Menyuni ko'rish uchun skanerlang"));
+        assert!(!plain_text.contains("chaqirish"));
+    }
+
+    #[test]
+    fn qr_stays_narrow_for_long_urls() {    #[test]
     fn qr_stays_narrow_for_long_urls() {
         let mut b = Vec::new();
         push_qr(&mut b, &"x".repeat(300));

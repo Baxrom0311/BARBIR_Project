@@ -674,7 +674,7 @@ struct ModuleDef {
     soon: bool,
 }
 
-const MODULES: [ModuleDef; 20] = [
+const MODULES: [ModuleDef; 21] = [
     ModuleDef { key: "menu_grid", title: "Menyu tugmalari", detail: "Kassada taomlar plitka ko'rinishida", soon: false },
     ModuleDef { key: "order_numbers", title: "Buyurtma raqami", detail: "Har kuni 1 dan, chekda katta", soon: false },
     ModuleDef { key: "order_types", title: "Shu yerda / Olib ketish", detail: "Buyurtma turi tanlovi", soon: false },
@@ -695,6 +695,7 @@ const MODULES: [ModuleDef; 20] = [
     ModuleDef { key: "order_board", title: "\"Buyurtma tayyor\" ekrani", detail: "Televizorda tayyor buyurtma raqamlari", soon: false },
     ModuleDef { key: "loyalty", title: "Bonus (keshbek)", detail: "Telefon raqami bo'yicha bonus yig'ish va to'lash", soon: false },
     ModuleDef { key: "qr_menu", title: "QR menyu", detail: "Mehmon stoldagi QR orqali menyuni telefonda ko'radi", soon: false },
+    ModuleDef { key: "qr_call", title: "QR: ofitsiantni chaqirish", detail: "Stol QR'idan \"Ofitsiantni chaqirish\" / \"Hisobni so'rash\"", soon: false },
 ];
 
 fn module_on(f: &CafeFeatures, key: &str) -> bool {
@@ -719,6 +720,7 @@ fn module_on(f: &CafeFeatures, key: &str) -> bool {
         "order_board" => f.order_board,
         "loyalty" => f.loyalty,
         "qr_menu" => f.qr_menu,
+        "qr_call" => f.qr_call,
         _ => false,
     }
 }
@@ -1062,7 +1064,17 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             "loyalty" => f.loyalty = !f.loyalty,
             "qr_menu" => {
                 f.qr_menu = !f.qr_menu;
+                if !f.qr_menu {
+                    f.qr_call = false; // guest calls ride on the QR menu page
+                }
                 crate::callbacks::cafe_qr_menu::on_module_toggled(&ui, &st.db, &f);
+            }
+            "qr_call" => {
+                f.qr_call = !f.qr_call;
+                if f.qr_call && !f.qr_menu {
+                    f.qr_menu = true;
+                    crate::callbacks::cafe_qr_menu::on_module_toggled(&ui, &st.db, &f);
+                }
             }
             _ => return, // 2-bosqich modullari hozircha o'zgarmaydi
         }

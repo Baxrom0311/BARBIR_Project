@@ -85,7 +85,8 @@ import { CafeModifierState, CafeModOptionRow, CafeModGroupRow, CafeModAssignRow,
 import { CafeRecipe, CafeRecipeRow, CafeRecipePick } from "cafe/cafe_recipe_editor.slint";
 import { CafeCombo, CafeComboOptionRow, CafeComboSlotRow, CafeComboEditChoice, CafeComboEditSlot, CafeComboPickRow } from "cafe/cafe_combos.slint";
 import { CafeLoyalty } from "cafe/cafe_loyalty.slint";
-import { CafeQrMenu } from "cafe/cafe_qr_menu.slint";
+import { CafeQrMenu, QrTableCard } from "cafe/cafe_qr_menu.slint";
+import { CafeQrCall, QrCallRow, QrCallBanner } from "cafe/cafe_qr_call.slint";
 import { CafeTablesState, CafeTableTile, CafeZoneChip } from "cafe/cafe_tables.slint";
 import { CafeAnalyticsState, CafeHourBar, CafeDishRow } from "cafe/cafe_analytics_tab.slint";
 
@@ -133,7 +134,8 @@ export { CafeModifierState, CafeModOptionRow, CafeModGroupRow, CafeModAssignRow,
 export { CafeRecipe, CafeRecipeRow, CafeRecipePick }
 export { CafeCombo, CafeComboOptionRow, CafeComboSlotRow, CafeComboEditChoice, CafeComboEditSlot, CafeComboPickRow }
 export { CafeLoyalty }
-export { CafeQrMenu }
+export { CafeQrMenu, QrTableCard }
+export { CafeQrCall, QrCallRow }
 export { CafeTablesState, CafeTableTile, CafeZoneChip }
 export { CafeAnalyticsState, CafeHourBar, CafeDishRow }
 export component MainWindow inherits Window {
@@ -1813,6 +1815,13 @@ export component MainWindow inherits Window {
             horizontal-alignment: left;
             vertical-alignment: center;
         }
+    }
+
+    // Guest calls from table QR cards (cafe module qr_call): small cards top-right, never blocking; "OK" dismisses.
+    if CafeQrCall.calls.length > 0: QrCallBanner {
+        x: parent.width - self.width - 16px;
+        y: root.toast-message != "" ? 140px : 66px;
+        width: Math.min(parent.width - 32px, 380px);
     }
 
     // New-device banner (stays ~8 s; Rust clears it)

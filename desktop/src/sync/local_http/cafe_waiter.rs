@@ -64,6 +64,10 @@ pub(crate) fn route_cafe_request(method: &str, path: &str, body: &[u8], db: &Dat
     if !waiter_api_enabled(db) {
         return not_found();
     }
+    // Guest calls from table QR cards (module qr_call): `cafe_calls.rs`.
+    if let Some(r) = super::cafe_calls::route_calls(method, path, db) {
+        return r;
+    }
     match (method, path) {
         ("GET", "/api/v1/cafe/menu") => menu_response(db),
         ("GET", "/api/v1/cafe/tables") => tables_response(db),

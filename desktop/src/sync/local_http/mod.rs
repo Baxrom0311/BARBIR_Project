@@ -14,6 +14,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tracing::{debug, info, warn};
 
 mod auth;
+mod cafe_calls;
 mod cafe_screens;
 mod cafe_waiter;
 mod discovery;

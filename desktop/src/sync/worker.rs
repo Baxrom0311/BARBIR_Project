@@ -453,6 +453,8 @@ async fn run_sync_cycle(
     // Both swallow every error; neither touches the UI thread.
     super::presence::maybe_sync_kassa_no(db, client, &base_url, &device_id, &sync_token).await;
     super::presence::maybe_send_heartbeat(db, client, &base_url, &device_id, &sync_token).await;
+    // Step 3d (cafe module qr_call): guest calls from table QR cards, every ~10 s only while the module is on.
+    crate::cafe::qr_call::maybe_poll(db, client, &base_url, &device_id, &sync_token).await;
 
     // Step 4: Bidirectional Catalog Pull (ONLY when local outbox is empty so local sales are never overwritten!)
     // Pulls new products, Kirim (intake), Spisaniye, and Inventarizatsiya updates made from Mobile immediately!

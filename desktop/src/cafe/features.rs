@@ -93,6 +93,10 @@ pub struct CafeFeatures {
     /// [`super::qr_menu`]). Left out of the JSON while false, so older payloads stay byte-identical.
     #[serde(skip_serializing_if = "is_false")]
     pub qr_menu: bool,
+    /// Guest calls from a table QR card ("Ofitsiantni chaqirish" / "Hisobni so'rash", see [`super::qr_call`]). Needs
+    /// `qr_menu`. Left out of the JSON while false, so older payloads stay byte-identical.
+    #[serde(skip_serializing_if = "is_false")]
+    pub qr_call: bool,
     /// When this profile was saved (RFC3339, set by [`CafeFeatures::save`]). Pulled profiles older than (or as old
     /// as) the stored one are ignored, so the kassas converge on the newest save. "" = unstamped (older client).
     pub updated_at: String,
@@ -130,6 +134,7 @@ impl Default for CafeFeatures {
             loyalty_min_sale: 0,
             loyalty_max_share_pct: DEFAULT_LOYALTY_MAX_SHARE_PCT,
             qr_menu: false,
+            qr_call: false,
             updated_at: String::new(),
         }
     }
@@ -286,6 +291,11 @@ impl CafeFeatures {
     /// True when the public QR menu is active (cafe / fast-food AND the `qr_menu` switch).
     pub fn qr_menu_on(&self) -> bool {
         self.is_cafe() && self.qr_menu
+    }
+
+    /// True when guests can call the waiter / ask for the bill from a table QR card (QR menu on AND `qr_call`).
+    pub fn qr_call_on(&self) -> bool {
+        self.qr_menu_on() && self.qr_call
     }
 }
 

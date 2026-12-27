@@ -13,6 +13,7 @@ const MENU_QR_PX: u32 = 160;
 /// `render_draft` dan: panel faqat kafe / fast-food + modul (hali saqlanmagan qoralama) yoqilganda ko'rinadi.
 pub(crate) fn render_draft(ui: &MainWindow, f: &CafeFeatures) {
     ui.global::<CafeQrMenu>().set_module_on(f.qr_menu_on());
+    ui.global::<CafeQrMenu>().set_calls_on(f.qr_call_on());
 }
 
 /// `load_setup` dan: saqlangan modul yoqiq bo'lsa token tayyorlanadi (do'kon nomi o'zgargan bo'lsa yangilanadi) va
@@ -37,6 +38,22 @@ fn clear(ui: &MainWindow) {
     g.set_url("".into());
     g.set_qr(slint::Image::default());
     g.set_note("".into());
+    g.set_tables(ModelRc::new(VecModel::from(Vec::<QrTableCard>::new())));
+}
+
+/// Faol stollar (stol QR kartalari uchun), stollar ekranidagi tartibda.
+fn table_cards(db: &Database) -> Vec<QrTableCard> {
+    match db.cafe_tables(false) {
+        Ok(tables) => tables
+            .into_iter()
+            .filter(|t| t.is_active)
+            .map(|t| QrTableCard { id: t.id.into(), label: t.label.into() })
+            .collect(),
+        Err(err) => {
+            tracing::warn!(error = %err, "stollarni o'qib bo'lmadi");
+            Vec::new()
+        }
+    }
 }
 
 /// Menyu sahifasidagi sarlavha: chekdagi do'kon nomi.
@@ -78,6 +95,7 @@ fn show(ui: &MainWindow, db: &Database, s: &QrMenuSettings) {
     g.set_qr(crate::pairing::render_qr_slint_image(&url, MENU_QR_PX).unwrap_or_default());
     g.set_url(url.into());
     g.set_note(server_note(&base).into());
+    g.set_tables(ModelRc::new(VecModel::from(table_cards(db))));
 }
 
 fn set_status(ui: &MainWindow, msg: &str, is_error: bool) {
@@ -86,7 +104,95 @@ fn set_status(ui: &MainWindow, msg: &str, is_error: bool) {
     g.set_setup_status(msg.into());
 }
 
+/// Chek printeri nomi (mijoz cheki bilan bir xil).
+fn receipt_printer(db: &Database) -> String {
+    db.get_setting("printer_name")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "XP-80C".to_string())
+}
+
+/// Tayyor ESC/POS baytlarni fon oqimida printerga yuboradi va natijani sozlash oynasida ko'rsatadi.
+fn send_cards(ui: &MainWindow, printer_name: String, bytes: Vec<u8>, ok_msg: String) {
+    set_status(ui, &format!("QR karta yuborilmoqda ({printer_name})..."), false);
+    let ui_bg = ui.as_weak();
+    std::thread::spawn(move || {
+        let res = crate::hardware::printer::send_raw_to_printer(&printer_name, &bytes);
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_bg.upgrade() {
+                if res.sent_to_hardware {
+                    set_status(&ui, &ok_msg, false);
+                } else {
+                    set_status(&ui, "Printer ulanmagan yoki nomi noto'g'ri — QR karta chiqmadi", true);
+                }
+            }
+        });
+    });
+}
+
+/// Stol QR kartalari: `ids` bo'sh = barcha faol stollar. Do'kon rejimida / modul o'chiq bo'lsa panel ko'rinmaydi.
+fn print_table_cards(ui: &MainWindow, db: &Database, only: Option<&str>) {
+    if crate::hardware::printer::tspl_receipts_enabled() {
+        set_status(ui, "Chek printeri TSPL rejimida: QR chop etib bo'lmaydi", true);
+        return;
+    }
+    let settings = match db.cafe_qr_menu() {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            set_status(ui, "Avval QR menyu modulini yoqing", true);
+            return;
+        }
+        Err(err) => {
+            set_status(ui, &format!("QR menyu havolasini o'qib bo'lmadi: {err}"), true);
+            return;
+        }
+    };
+    let tables: Vec<QrTableCard> = table_cards(db).into_iter().filter(|t| only.map_or(true, |id| t.id.as_str() == id)).collect();
+    if tables.is_empty() {
+        set_status(ui, "Faol stol topilmadi", true);
+        return;
+    }
+    let base = server_base(db);
+    let calls = CafeFeatures::load(db).qr_call_on();
+    let store = Some(store_title(db)).filter(|s| !s.is_empty()).unwrap_or_else(|| "Bari Biz!".to_string());
+    let cfg = crate::hardware::receipt_config::ReceiptConfig::load(db);
+    let mut bytes = Vec::new();
+    for t in &tables {
+        let url = crate::cafe::qr_call::table_menu_url(&base, &settings.token, t.id.as_str());
+        bytes.extend(crate::hardware::printer::build_qr_table_card_escpos(&store, t.label.as_str(), &url, calls, &cfg));
+    }
+    let ok_msg = if tables.len() == 1 {
+        format!("Stol {} QR kartasi chop etildi: stolga qo'ying", tables[0].label)
+    } else {
+        format!("{} ta stol QR kartasi chop etildi", tables.len())
+    };
+    send_cards(ui, receipt_printer(db), bytes, ok_msg);
+}
+
 pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    // Bitta stol kartasi / "Hammasini chop etish".
+    {
+        let ui_weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<CafeQrMenu>().on_print_table(move |id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Ok(mut st) = st_rc.try_borrow_mut() else { return };
+            st.touch_activity();
+            print_table_cards(&ui, &st.db, Some(id.as_str()));
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<CafeQrMenu>().on_print_all_tables(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Ok(mut st) = st_rc.try_borrow_mut() else { return };
+            st.touch_activity();
+            print_table_cards(&ui, &st.db, None);
+        });
+    }
+
     // "QR'ni chop etish": mijoz cheki printeriga (ESC/POS) kichik karta. TSPL printer QR chiqarmaydi -> rad etiladi.
     {
         let ui_weak = ui.as_weak();

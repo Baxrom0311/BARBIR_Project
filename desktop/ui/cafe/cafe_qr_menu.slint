@@ -3,6 +3,11 @@
 // yoqilganda ko'rinadi (do'kon rejimida hech narsa yo'q).
 import { Theme } from "../theme.slint";
 
+export struct QrTableCard {
+    id: string,
+    label: string,
+}
+
 export global CafeQrMenu {
     in-out property <bool> module-on: false;
     in-out property <string> url: "";        // https://pos.baribiz.uz/menu/<token> ("" = hali yo'q)
@@ -10,6 +15,11 @@ export global CafeQrMenu {
     in-out property <string> note: "";       // ogohlantirish (masalan server manzili localhost)
     callback print-card();                   // "QR'ni chop etish"
     callback rotate();                       // "Yangi havola"
+    // Stol QR kartalari (havola + ?t=<ref>): faol stollar, har biri alohida yoki hammasi bitta ishda.
+    in-out property <[QrTableCard]> tables: [];
+    in-out property <bool> calls-on: false;  // qoralamada "QR: ofitsiantni chaqirish" yoqiq
+    callback print-table(string);            // bitta stol kartasi
+    callback print-all-tables();             // "Hammasini chop etish"
 }
 
 component QrButton inherits Rectangle {
@@ -91,6 +101,51 @@ export component QrMenuPanel inherits VerticalLayout {
         spacing: 10px;
         QrButton { label: "QR'ni chop etish"; primary: true; clicked => { CafeQrMenu.print-card(); } }
         QrButton { label: "Yangi havola"; clicked => { CafeQrMenu.rotate(); } }
+    }
+    Text {
+        text: CafeQrMenu.calls-on ? "STOL QR KARTALARI (MENYU + OFITSIANTNI CHAQIRISH)" : "STOL QR KARTALARI";
+        font-size: 11px;
+        font-weight: 700;
+        color: Theme.k-muted;
+    }
+    if CafeQrMenu.tables.length == 0: Text {
+        text: "Stollar yo'q: \"Stollar va zal\" modulida stol qo'shing. Umumiy QR karta stolsiz ishlaydi.";
+        font-size: 11px;
+        color: Theme.k-muted;
+        wrap: word-wrap;
+    }
+    if CafeQrMenu.tables.length > 0: Flickable {
+        height: 48px;
+        viewport-width: chips.preferred-width;
+        chips := HorizontalLayout {
+            spacing: 8px;
+            for t in CafeQrMenu.tables: Rectangle {
+                width: Math.max(72px, chip-txt.preferred-width + 28px);
+                height: 44px;
+                border-radius: 10px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: Theme.k-border;
+                TouchArea { mouse-cursor: pointer; clicked => { CafeQrMenu.print-table(t.id); } }
+                chip-txt := Text {
+                    text: "Stol " + t.label;
+                    font-size: 13px;
+                    font-weight: 800;
+                    color: Theme.k-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if CafeQrMenu.tables.length > 0: HorizontalLayout {
+        QrButton { label: "Hammasini chop etish (" + CafeQrMenu.tables.length + " ta)"; clicked => { CafeQrMenu.print-all-tables(); } }
+    }
+    if CafeQrMenu.tables.length > 0: Text {
+        text: "Stol nomiga bosing — shu stol kartasi chiqadi. Karta skanerlanganda sahifada \"Stol: ...\" ko'rinadi" + (CafeQrMenu.calls-on ? " va mehmon ofitsiantni chaqira oladi / hisob so'raydi." : ".");
+        font-size: 11px;
+        color: Theme.k-muted;
+        wrap: word-wrap;
     }
     Text {
         text: "Menyu internet orqali ochiladi. Modulni yoqqach SAQLASH ni bosing. \"Yangi havola\" eski QR'larni bekor qiladi.";
