@@ -144,6 +144,7 @@ fn sample_order() -> crate::cafe::CafeOrderRecord {
             components: Vec::new(),
         }],
         loyalty: None,
+        delivery: None,
     }
 }
 

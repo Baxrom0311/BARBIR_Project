@@ -245,3 +245,47 @@ func TestSaleRefundLinkNormalize(t *testing.T) {
 		t.Fatalf("marshal = %s %v", out, err)
 	}
 }
+
+func TestCafeDeliveryParsesAndNormalizes(t *testing.T) {
+	raw := `{"id":"s-d","total_uzs":60000,"created_at":"2026-12-27T09:05:00Z","items":[],
+	"cafe":{"id":"o-d","sale_id":"s-d","order_no":4,"order_type":"delivery","service_charge_uzs":0,"lines":[],
+	"delivery":{"phone":"+998 90 123 45 67","address":"Chilonzor 9","landmark":"Metro","note":"","fee_uzs":10000,"payment":"cod"}}}`
+	var s SaleRecord
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Cafe.Normalize(s.ID, s.CreatedAt); err != nil {
+		t.Fatal(err)
+	}
+	d := s.Cafe.Delivery
+	if d == nil || d.Address != "Chilonzor 9" || d.FeeUZS != 10000 || d.Payment != DeliveryCOD || s.Cafe.DeliveryFee() != 10000 {
+		t.Fatalf("delivery = %+v", d)
+	}
+
+	// unknown payment -> paid; long text clipped; negative fee rejected
+	c := CafeOrder{ID: "o", OrderNo: 1, OrderType: OrderDelivery, Delivery: &CafeDelivery{Address: strings.Repeat("a", 900), Payment: "card"}}
+	if err := c.Normalize("s", "2026-12-27T09:05:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Delivery.Payment != DeliveryPaid || len([]rune(c.Delivery.Address)) != 500 {
+		t.Fatalf("normalized = %+v", c.Delivery)
+	}
+	neg := CafeOrder{ID: "o", OrderNo: 1, OrderType: OrderDelivery, Delivery: &CafeDelivery{FeeUZS: -1}}
+	if err := neg.Normalize("s", ""); err == nil {
+		t.Fatal("negative fee accepted")
+	}
+	// details on a non-delivery order are dropped
+	take := CafeOrder{ID: "o", OrderNo: 1, OrderType: OrderTakeaway, Delivery: &CafeDelivery{FeeUZS: 5000}}
+	if err := take.Normalize("s", ""); err != nil || take.Delivery != nil || take.DeliveryFee() != 0 {
+		t.Fatalf("takeaway kept delivery: %+v %v", take.Delivery, err)
+	}
+	// orders without delivery serialize without the key (older payload shape)
+	out, _ := json.Marshal(take)
+	if strings.Contains(string(out), "delivery\":{") || strings.Contains(string(out), `"delivery":`) {
+		t.Fatalf("delivery key on a non-delivery order: %s", out)
+	}
+	var nilOrder *CafeOrder
+	if nilOrder.DeliveryFee() != 0 {
+		t.Fatal("nil order fee")
+	}
+}

@@ -554,6 +554,7 @@ mod tests {
             created_at: "2026-12-26T09:05:00Z".into(),
             lines,
             loyalty: None,
+            delivery: None,
         }
     }
 

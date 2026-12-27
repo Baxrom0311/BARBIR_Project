@@ -6,6 +6,7 @@ pub(crate) mod cafe;
 mod cafe_analytics;
 pub(crate) mod cafe_menu_admin;
 pub(crate) mod cafe_combos;
+pub(crate) mod cafe_delivery;
 pub(crate) mod cafe_loyalty;
 pub(crate) mod cafe_modifiers;
 pub(crate) mod cafe_stop;
@@ -50,6 +51,7 @@ pub(crate) fn register_all(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     cafe_stop::register(ui, state);
     cafe_combos::register(ui, state);
     cafe_loyalty::register(ui, state);
+    cafe_delivery::register(ui, state);
     cafe_qr_call::register(ui, state);
     cafe_qr_menu::register(ui, state);
     cafe_recipes::register(ui, state);

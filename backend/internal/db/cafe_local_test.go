@@ -265,3 +265,36 @@ func TestLocalCafeConfigStopListLastWriterWins(t *testing.T) {
 		t.Fatalf("relayed = %v (the stale stop must not be relayed)", ids)
 	}
 }
+
+func TestLocalCafeDeliveryFeeStats(t *testing.T) {
+	st, err := OpenLocal(filepath.Join(t.TempDir(), "d.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	delivery := func(id, saleID string, no int, fee int) string {
+		o := cafeOrder(id, saleID, "delivery", no, 0)
+		return strings.TrimSuffix(o, "}") + `,"delivery":{"phone":"+998 90 123 45 67","address":"Chilonzor 9","landmark":"","note":"","fee_uzs":` + itoa(fee) + `,"payment":"cod"}}`
+	}
+	refund := `{"id":"r1","shift_id":"sh1","total_uzs":-50000,"is_refund":true,"refund_of_sale_id":"d2","created_at":"` + nowISO() + `","items":[]}`
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		ev("f0", "cafe_features", `{"business_type":"fastfood","delivery":true}`),
+		ev("s1", "sale", cafeSale("d1", "sh1", 60000, "", delivery("o1", "d1", 1, 10000))),
+		ev("s2", "sale", cafeSale("d2", "sh1", 50000, "", delivery("o2", "d2", 2, 5000))),
+		ev("s3", "sale", cafeSale("t1", "sh1", 30000, "", cafeOrder("o3", "t1", "takeaway", 3, 0))),
+		ev("r1", "sale", refund), // d2 fully refunded: its fee is not counted
+	})
+	if err != nil || len(eff.RejectedIDs) != 0 {
+		t.Fatalf("push: %+v %v", eff, err)
+	}
+	today, _ := st.CafeStatsToday(ctx)
+	if today.Orders != 2 || today.Delivery != 1 || today.DeliveryFeeUZS != 10000 {
+		t.Fatalf("today = %+v", today)
+	}
+	if c := st.data.Sales["d1"].Cafe; c == nil || c.Delivery == nil || c.Delivery.Address != "Chilonzor 9" {
+		t.Fatalf("stored delivery = %+v", c)
+	}
+	if c := st.data.Sales["t1"].Cafe; c.Delivery != nil {
+		t.Fatal("takeaway got delivery")
+	}
+}

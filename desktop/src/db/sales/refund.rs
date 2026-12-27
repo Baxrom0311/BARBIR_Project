@@ -353,6 +353,8 @@ impl Database {
             crate::cafe::combos::refund_tx(&tx, original_sale_id, &refund_id, cashier_name, &now)?;
             // Cafe bonus: the earn and the spend of the sale are reversed (no-op without loyalty entries).
             crate::cafe::loyalty::refund_tx(&tx, original_sale_id, &now)?;
+            // A refunded delivery order is cancelled (no-op for other sales).
+            crate::cafe::delivery::refund_tx(&tx, original_sale_id, &now)?;
 
             let pm = refund_pay.dominant();
 

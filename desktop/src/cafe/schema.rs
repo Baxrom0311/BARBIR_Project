@@ -59,6 +59,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     super::prep::migrate_prep(conn)?;
     super::combos::migrate_combos(conn)?;
     super::loyalty::migrate_loyalty(conn)?;
+    super::delivery::migrate_delivery(conn)?;
     Ok(())
 }
 

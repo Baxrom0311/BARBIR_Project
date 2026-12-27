@@ -102,6 +102,11 @@ fn current_order_type(f: &CafeFeatures, slot: usize) -> String {
     resolve_order_type(f, &t).to_string()
 }
 
+/// Faol chekning amaldagi buyurtma turi (`dine_in` | `takeaway` | `delivery`; modul o'chiq -> `dine_in`).
+pub(crate) fn order_type_at(st: &AppState) -> String {
+    current_order_type(&features(&st.db), st.active_slot)
+}
+
 /// Saqlangan tur -> amaldagi tur: yetkazish moduli o'chiq bo'lsa "delivery" ham, noma'lum ham "Shu yerda".
 fn resolve_order_type(f: &CafeFeatures, stored: &str) -> &'static str {
     match stored {
@@ -202,6 +207,8 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
         combos: crate::callbacks::cafe_combos::checkout_combos(st, &f),
         // Bonus (keshbek): checkout.rs `cafe_loyalty::checkout_use` bilan to'ldiradi (sarflangan summa shu yerda ma'lum).
         loyalty: None,
+        // Yetkazish: "Yetkazish" turidagi chekning telefon / manzil / narxi (modul o'chiq yoki boshqa tur -> None).
+        delivery: crate::callbacks::cafe_delivery::checkout_info(st),
     };
     // Stollar (2-bosqich): stol nomi, oshxonaga oldin yuborilgan miqdorlar, ochiq buyurtma id. Modul o'chiq -> o'zgarmaydi.
     crate::callbacks::cafe_tables::fill_checkout_meta(st, &mut meta);
@@ -294,6 +301,7 @@ pub(crate) fn forget_slot_notes(slot: usize, carts_before: usize) {
     });
     crate::callbacks::cafe_tables::on_slot_closed(slot, carts_before);
     crate::callbacks::cafe_loyalty::on_slot_closed(slot, carts_before);
+    crate::callbacks::cafe_delivery::on_slot_closed(slot, carts_before);
 }
 
 /// Hamma cheklar yangidan boshlanganda (`AppState::reset_carts`: kirish / smena): eski turlar qolmaydi.
@@ -306,6 +314,7 @@ pub(crate) fn forget_all_notes() {
     });
     crate::callbacks::cafe_tables::forget_all();
     crate::callbacks::cafe_loyalty::forget_all();
+    crate::callbacks::cafe_delivery::forget_all();
 }
 
 /// Ekrandagi chekning kafe qatorlari: [buyurtma, buyurtma turi, xizmat haqi nomi, xizmat haqi summasi] —
@@ -321,7 +330,12 @@ fn receipt_cafe_texts(sale: &SaleRecord) -> [String; 4] {
     } else {
         (String::new(), String::new())
     };
-    [format!("BUYURTMA #{}", order.order_no), crate::cafe::order_type_label(&order.order_type).to_string(), label, amount]
+    // Yetkazish: narxi turi yonida ("YETKAZIB BERISH · +10 000 so'm"), bosma chekda o'z qatori bor.
+    let kind = match order.delivery.as_ref().filter(|d| d.fee_uzs > 0) {
+        Some(d) => format!("{} · +{} so'm", crate::cafe::order_type_label(&order.order_type), format_uzs(d.fee_uzs)),
+        None => crate::cafe::order_type_label(&order.order_type).to_string(),
+    };
+    [format!("BUYURTMA #{}", order.order_no), kind, label, amount]
 }
 
 /// `populate_receipt_preview` (sotuv cheki) va `populate_shift_report_preview` (`None`) chaqiradi.
@@ -599,6 +613,7 @@ fn apply_features_to_ui(ui: &MainWindow, f: &CafeFeatures) {
     crate::callbacks::cafe_tables::apply_features(ui, f);
     crate::callbacks::cafe_screens::apply_features(ui, f);
     crate::callbacks::cafe_loyalty::apply_features(ui, f);
+    crate::callbacks::cafe_delivery::apply_features(ui, f);
 }
 
 /// 250 ms status timeridan: sozlamalar boshqa kassa / bulutdan (`features::apply_remote`) yoki shu kassada
@@ -815,6 +830,7 @@ fn sample_kitchen_order() -> CafeOrderRecord {
             CafeOrderLine { product_id: "test-2".into(), name: "Hot-dog (test)".into(), qty: 1, note: String::new(), to_kitchen: true, kitchen_sent_qty: 0, components: Vec::new() },
         ],
         loyalty: None,
+        delivery: None,
     }
 }
 
@@ -923,6 +939,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.global::<CafeState>().set_order_type(kind.into());
         // Xizmat haqi "faqat Shu yerda" bo'lishi mumkin: jami qayta hisoblanadi.
         refresh_cart_ui(&ui, &st);
+        // Yetkazish: telefon / manzil hali kiritilmagan bo'lsa oyna ochiladi (modul o'chiq -> hech narsa).
+        if kind == DELIVERY {
+            crate::callbacks::cafe_delivery::on_delivery_chosen(&ui, &st);
+        }
     });
 
     on!(on_open_note, |ui, st, idx| {
@@ -1329,7 +1349,7 @@ mod tests {
         CafeOrderRecord {
             id: "o1".into(), sale_id: "s1".into(), order_no: 12, order_day: "2026-12-26".into(),
             order_type: TAKEAWAY.into(), table_label: String::new(), note: String::new(),
-            service_charge_uzs: service, kitchen_status: "pending".into(), created_at: crate::db::now_iso(), lines: vec![], loyalty: None,
+            service_charge_uzs: service, kitchen_status: "pending".into(), created_at: crate::db::now_iso(), lines: vec![], loyalty: None, delivery: None,
         }
     }
 

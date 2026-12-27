@@ -32,7 +32,7 @@ export global CafeLoyalty {
     in-out property <int> max-share: 50;         // chekning necha foizi bonus bilan (0..100)
 }
 
-component LKey inherits Rectangle {
+export component LKey inherits Rectangle {
     in property <string> label;
     callback pressed();
     height: 56px;

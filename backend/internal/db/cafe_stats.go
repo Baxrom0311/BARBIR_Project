@@ -20,13 +20,13 @@ import (
 
 // cafeKeptOrdersWhere is a WITH clause whose "kept" CTE lists the cafe orders matching cond (over cafe_orders o
 // and the order's sale s; $1 is the shop) net of their linked refunds: sale_id, order_type, service_charge_uzs,
-// kitchen_status, created_at, order_day, net_total, net_profit. Shared by the analytics (order-day window) and the Telegram
+// kitchen_status, created_at, order_day, delivery_fee_uzs, net_total, net_profit. Shared by the analytics (order-day window) and the Telegram
 // summaries (today / one shift), so every cafe number nets refunds the same way.
 func cafeKeptOrdersWhere(cond string) string {
 	return `
 	WITH orders AS (
 		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at, o.order_day,
-			s.total_uzs, s.net_profit_uzs
+			s.total_uzs, s.net_profit_uzs, o.delivery_fee_uzs
 		FROM cafe_orders o
 		JOIN sales s ON s.shop_id = o.shop_id AND s.id = o.sale_id AND NOT s.is_refund
 		WHERE o.shop_id = $1 AND ` + cond + `
@@ -39,7 +39,7 @@ func cafeKeptOrdersWhere(cond string) string {
 		GROUP BY x.refund_of_sale_id
 	),
 	kept AS (
-		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at, o.order_day,
+		SELECT o.sale_id, o.order_type, o.service_charge_uzs, o.kitchen_status, o.created_at, o.order_day, o.delivery_fee_uzs,
 			o.total_uzs + COALESCE(r.total, 0) AS net_total,
 			o.net_profit_uzs + COALESCE(r.profit, 0) AS net_profit
 		FROM orders o

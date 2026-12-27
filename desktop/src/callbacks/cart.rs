@@ -822,7 +822,9 @@ fn current_total(ui: &MainWindow, st: &AppState) -> i64 {
     let after_manual = subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
     // Kafe bonus (keshbek) chegirma kabi (do'kon / modul o'chiq -> 0).
     let after_discount = after_manual - crate::callbacks::cafe_loyalty::bonus_for(st, after_manual);
-    after_discount + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount)
+    after_discount
+        + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount)
+        + crate::callbacks::cafe_delivery::fee_at(st)
 }
 
 fn get_pay_field(ui: &MainWindow, i: i32) -> String {

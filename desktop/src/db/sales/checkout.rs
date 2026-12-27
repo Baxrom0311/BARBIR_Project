@@ -392,10 +392,16 @@ impl Database {
             // part of net_profit_uzs (and of the shift totals through the payment split) but of no line_profit.
             let service_charge_uzs = input.cafe.as_ref().map_or(0, |c| c.service_charge_uzs);
             validate_service_charge(service_charge_uzs, subtotal_uzs - discount_uzs)?;
-            let total_uzs = subtotal_uzs - discount_uzs + service_charge_uzs;
+            // Cafe delivery: the fee is added on top like the service charge (never discounted; revenue with no cost,
+            // so it is part of net_profit_uzs). `None` without delivery meta: the total is unchanged.
+            let delivery = crate::cafe::delivery::checkout_delivery_tx(&tx, input.cafe.as_ref())?;
+            let delivery_fee_uzs = delivery.as_ref().map_or(0, |d| d.fee_uzs);
+            let total_uzs = subtotal_uzs - discount_uzs + service_charge_uzs + delivery_fee_uzs;
             let net_profit_uzs = total_uzs - total_cost_uzs;
 
             let pay = resolve_payment(total_uzs, input.payment_method, input.paid_uzs, input.split)?;
+            // "Kuryer oladi" (cash on delivery): the courier collects cash, so no card / nasiya part.
+            crate::cafe::delivery::check_cod_payment(delivery.as_ref(), pay.card, pay.debt)?;
             let (paid_uzs, change_uzs) = (pay.paid, pay.change);
             let stored_method = if input.split.is_some() { pay.dominant() } else { input.payment_method };
 

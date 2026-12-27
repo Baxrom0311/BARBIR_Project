@@ -36,13 +36,23 @@ func todayTashkent() string {
 // insertCafeOrder stores the (already normalized) order of a just inserted sale, inside the sale's transaction.
 // Idempotent: an order id (or sale id) already present is left alone and its lines are not written again.
 func insertCafeOrder(ctx context.Context, tx pgx.Tx, shop string, o *models.CafeOrder) error {
+	// Delivery details (delivery orders only): JSONB + the fee as a column; NULL / 0 otherwise.
+	var delivery *string
+	if o.Delivery != nil {
+		raw, err := json.Marshal(o.Delivery)
+		if err != nil {
+			return err
+		}
+		s := string(raw)
+		delivery = &s
+	}
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO cafe_orders (shop_id, id, sale_id, order_no, order_day, order_type, table_label, note,
-			service_charge_uzs, kitchen_status, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+			service_charge_uzs, kitchen_status, created_at, delivery_fee_uzs, delivery)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
 		ON CONFLICT DO NOTHING
 	`, shop, o.ID, o.SaleID, o.OrderNo, o.OrderDay, o.OrderType, o.TableLabel, o.Note,
-		o.ServiceChargeUZS, o.KitchenStatus, o.CreatedAt)
+		o.ServiceChargeUZS, o.KitchenStatus, o.CreatedAt, o.DeliveryFee(), delivery)
 	if err != nil {
 		return err
 	}
@@ -215,9 +225,10 @@ func (s *Store) cafeStats(ctx context.Context, cond string, arg string) (models.
 			COUNT(*) FILTER (WHERE order_type = 'takeaway'),
 			COUNT(*) FILTER (WHERE order_type = 'delivery'),
 			COALESCE(SUM(service_charge_uzs), 0)::bigint,
-			COALESCE(SUM(net_total), 0)::bigint
+			COALESCE(SUM(net_total), 0)::bigint,
+			COALESCE(SUM(delivery_fee_uzs), 0)::bigint
 		FROM kept`, ShopFrom(ctx), arg).Scan(
-		&st.Orders, &st.DineIn, &st.Takeaway, &st.Delivery, &st.ServiceChargeUZS, &st.RevenueUZS)
+		&st.Orders, &st.DineIn, &st.Takeaway, &st.Delivery, &st.ServiceChargeUZS, &st.RevenueUZS, &st.DeliveryFeeUZS)
 	return st, err
 }
 
@@ -250,6 +261,7 @@ func (l *LocalStore) cafeStats(match func(models.SaleRecord) bool) models.CafeSt
 	var st models.CafeStats
 	l.forKeptCafeOrdersLocked(match, func(sale models.SaleRecord, total, _ int64, _ []models.SaleRecord) {
 		st.Add(sale.Cafe.OrderType, sale.Cafe.ServiceChargeUZS, total)
+		st.DeliveryFeeUZS += sale.Cafe.DeliveryFee()
 	})
 	return st
 }

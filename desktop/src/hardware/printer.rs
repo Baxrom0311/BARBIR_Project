@@ -88,6 +88,14 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
         push_ascii_line(&mut buf, crate::cafe::order_type_label(&order.order_type));
     }
     buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    // Cafe delivery: who and where (the receipt travels with the courier). Nothing for other sales.
+    let delivery = sale.cafe.as_ref().and_then(|o| o.delivery.as_ref());
+    if let Some(d) = delivery {
+        buf.extend_from_slice(&[0x1B, 0x61, 0x00]);
+        for line in crate::cafe::delivery::receipt_lines(d) {
+            push_ascii_line(&mut buf, &line);
+        }
+    }
 
     // Left align (ESC a 0)
     buf.extend_from_slice(&[0x1B, 0x61, 0x00]);
@@ -127,7 +135,8 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
     let loyalty = sale.cafe.as_ref().and_then(|o| o.loyalty.as_ref());
     let bonus_spent = loyalty.map_or(0, |l| l.spent).clamp(0, sale.discount_uzs.max(0));
     let manual_discount = sale.discount_uzs - bonus_spent;
-    if sale.discount_uzs > 0 || service > 0 {
+    let delivery_fee = delivery.map_or(0, |d| d.fee_uzs);
+    if sale.discount_uzs > 0 || service > 0 || delivery_fee > 0 {
         push_ascii_line(&mut buf, &pad_lr("Oraliq jami:", &format!("{} so'm", format_uzs(sale.subtotal_uzs)), w));
         if manual_discount > 0 {
             push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(manual_discount)), w));
@@ -140,6 +149,10 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
         let base = sale.subtotal_uzs - sale.discount_uzs;
         let label = format!("{}:", crate::cafe::service_charge_label(service, base));
         push_ascii_line(&mut buf, &pad_lr(&label, &format!("{} so'm", format_uzs(service)), w));
+    }
+    if delivery_fee > 0 {
+        let label = format!("{}:", crate::cafe::delivery::FEE_LINE_NAME);
+        push_ascii_line(&mut buf, &pad_lr(&label, &format!("{} so'm", format_uzs(delivery_fee)), w));
     }
     // Bold ON + double height for JAMI TO'LOV
     buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
@@ -408,6 +421,18 @@ pub fn repeat_copies(bytes: Vec<u8>, copies: u32) -> Vec<u8> {
 
 /// Builds raw ESC/POS bytes for X-Report or Z-Report.
 pub fn build_shift_report_escpos(store_name: &str, shift: &Shift, is_z_report: bool, cfg: &ReceiptConfig) -> Vec<u8> {
+    build_shift_report_escpos_with_extra(store_name, shift, is_z_report, cfg, &[])
+}
+
+/// [`build_shift_report_escpos`] with an extra block of `(label, value)` lines before the end (cafe delivery: per
+/// courier money). A line with an empty value is a bold heading. Empty `extra` = exactly the plain report.
+pub fn build_shift_report_escpos_with_extra(
+    store_name: &str,
+    shift: &Shift,
+    is_z_report: bool,
+    cfg: &ReceiptConfig,
+    extra: &[(String, String)],
+) -> Vec<u8> {
     let _enc = EncGuard::set(cfg.encoding);
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let w = cfg.width_chars();
@@ -450,6 +475,18 @@ pub fn build_shift_report_escpos(store_name: &str, shift: &Shift, is_z_report: b
     }
     if let Some(diff) = shift.cash_diff {
         push_ascii_line(&mut buf, &pad_lr("Farq:", &format!("{} so'm", format_uzs(diff)), w));
+    }
+    if !extra.is_empty() {
+        push_ascii_line(&mut buf, &dash);
+        for (label, value) in extra {
+            if value.is_empty() {
+                buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+                push_ascii_line(&mut buf, label);
+                buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+            } else {
+                push_ascii_line(&mut buf, &pad_lr(label, value, w));
+            }
+        }
     }
     push_ascii_line(&mut buf, &dash);
     buf.extend_from_slice(b"\n\n\n");

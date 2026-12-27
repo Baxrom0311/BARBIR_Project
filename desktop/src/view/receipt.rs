@@ -428,7 +428,15 @@ pub(crate) fn start_synchronized_shift_report_print(
     let ui_bg = ui.as_weak();
 
     let receipt_cfg = crate::hardware::receipt_config::ReceiptConfig::load(&state.db);
-    let escpos_bytes = build_shift_report_escpos(&store_name, &shift, is_z_report, &receipt_cfg);
+    // Kafe yetkazish: kuryerlar bo'yicha blok (do'konda / yetkazmasiz bo'sh -> hisobot o'zgarmaydi).
+    let delivery_lines = crate::cafe::delivery::shift_report_lines(&state.db.delivery_shift_summary(&shift.id).unwrap_or_default());
+    let escpos_bytes = build_shift_report_escpos_with_extra(
+        &store_name,
+        &shift,
+        is_z_report,
+        &receipt_cfg,
+        &delivery_lines,
+    );
     let shift_num = shift.shift_number;
     let label = if is_z_report { "Z-Hisobot" } else { "X-Hisobot" };
 

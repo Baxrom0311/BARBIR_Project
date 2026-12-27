@@ -149,6 +149,14 @@ fn build_ticket(
         push_line(&mut buf, &format!("Stol: {}", order.table_label.trim()));
     }
     buf.extend_from_slice(&[0x1B, 0x45, 0x00, 0x1B, 0x61, 0x00]);
+    // Delivery: the address (and the "kuryer oladi" mark) for whoever packs the bag. No prices.
+    if let Some(d) = order.delivery.as_ref() {
+        buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+        for line in super::delivery::kitchen_lines(d) {
+            push_line(&mut buf, &line);
+        }
+        buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    }
     let cashier_part = if cashier.trim().is_empty() { String::new() } else { format!("Kassir: {}", cashier.trim()) };
     push_line(&mut buf, &pad_lr(&local_time(&order.created_at), &cashier_part, w));
     push_line(&mut buf, &dash);

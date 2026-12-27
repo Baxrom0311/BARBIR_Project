@@ -227,6 +227,7 @@ fn on_screen_receipt_components_match_the_printed_receipt_rule() {
         created_at: "2030-01-02T08:00:00Z".into(),
         lines: vec![combo, plain],
         loyalty: None,
+        delivery: None,
     };
     assert_eq!(sale_item_components(Some(&order), 0, "kombo").len(), 2);
     assert!(sale_item_components(Some(&order), 1, "lavash").is_empty());

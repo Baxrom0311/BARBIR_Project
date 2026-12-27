@@ -7,6 +7,7 @@
 pub mod analytics;
 pub mod combos;
 pub mod config_sync;
+pub mod delivery;
 pub mod features;
 pub mod kitchen;
 pub mod loyalty;

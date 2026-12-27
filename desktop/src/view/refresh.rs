@@ -266,10 +266,13 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
     let bonus = crate::callbacks::cafe_loyalty::bonus_for(state, subtotal - discount);
     let discount = discount + bonus;
     // Kafe: xizmat haqi jamiga qo'shiladi (do'konda 0).
-    let total = subtotal - discount + crate::callbacks::cafe::service_charge_at(&state.db, state.active_slot, subtotal - discount);
+    let total = subtotal - discount + crate::callbacks::cafe::service_charge_at(&state.db, state.active_slot, subtotal - discount)
+        // Kafe yetkazish: narxi jamiga qo'shiladi (do'kon / boshqa tur -> 0).
+        + crate::callbacks::cafe_delivery::fee_at(state);
     ui.set_total_text(format_uzs(total).into());
     crate::callbacks::cafe::refresh_cart_side(ui, state, subtotal - discount);
     crate::callbacks::cafe_loyalty::refresh_ui(ui, state, bonus);
+    crate::callbacks::cafe_delivery::refresh_ui(ui, state);
     // After the cafe hook: a table receipt has just been saved as an open order, so it is left out (see above).
     persist_carts(state);
 
@@ -707,6 +710,8 @@ pub(crate) fn refresh_shift_and_receipts(ui: &MainWindow, state: &AppState) {
     let x_lines: Vec<KvRow> = match state.current_shift() {
         Some(shift) => x_cash_lines(&state.db.shift_breakdown(&shift.id).unwrap_or_default())
             .into_iter()
+            // Kafe yetkazish: kuryerlar bo'yicha qatorlar (do'konda / yetkazmasiz bo'sh).
+            .chain(crate::cafe::delivery::screen_rows(&state.db, &shift.id))
             .map(|(label, value, red)| KvRow { label: label.into(), value: value.into(), kind: i32::from(red) })
             .collect(),
         None => Vec::new(),

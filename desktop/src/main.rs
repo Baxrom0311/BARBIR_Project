@@ -38,7 +38,7 @@ use crate::hardware::keyboard::{
     spawn_keyboard_guard,
 };
 use crate::hardware::printer::{
-    build_price_tag_tspl, build_receipt_escpos, build_shift_report_escpos, check_printer_online,
+    build_price_tag_tspl, build_receipt_escpos, build_shift_report_escpos_with_extra, check_printer_online,
     send_raw_to_printer,
 };
 use crate::hardware::scanner::{list_serial_scanner_ports, parse_scanner_input};
