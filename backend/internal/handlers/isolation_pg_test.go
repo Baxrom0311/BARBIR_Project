@@ -74,6 +74,9 @@ var isoShopRoutes = []string{
 	"get /api/v1/cafe/calls",
 	"post /api/v1/cafe/calls/ack",
 	"get /api/v1/loyalty/{phone}",
+	"post /api/v1/devices/diagnostics",
+	"post /api/v1/devices/{id}/diagnostics",
+	"get /api/v1/devices/{id}/diagnostics",
 }
 
 // isoNonShopRoutes carry no shop data behind a shop token: public pages and bootstrap (trial, activation,
@@ -104,6 +107,9 @@ var isoNonShopRoutes = []string{
 	"post /api/v1/admin/licenses/{key}/extend",
 	"post /api/v1/admin/licenses/{key}/profile",
 	"post /api/v1/admin/licenses/{key}/release",
+	"get /api/v1/admin/shops/{shop}/devices",
+	"post /api/v1/admin/shops/{shop}/devices/{id}/diagnostics",
+	"get /api/v1/admin/shops/{shop}/devices/{id}/diagnostics",
 	"post /api/v1/web/auth/register",
 	"post /api/v1/web/auth/login",
 	"post /api/v1/web/auth/logout",
@@ -291,6 +297,7 @@ func isoReadCases(v *isoTenant) []isoCase {
 		{route: "get /api/v1/cafe/stats", method: "GET", path: "/api/v1/cafe/stats"},
 		{route: "get /api/v1/cafe/calls", method: "GET", path: "/api/v1/cafe/calls"},
 		{route: "get /api/v1/loyalty/{phone}", method: "GET", path: "/api/v1/loyalty/901234567"},
+		{route: "get /api/v1/devices/{id}/diagnostics", method: "GET", path: "/api/v1/devices/kassa1-" + v.marker + "/diagnostics"},
 	}
 	if v.cookie != "" {
 		cs = append(cs,
@@ -467,6 +474,12 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 			body: map[string]any{"business_type": "shop", "iso_marker": v.marker}, own: true}), http.StatusOK, "features put "+v.name)
 		expect(run("write", v, isoCase{route: "post /api/v1/cafe/calls/ack", method: "POST", path: "/api/v1/cafe/calls/ack",
 			body: map[string]any{"ids": []string{"iso-call-1"}}}), http.StatusOK, "calls ack "+v.name)
+		// diagnostics: a shop queues a command for its own kassa only; an unknown command id is refused
+		expect(run("write", v, isoCase{route: "post /api/v1/devices/{id}/diagnostics", method: "POST", path: "/api/v1/devices/kassa1-" + v.marker + "/diagnostics"}),
+			http.StatusAccepted, "diagnostics request "+v.name)
+		expect(run("write", v, isoCase{route: "post /api/v1/devices/diagnostics", method: "POST", path: "/api/v1/devices/diagnostics",
+			hdr: map[string]string{"X-Device-ID": "kassa1-" + v.marker}, body: map[string]any{"command_id": "iso-no-such-cmd", "diagnostics": map[string]any{"ok": true}}}),
+			http.StatusNotFound, "diagnostics upload "+v.name)
 		// kassa numbers are per shop: every shop gets number 5 without a conflict
 		rec := run("write", v, isoCase{route: "post /api/v1/devices/kassa-no", method: "POST", path: "/api/v1/devices/kassa-no",
 			hdr: map[string]string{"X-Device-ID": "kassa5-" + v.marker}, body: map[string]any{"preferred": 5}})
@@ -478,6 +491,8 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 			if o == v {
 				continue
 			}
+			expect(run("write", v, isoCase{route: "post /api/v1/devices/{id}/diagnostics", method: "POST", path: "/api/v1/devices/kassa1-" + o.marker + "/diagnostics"}),
+				http.StatusNotFound, v.name+" queues diagnostics for "+o.name+"'s kassa")
 			if o.session != "" {
 				expect(run("write", v, isoCase{route: "delete /api/v1/sessions/{id}", method: "DELETE", path: "/api/v1/sessions/" + o.session}),
 					http.StatusNotFound, v.name+" revokes "+o.name+"'s device session")

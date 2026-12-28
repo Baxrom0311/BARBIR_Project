@@ -497,6 +497,11 @@ paths:
                 properties:
                   ok: {type: boolean}
                   server_time: {type: string, format: date-time}
+                  clock_skew_sec: {type: integer, format: int64, description: "Kassa clock minus server clock (only when client_time was sent)."}
+                  commands:
+                    type: array
+                    description: Queued remote commands for this device (redelivered after 15 minutes until answered, for 24 hours).
+                    items: {$ref: "#/components/schemas/DeviceCommand"}
         "400":
           description: "`device_id_required`, `invalid_device_id` or `invalid_body`."
           content:
@@ -509,6 +514,116 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+  /api/v1/devices/diagnostics:
+    post:
+      tags: [Sync]
+      summary: Upload a diagnostics bundle (kassa)
+      description: |
+        The kassa answers a `send_diagnostics` command received in the heartbeat reply with a PII-free JSON object
+        (last 200 masked log lines, settings without secrets, outbox stats, versions, telemetry). Stored as the result
+        of that command (and of the device's older delivered ones). At most 1 MB. PostgreSQL only.
+      parameters:
+        - {$ref: "#/components/parameters/DeviceIdRequired"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command_id, diagnostics]
+              properties:
+                command_id: {type: string, maxLength: 64}
+                diagnostics: {type: object}
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+        "400":
+          description: "`device_id_required`, `invalid_device_id`, `invalid_body`, `command_id_required` or `invalid_diagnostics`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: "`command_not_found` (unknown, foreign or already answered command)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "409": {$ref: "#/components/responses/TooManyDevices"}
+        "413":
+          description: "`too_large`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`telemetry_requires_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+  /api/v1/devices/{id}/diagnostics:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}, description: Device id of the caller's shop.}
+    post:
+      tags: [Sync]
+      summary: Ask a kassa to send diagnostics
+      description: |
+        Queues `send_diagnostics` for the device; it uploads after its next heartbeat (about 5 minutes when online).
+        An identical command still open and younger than 15 minutes is returned instead (200, `created: false`).
+        PostgreSQL only.
+      responses:
+        "200":
+          description: An open command already existed.
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/DiagnosticsQueued"}}
+        "202":
+          description: Queued.
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/DiagnosticsQueued"}}
+        "400":
+          description: "`invalid_device_id`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: "`device_not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`telemetry_requires_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/BusyOrUnconfigured"}
+    get:
+      tags: [Sync]
+      summary: Recent remote commands of a device with their diagnostics bundles
+      parameters:
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 20, default: 5}}
+      responses:
+        "200":
+          description: Newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  commands:
+                    type: array
+                    items: {$ref: "#/components/schemas/DeviceCommand"}
+        "400":
+          description: "`invalid_device_id`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`telemetry_requires_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/TokenNotConfigured"}
   /api/v1/reports/today:
     get:
       tags: [Dashboard]
@@ -2097,6 +2212,91 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/LicenseError"}
         "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/shops/{shop}/devices:
+    get:
+      tags: [Admin]
+      summary: Vendor view of a shop's devices with their latest telemetry
+      description: Same answer as `GET /api/v1/devices`, for any shop.
+      security: [{adminToken: []}]
+      parameters:
+        - {name: shop, in: path, required: true, schema: {type: string, maxLength: 128}}
+      responses:
+        "200":
+          description: Device registry.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  devices:
+                    type: array
+                    items: {$ref: "#/components/schemas/Device"}
+        "400":
+          description: "`invalid_shop`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/shops/{shop}/devices/{id}/diagnostics:
+    parameters:
+      - {name: shop, in: path, required: true, schema: {type: string, maxLength: 128}}
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Admin]
+      summary: Vendor asks a kassa of any shop to send diagnostics
+      description: Same as `POST /api/v1/devices/{id}/diagnostics`, for any shop.
+      security: [{adminToken: []}]
+      responses:
+        "200":
+          description: An open command already existed.
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/DiagnosticsQueued"}}
+        "202":
+          description: Queued.
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/DiagnosticsQueued"}}
+        "400":
+          description: "`invalid_shop` or `invalid_device_id`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: "`device_not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501":
+          description: "`telemetry_requires_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+    get:
+      tags: [Admin]
+      summary: Vendor reads the recent diagnostics of a kassa of any shop
+      security: [{adminToken: []}]
+      parameters:
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 20, default: 5}}
+      responses:
+        "200":
+          description: Newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  commands:
+                    type: array
+                    items: {$ref: "#/components/schemas/DeviceCommand"}
+        "400":
+          description: "`invalid_shop` or `invalid_device_id`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501":
+          description: "`telemetry_requires_postgresql`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
   /api/v1/web/auth/register:
     post:
       tags: [Web]
@@ -2846,6 +3046,40 @@ components:
         last_backup_at: {type: string, maxLength: 40, description: "RFC 3339 time of the last local backup, or empty."}
         quick_check_ok: {type: [boolean, "null"], description: "Result of the SQLite quick_check; null = not reported."}
         kassa_no: {type: integer, minimum: 0, maximum: 999}
+        app_version: {type: string, maxLength: 32, description: "Telemetry v2 (optional, like every field below)."}
+        os_version: {type: string, maxLength: 80}
+        uptime_sec: {type: integer, format: int64}
+        client_time: {type: string, format: date-time, description: "The kassa's clock; the server derives clock_skew_sec from it."}
+        clock_skew_sec: {type: integer, format: int64, description: "Server-computed: kassa clock minus server clock at receipt. Ignored in requests."}
+        outbox_pending: {type: integer, format: int64}
+        outbox_failed: {type: integer, format: int64}
+        oldest_pending_age_sec: {type: integer, format: int64}
+        last_sync_ok_at: {type: string, maxLength: 40}
+        last_error: {type: string, maxLength: 300, description: "Newest ERROR log line, PII-masked by the kassa."}
+        db_size_bytes: {type: integer, format: int64}
+        free_disk_bytes: {type: integer, format: int64}
+        integrity_check: {type: string, maxLength: 200, description: "Daily PRAGMA integrity_check: `ok` or the first problem."}
+        printer_status: {type: string, enum: [ok, offline, paper_out, error, unknown]}
+        printer_transport: {type: string, enum: [spooler, usb]}
+        scanner_connected: {type: [boolean, "null"]}
+        license_state: {type: string, enum: [unregistered, trial, trial_expired, licensed, grace, expired, invalid, clock_tampered, unknown]}
+        license_days_left: {type: integer, format: int64}
+        crash_count_24h: {type: integer, format: int64}
+    DeviceCommand:
+      type: object
+      properties:
+        id: {type: string}
+        device_id: {type: string}
+        kind: {type: string, enum: [send_diagnostics]}
+        created_at: {type: string, format: date-time}
+        delivered_at: {type: string, format: date-time}
+        done_at: {type: string, format: date-time}
+        result: {type: object, description: "The uploaded diagnostics bundle (when done)."}
+    DiagnosticsQueued:
+      type: object
+      properties:
+        command: {$ref: "#/components/schemas/DeviceCommand"}
+        created: {type: boolean}
     KassaDayReport:
       type: object
       properties:

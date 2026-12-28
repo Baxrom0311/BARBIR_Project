@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -25,19 +26,73 @@ type HeartbeatStore interface {
 // maxKassaNo is the largest kassa number (same bound as the X-Kassa-No header).
 const maxKassaNo = 999
 
-// SaveHeartbeat upserts the device's heartbeat row.
+// SaveHeartbeat upserts the device's latest heartbeat (typed hot columns plus the v2 telemetry as JSONB) and
+// appends it to the device_telemetry history (kept 30 days), in one transaction.
 func (s *Store) SaveHeartbeat(ctx context.Context, deviceID string, hb models.DeviceHeartbeat) error {
 	if err := requireShop(ctx); err != nil {
 		return err
 	}
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO device_heartbeats (shop_id, device_id, last_seen, version, pending, failed, last_backup_at, quick_check_ok, kassa_no)
-		VALUES ($1, $2, NOW(), $3, $4, $5, $6, $7, $8)
+	tel, err := json.Marshal(hb.DeviceTelemetry)
+	if err != nil {
+		return err
+	}
+	shop := ShopFrom(ctx)
+	t := hb.DeviceTelemetry
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO device_heartbeats (shop_id, device_id, last_seen, version, pending, failed, last_backup_at, quick_check_ok, kassa_no,
+			telemetry, app_version, os_version, client_time, clock_skew_sec, printer_status, last_error,
+			free_disk_bytes, db_size_bytes, integrity_check, license_state, crash_count_24h, oldest_pending_age_sec)
+		VALUES ($1, $2, NOW(), $3, $4, $5, $6, $7, $8,
+			$9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 		ON CONFLICT (shop_id, device_id) DO UPDATE SET
 			last_seen = NOW(), version = EXCLUDED.version, pending = EXCLUDED.pending, failed = EXCLUDED.failed,
-			last_backup_at = EXCLUDED.last_backup_at, quick_check_ok = EXCLUDED.quick_check_ok, kassa_no = EXCLUDED.kassa_no
-	`, ShopFrom(ctx), deviceID, hb.Version, hb.Pending, hb.Failed, hb.LastBackupAt, hb.QuickCheckOK, hb.KassaNo)
-	return err
+			last_backup_at = EXCLUDED.last_backup_at, quick_check_ok = EXCLUDED.quick_check_ok, kassa_no = EXCLUDED.kassa_no,
+			telemetry = EXCLUDED.telemetry, app_version = EXCLUDED.app_version, os_version = EXCLUDED.os_version,
+			client_time = EXCLUDED.client_time, clock_skew_sec = EXCLUDED.clock_skew_sec,
+			printer_status = EXCLUDED.printer_status, last_error = EXCLUDED.last_error,
+			free_disk_bytes = EXCLUDED.free_disk_bytes, db_size_bytes = EXCLUDED.db_size_bytes,
+			integrity_check = EXCLUDED.integrity_check, license_state = EXCLUDED.license_state,
+			crash_count_24h = EXCLUDED.crash_count_24h, oldest_pending_age_sec = EXCLUDED.oldest_pending_age_sec
+	`, shop, deviceID, hb.Version, hb.Pending, hb.Failed, hb.LastBackupAt, hb.QuickCheckOK, hb.KassaNo,
+		string(tel), t.AppVersion, t.OSVersion, parseClientTime(t.ClientTime), t.ClockSkewSec, t.PrinterStatus, t.LastError,
+		t.FreeDiskBytes, t.DBSizeBytes, t.IntegrityCheck, t.LicenseState, t.CrashCount24h, t.OldestPendingAgeSec); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO device_telemetry (shop_id, device_id, clock_skew_sec, pending, failed, telemetry)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+	`, shop, deviceID, t.ClockSkewSec, hb.Pending, hb.Failed, string(tel)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// parseClientTime turns the kassa's RFC 3339 clock into a timestamp (nil when absent or unparsable).
+func parseClientTime(s string) *time.Time {
+	if s == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+// decodeTelemetry fills the v2 part from the stored JSONB (left empty when it does not decode).
+func decodeTelemetry(raw []byte, hb *models.DeviceHeartbeat) {
+	if len(raw) == 0 {
+		return
+	}
+	var t models.DeviceTelemetry
+	if err := json.Unmarshal(raw, &t); err == nil {
+		hb.DeviceTelemetry = t
+	}
 }
 
 // ListHeartbeats returns the shop's heartbeats keyed by device id.
@@ -46,7 +101,7 @@ func (s *Store) ListHeartbeats(ctx context.Context) (map[string]models.DeviceHea
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT device_id, last_seen, version, pending, failed, last_backup_at, quick_check_ok, kassa_no
+		SELECT device_id, last_seen, version, pending, failed, last_backup_at, quick_check_ok, kassa_no, telemetry
 		FROM device_heartbeats WHERE shop_id = $1
 	`, ShopFrom(ctx))
 	if err != nil {
@@ -57,10 +112,12 @@ func (s *Store) ListHeartbeats(ctx context.Context) (map[string]models.DeviceHea
 	for rows.Next() {
 		var id string
 		var seen time.Time
+		var raw []byte
 		var hb models.DeviceHeartbeat
-		if err := rows.Scan(&id, &seen, &hb.Version, &hb.Pending, &hb.Failed, &hb.LastBackupAt, &hb.QuickCheckOK, &hb.KassaNo); err != nil {
+		if err := rows.Scan(&id, &seen, &hb.Version, &hb.Pending, &hb.Failed, &hb.LastBackupAt, &hb.QuickCheckOK, &hb.KassaNo, &raw); err != nil {
 			return nil, err
 		}
+		decodeTelemetry(raw, &hb)
 		hb.LastSeen = seen.UTC().Format(time.RFC3339)
 		out[id] = hb
 	}

@@ -152,6 +152,7 @@ func main() {
 	}
 
 	go api.RunWebJanitor(ctx)
+	go api.RunTelemetryJanitor(ctx)
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("HEARTBEAT_ALERTS")), "true") {
 		go api.RunHeartbeatAlerts(ctx)
 	}
