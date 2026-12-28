@@ -152,6 +152,30 @@ pub(crate) fn checkout_list_id(st: &AppState) -> String {
     SLOTS.with(|s| s.borrow().get(&st.active_slot).map(|c| c.list_id.clone()).unwrap_or_default())
 }
 
+/// Almashtirish (clothing `exchange`): the new goods are priced at the list of the receipt they replace (the same
+/// rule as `Database::complete_exchange`), so the active receipt shows that list while the exchange runs. "" or a
+/// deleted list / module off = Chakana.
+pub(crate) fn use_exchange_list(st: &AppState, original_sale_id: &str) {
+    if !on() {
+        return;
+    }
+    let list_id = st.db.with_conn(|c| Ok(ws::exchange_list_id(c, original_sale_id))).unwrap_or_default();
+    let list_name = if list_id.is_empty() {
+        String::new()
+    } else {
+        st.db.price_lists().ok().and_then(|ls| ls.into_iter().find(|l| l.id == list_id)).map(|l| l.name).unwrap_or_default()
+    };
+    let slot = st.active_slot;
+    SLOTS.with(|s| {
+        let mut s = s.borrow_mut();
+        if list_id.is_empty() {
+            s.remove(&slot);
+        } else {
+            s.insert(slot, Choice { list_id, list_name, ..Default::default() });
+        }
+    });
+}
+
 /// `refresh_cart_ui` boshida: faol chek qatorlarining narxi ro'yxat / miqdor narxi bo'yicha (checkout bilan bir xil
 /// qoida). Modul o'chiq: hamma qator chakana (bazaga so'rovsiz).
 pub(crate) fn reprice_active(ui: &MainWindow, st: &AppState) {

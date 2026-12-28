@@ -552,9 +552,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 cs(&ui).set_ex_error("Joriy chek bo'sh emas: avval uni yakunlang yoki bo'sh chekka o'ting".into());
                 return;
             }
+            // Wholesale: the new goods are priced at the original receipt's list (as the exchange books them).
+            crate::callbacks::wholesale::use_exchange_list(&st, &d.sale_id);
             let g = cs(&ui);
             g.set_exchange_open(false);
             g.set_exchange_active(true);
+            refresh_cart_ui(&ui, &st);
             refresh_exchange_bar(&ui, &st);
         });
     }
