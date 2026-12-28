@@ -255,6 +255,17 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         crate::callbacks::cafe_delivery::after_sale(&ui, &st, &sale);
                         // The card stays until the receipt on screen changes (next scan, another slot, sign-out).
                         st.done_card_sig.set(Some(st.active_cart_signature()));
+                        // Mijoz ekrani: "Rahmat!" + Qaytim for 10 s or until the next scan (no-op while off).
+                        crate::customer_display::HUB.publish_paid(
+                            crate::customer_display::PaidView {
+                                total: sale.total_uzs,
+                                paid: sale.paid_uzs,
+                                change: sale.change_uzs,
+                                method: crate::customer_display::method_label(sale.cash_uzs, sale.card_uzs, sale.debt_uzs).into(),
+                            },
+                            st.active_cart_signature(),
+                            Instant::now(),
+                        );
 
                         finish_sale_receipt(&ui, &mut st, sale);
                         if held_adjusted {
