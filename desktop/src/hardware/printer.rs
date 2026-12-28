@@ -1240,7 +1240,6 @@ fn push_qr_with_module(buf: &mut Vec<u8>, data: &str, module: u8) {
     if bytes.is_empty() || bytes.len() > 700 {
         return;
     }
-    let module = module.clamp(1, 16);
     let len = bytes.len() + 3;
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]); // model 2
     // Module size shrinks with the payload so the symbol stays within a 58 mm (384 dot) receipt.
