@@ -22,6 +22,7 @@ class ProductFormResult {
     this.packSalePrice,
     required this.isMarked,
     this.unit = 'dona',
+    this.trackStock,
     this.baseStockQty,
     this.minQty = 0,
     this.maxQty = 0,
@@ -50,6 +51,10 @@ class ProductFormResult {
 
   /// `dona`, `kg`, `litr` or `metr` (measured units keep stock in thousandths).
   final String unit;
+
+  /// Cafe mode only: false = a dish sold without stock. Null when the switch was not shown (shops):
+  /// then `track_stock` is not sent at all.
+  final bool? trackStock;
 }
 
 /// Production-Grade Add / Edit Product Bottom Sheet:
@@ -66,12 +71,16 @@ class ProductFormSheet extends StatefulWidget {
     this.initialBarcode,
     this.findByBarcode,
     this.onSaveAndContinue,
+    this.showTrackStock = false,
   });
 
   final Product? existing;
   final String? initialBarcode;
   final Product? Function(String barcode)? findByBarcode;
   final Future<Product> Function(ProductFormResult result)? onSaveAndContinue;
+
+  /// Fast-food / cafe shops: show the "Qoldiqsiz (taom)" switch.
+  final bool showTrackStock;
 
   @override
   State<ProductFormSheet> createState() => _ProductFormSheetState();
@@ -104,6 +113,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
   late int _packQty;
   late bool _isMarked;
   late String _unit;
+  late bool _isDish;
   bool _costByPack = false;
   String? _errorMsg;
   String? _savedBanner;
@@ -156,6 +166,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     _packQty = p?.effectivePackQty ?? 6;
     _isMarked = p?.isMarked ?? false;
     _unit = p?.unit ?? 'dona';
+    _isDish = p?.isDish ?? false;
 
     _nameCtrl = TextEditingController(text: p?.name ?? '');
     _barcodeCtrl = TextEditingController(
@@ -313,6 +324,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
       packSalePrice: (!_weighed && _packQty > 1 && ps > 0) ? ps : null,
       isMarked: _isMarked,
       unit: _unit,
+      trackStock: widget.showTrackStock ? !_isDish : null,
       baseStockQty: widget.existing?.stockQty,
       minQty: _weighed ? (widget.existing?.minQty ?? 0) : _parseInt(_minQtyCtrl.text),
       maxQty: _weighed ? (widget.existing?.maxQty ?? 0) : _parseInt(_maxQtyCtrl.text),
@@ -920,6 +932,24 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
               value: _isMarked,
               onChanged: (v) => setState(() => _isMarked = v),
             ),
+            if (widget.showTrackStock)
+              SwitchListTile(
+                key: const Key('track_stock_switch'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: Colors.white,
+                activeTrackColor: BariBizColors.omborOrange,
+                title: const Text(
+                  'Qoldiqsiz (taom)',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text(
+                  "Qoldiq hisoblanmaydi: kirim va inventarizatsiyada ko'rinmaydi",
+                  style: TextStyle(fontSize: 11),
+                ),
+                value: _isDish,
+                onChanged: (v) => setState(() => _isDish = v),
+              ),
             const SizedBox(height: 10),
 
             // Action Buttons

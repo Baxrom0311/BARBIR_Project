@@ -63,6 +63,8 @@ fn harness() -> Harness {
         oversell_approved: false,
         oversell_approver: None,
         pending_cashop_owner: false,
+        pending_z_owner: false,
+        z_cod_approver: None,
         cashop_approver: None,
         shift_cash_digits: String::new(),
         quick_selected: String::new(),
@@ -155,7 +157,7 @@ impl Harness {
         let st = self.state.borrow();
         let shift = st.db.open_shift_of(&self.staff_id(who)).ok().flatten().expect("open shift");
         st.db
-            .complete_sale(CheckoutInput {
+            .complete_sale(CheckoutInput { cafe: None,
                 split: None,
                 shift_id: shift.id,
                 cashier_name: who.into(),
@@ -384,7 +386,7 @@ fn k11_z_close_needs_a_count_a_reason_for_the_difference_and_no_waiting_receipts
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None });
+        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None, note: String::new(), combo: None });
         crate::view::persist_carts(&st);
     }
     // ---- Z screen with a receipt still waiting
@@ -533,7 +535,7 @@ fn lines_taken_off_a_receipt_before_payment_are_audited_for_the_shift() {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 3, marking_code: None });
+        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None });
     }
     h.ui.invoke_dec_qty(0); // 3 -> 2: one Suv off the receipt
     h.ui.invoke_remove_item(0); // the remaining 2
@@ -874,5 +876,180 @@ fn ux_cashier_scan_on_cheklar_chips_remainder_and_reprint() {
     h.ui.invoke_reprint_done_receipt();
     assert_eq!(h.ui.get_toast_message().as_str(), "Chek topilmadi");
     assert!(!h.ui.get_toast_sticky());
+    reset_pin_guard();
+}
+
+#[test]
+fn z_close_with_cash_on_delivery_still_out_needs_the_owner_pin() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
+        let mut f = crate::cafe::features::CafeFeatures::preset("fastfood");
+        f.delivery = true;
+        f.save(&st.db).expect("features");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    // a "Kuryer oladi" delivery: 5 x 2 000 = 10 000, the courier has not brought the cash yet
+    {
+        let pid = h.product();
+        let st = h.state.borrow();
+        let shift = st.db.open_shift_of(&h.staff_id("Dilnoza")).ok().flatten().expect("open shift");
+        let delivery = crate::cafe::delivery::DeliveryInfo {
+            phone: "90 123 45 67".into(),
+            address: "Chilonzor 9".into(),
+            payment: crate::cafe::delivery::PAY_COD.into(),
+            ..Default::default()
+        };
+        st.db
+            .complete_sale(CheckoutInput {
+                cafe: Some(crate::cafe::orders::CafeOrderMeta {
+                    order_type: "delivery".into(),
+                    delivery: Some(delivery),
+                    ..Default::default()
+                }),
+                split: None,
+                shift_id: shift.id,
+                cashier_name: "Dilnoza".into(),
+                payment_method: PaymentMethod::Cash,
+                customer_name: String::new(),
+                customer_phone: String::new(),
+                discount_uzs: 0,
+                paid_uzs: 0,
+                items: vec![CheckoutItemInput { product_id: pid, sold_as_pack: false, input_qty: 5, marking_code: None }],
+            })
+            .expect("delivery sale");
+    }
+    {
+        let mut st = h.state.borrow_mut();
+        crate::callbacks::shift_screens::open_z(&h.ui, &mut st);
+    }
+    assert!(h.ui.get_z_warning().contains("1 ta naqd yetkazma"), "{}", h.ui.get_z_warning());
+    for d in ["1", "1", "0", "0", "0", "0"] {
+        h.ui.invoke_z_key(d.into());
+    }
+    assert_eq!(h.ui.get_z_diff_kind(), 1, "the expected cash includes the courier's 10 000");
+    // the close asks for the owner's PIN instead of closing
+    h.ui.invoke_z_confirm();
+    assert!(h.ui.get_z_open());
+    assert!(h.ui.get_pin_modal_open());
+    assert!(h.ui.get_pin_error().contains("egasining PIN"), "{}", h.ui.get_pin_error());
+    // the cashier's own PIN is not enough
+    for d in "2222".chars() {
+        h.ui.invoke_pin_digit(d.to_string().into());
+    }
+    h.ui.invoke_pin_submit();
+    assert!(h.ui.get_z_open() && h.ui.get_is_authenticated());
+    assert!(h.ui.get_pin_error().contains("egasining"), "{}", h.ui.get_pin_error());
+    // the owner's PIN closes the shift
+    for d in "1111".chars() {
+        h.ui.invoke_pin_digit(d.to_string().into());
+    }
+    h.ui.invoke_pin_submit();
+    assert!(!h.ui.get_pin_modal_open());
+    assert!(!h.ui.get_z_open());
+    assert!(!h.ui.get_is_authenticated());
+    let st = h.state.borrow();
+    let closed = st.db.list_recent_shifts(5).expect("shifts").remove(0);
+    assert_eq!((closed.status.as_str(), closed.actual_cash), ("closed", Some(110_000)));
+    assert!(!st.pending_z_owner && st.z_cod_approver.is_none(), "the approval was used by that one close");
+    drop(st);
+    reset_pin_guard();
+}
+
+#[test]
+fn held_receipts_keep_dish_notes_and_the_order_type_across_a_restart() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    assert!(h.state.borrow().current_shift().is_some(), "the shift is open");
+    {
+        let pid = h.product();
+        let mut st = h.state.borrow_mut();
+        let product = st.db.get_product_by_id(&pid).expect("product");
+        let line = |qty: i64, note: &str| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: note.into(), combo: None };
+        st.carts = vec![vec![line(1, "piyozsiz"), line(2, "")], vec![line(3, "muzsiz")]];
+        // the second receipt is a takeaway
+        crate::callbacks::cafe::restore_held_order_types(&[(1, "takeaway".to_string())]);
+        crate::view::persist_carts(&st);
+
+        // an app restart: everything in memory is gone
+        st.reset_carts();
+        assert_eq!(crate::callbacks::cafe::held_order_type(1), "");
+        crate::view::restore_carts(&mut st);
+        let notes: Vec<Vec<(i64, String)>> =
+            st.carts.iter().map(|c| c.iter().map(|l| (l.qty, l.note.clone())).collect()).collect();
+        assert_eq!(
+            notes,
+            vec![vec![(1, "piyozsiz".to_string()), (2, String::new())], vec![(3, "muzsiz".to_string())]],
+            "each line keeps its own note"
+        );
+        assert_eq!(crate::callbacks::cafe::held_order_type(0), "", "dine-in stays the default");
+        assert_eq!(crate::callbacks::cafe::held_order_type(1), "takeaway", "the receipt keeps its order type");
+
+        st.reset_carts();
+        crate::view::persist_carts(&st);
+    }
+    reset_pin_guard();
+}
+
+#[test]
+fn held_delivery_receipt_keeps_its_phone_address_and_fee_across_a_restart() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    assert!(h.state.borrow().current_shift().is_some(), "the shift is open");
+    {
+        let pid = h.product();
+        let mut st = h.state.borrow_mut();
+        let product = st.db.get_product_by_id(&pid).expect("product");
+        let line = |qty: i64| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None };
+        st.carts = vec![vec![line(1)], vec![line(2)]];
+        // the second receipt is a delivery with its details attached
+        crate::callbacks::cafe::restore_held_order_types(&[(1, "delivery".to_string())]);
+        let info = crate::cafe::delivery::DeliveryInfo {
+            phone: "90 123 45 67".into(),
+            address: "Chilonzor 9".into(),
+            landmark: "Metro".into(),
+            note: String::new(),
+            fee_uzs: 10_000,
+            payment: "cod".into(),
+        };
+        crate::callbacks::cafe_delivery::restore_held(&[(1, info)]);
+        crate::view::persist_carts(&st);
+
+        // an app restart: everything in memory is gone
+        st.reset_carts();
+        assert_eq!(crate::callbacks::cafe_delivery::held_info(1), None);
+        crate::view::restore_carts(&mut st);
+        assert_eq!(crate::callbacks::cafe_delivery::held_info(0), None, "the first receipt has no delivery");
+        let back = crate::callbacks::cafe_delivery::held_info(1).expect("delivery details restored");
+        assert_eq!(
+            (back.phone.as_str(), back.address.as_str(), back.landmark.as_str(), back.fee_uzs, back.payment.as_str()),
+            ("+998 90 123 45 67", "Chilonzor 9", "Metro", 10_000, "cod")
+        );
+        assert_eq!(crate::callbacks::cafe::held_order_type(1), "delivery");
+
+        st.reset_carts();
+        crate::view::persist_carts(&st);
+    }
     reset_pin_guard();
 }

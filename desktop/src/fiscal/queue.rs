@@ -117,10 +117,25 @@ impl Database {
 
 const MISSING_MXIK: &str = "MXIK kodi kiritilmagan";
 
-/// SQL condition: receipt `f` has at least one sold product without an MXIK code.
-const LACKS_MXIK: &str = "EXISTS (SELECT 1 FROM sale_items si
+/// Setting holding the MXIK code of the cafe "Xizmat haqi" fiscal line (see [`service_charge_line`]).
+/// The owner types it in "Biznes turi va modullar" ("Xizmat haqi MXIK kodi", shown while the service charge is on;
+/// validated like a product MXIK). No default code is pre-filled: it must come from the tax classifier
+/// (tasnif.soliq.uz). Until it is set, providers that require MXIK keep such cafe receipts queued with the visible
+/// reason "MXIK kodi kiritilmagan: Xizmat haqi".
+const SERVICE_MXIK_KEY: &str = "cafe_service_mxik";
+const SERVICE_LINE_NAME: &str = "Xizmat haqi";
+
+/// SQL condition: receipt `f` has at least one sold product without an MXIK code, or it is a cafe sale with a
+/// service charge while the service MXIK setting (`cafe_service_mxik`, same key as [`SERVICE_MXIK_KEY`]) is empty.
+const LACKS_MXIK: &str = "(EXISTS (SELECT 1 FROM sale_items si
      LEFT JOIN product_tax t ON t.product_id = si.product_id
-     WHERE si.sale_id = f.sale_id AND COALESCE(t.mxik, '') = '')";
+     WHERE si.sale_id = f.sale_id AND COALESCE(t.mxik, '') = '')
+  OR EXISTS (SELECT 1 FROM cafe_orders co
+     WHERE co.sale_id = f.sale_id AND co.service_charge_uzs > 0
+       AND COALESCE((SELECT TRIM(s.value) FROM settings s WHERE s.key = 'cafe_service_mxik'), '') = '')
+  OR EXISTS (SELECT 1 FROM cafe_deliveries cd
+     WHERE cd.sale_id = f.sale_id AND cd.fee_uzs > 0
+       AND COALESCE((SELECT TRIM(s.value) FROM settings s WHERE s.key = 'cafe_delivery_mxik'), '') = ''))";
 
 /// `Some(reason)` naming the products whose lines cannot be sent yet.
 fn missing_mxik_message(lines: &[FiscalLine]) -> Option<String> {
@@ -129,8 +144,67 @@ fn missing_mxik_message(lines: &[FiscalLine]) -> Option<String> {
     (!names.is_empty()).then(|| format!("{MISSING_MXIK}: {}", names.join(", ")))
 }
 
-/// Receipt lines enriched with each product's tax identifiers (defaults when none were entered).
+/// Cafe service charge as its own fiscal line ("Xizmat haqi", qty 1, price = charge), so the sum of the lines
+/// matches the receipt total. `None` for shop sales (`sale.cafe` is `None`), refunds and a zero charge.
+pub(super) fn service_charge_line(sale: &SaleRecord, mxik: String) -> Option<FiscalLine> {
+    let charge = sale.cafe.as_ref().map_or(0, |o| o.service_charge_uzs);
+    if charge <= 0 || sale.is_refund {
+        return None;
+    }
+    Some(FiscalLine {
+        name: SERVICE_LINE_NAME.to_string(),
+        barcode: String::new(),
+        qty: 1,
+        unit: "dona",
+        unit_price: charge,
+        total: charge,
+        mxik,
+        package_code: String::new(),
+        vat_percent: crate::db::product_tax::DEFAULT_VAT_PERCENT,
+    })
+}
+
+/// Cafe delivery fee as its own fiscal line ("Yetkazib berish", qty 1, price = fee), so the lines add up to the
+/// receipt total. `None` without a delivery, for refunds and a zero fee. MXIK from setting `cafe_delivery_mxik`.
+pub(super) fn delivery_fee_line(sale: &SaleRecord, mxik: String) -> Option<FiscalLine> {
+    let fee = sale.cafe.as_ref().and_then(|o| o.delivery.as_ref()).map_or(0, |d| d.fee_uzs);
+    if fee <= 0 || sale.is_refund {
+        return None;
+    }
+    Some(FiscalLine {
+        name: crate::cafe::delivery::FEE_LINE_NAME.to_string(),
+        barcode: String::new(),
+        qty: 1,
+        unit: "dona",
+        unit_price: fee,
+        total: fee,
+        mxik,
+        package_code: String::new(),
+        vat_percent: crate::db::product_tax::DEFAULT_VAT_PERCENT,
+    })
+}
+
+/// Receipt lines enriched with each product's tax identifiers (defaults when none were entered), plus the cafe
+/// service charge line and the delivery fee line when the sale has them.
 pub(super) fn build_lines(db: &Database, sale: &SaleRecord) -> Vec<FiscalLine> {
+    let mut lines = product_lines(db, sale);
+    if sale.cafe.as_ref().is_some_and(|o| o.service_charge_uzs > 0) {
+        let mxik = db.get_setting(SERVICE_MXIK_KEY).ok().flatten().map(|v| v.trim().to_string()).unwrap_or_default();
+        lines.extend(service_charge_line(sale, mxik));
+    }
+    if sale.cafe.as_ref().and_then(|o| o.delivery.as_ref()).is_some_and(|d| d.fee_uzs > 0) {
+        let mxik = db
+            .get_setting(crate::cafe::delivery::DELIVERY_MXIK_KEY)
+            .ok()
+            .flatten()
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+        lines.extend(delivery_fee_line(sale, mxik));
+    }
+    lines
+}
+
+fn product_lines(db: &Database, sale: &SaleRecord) -> Vec<FiscalLine> {
     sale.items
         .iter()
         .map(|it| {
@@ -248,7 +322,7 @@ mod tests {
             payment_method: crate::db::sales::PaymentMethod::Cash, customer_name: String::new(),
             subtotal_uzs: 1000, discount_uzs: 0, total_uzs: 1000, paid_uzs: 1000, change_uzs: 0,
             cash_uzs: 1000, card_uzs: 0, debt_uzs: 0,
-            total_cost_uzs: 0, net_profit_uzs: 0, is_refund: false, created_at: now_iso(), items: vec![], kassa_no: 0,
+            total_cost_uzs: 0, net_profit_uzs: 0, is_refund: false, created_at: now_iso(), items: vec![], kassa_no: 0, cafe: None,
         }
     }
 
@@ -326,7 +400,7 @@ mod tests {
 
     fn sell(db: &Database, product_id: &str) -> SaleRecord {
         let shift = db.ensure_open_shift("k", 0).unwrap();
-        db.complete_sale(crate::db::sales::CheckoutInput { split: None,
+        db.complete_sale(crate::db::sales::CheckoutInput { cafe: None, split: None,
             shift_id: shift.id,
             cashier_name: "k".into(),
             payment_method: crate::db::sales::PaymentMethod::Cash,
@@ -422,7 +496,7 @@ mod tests {
 
     fn sell_qty(db: &Database, product_id: &str, qty: i64) -> SaleRecord {
         let shift = db.ensure_open_shift("k", 0).unwrap();
-        db.complete_sale(crate::db::sales::CheckoutInput { split: None,
+        db.complete_sale(crate::db::sales::CheckoutInput { cafe: None, split: None,
             shift_id: shift.id,
             cashier_name: "k".into(),
             payment_method: crate::db::sales::PaymentMethod::Card,
@@ -435,6 +509,81 @@ mod tests {
             }],
         })
         .unwrap()
+    }
+
+    fn cafe_order(sale_id: &str, service: i64) -> crate::cafe::CafeOrderRecord {
+        crate::cafe::CafeOrderRecord {
+            id: "o1".into(), sale_id: sale_id.into(), order_no: 3, order_day: "2026-12-26".into(),
+            order_type: "dine_in".into(), table_label: String::new(), note: String::new(),
+            service_charge_uzs: service, kitchen_status: "printed".into(), created_at: now_iso(), lines: vec![], loyalty: None, delivery: None,
+        }
+    }
+
+    #[test]
+    fn cafe_service_charge_is_a_separate_line_so_lines_add_up_to_the_total() {
+        let db = Database::open_in_memory().unwrap();
+        let mut s = sale("0190ffff");
+        let item = |pid: &str, total: i64| crate::db::sales::SaleItemRecord {
+            id: "i".into(), sale_id: "0190ffff".into(), product_id: pid.into(), product_name: "Lavash".into(), barcode: String::new(),
+            sold_as_pack: false, pack_qty: 1, input_qty: 1, base_qty: 1, unit_price: total, unit_cost: 0,
+            line_total: total, line_profit: 0, marking_code: None, is_weighed: false, unit: String::new(),
+        };
+        s.items = vec![item("p1", 20_000), item("p2", 10_000)];
+        s.subtotal_uzs = 30_000;
+        s.total_uzs = 33_000;
+        s.cafe = Some(cafe_order(&s.id, 3_000));
+
+        let lines = build_lines(&db, &s);
+        assert_eq!(lines.len(), 3);
+        let service = &lines[2];
+        assert_eq!((service.name.as_str(), service.qty, service.unit_price, service.total), ("Xizmat haqi", 1, 3_000, 3_000));
+        assert_eq!(service.mxik, "", "no MXIK until the owner sets cafe_service_mxik");
+        assert_eq!(lines.iter().map(|l| l.total).sum::<i64>(), s.total_uzs);
+        assert_eq!(missing_mxik_message(&lines[2..]).as_deref(), Some("MXIK kodi kiritilmagan: Xizmat haqi"));
+
+        db.set_setting(SERVICE_MXIK_KEY, " 10305001001000000 ").unwrap();
+        assert_eq!(build_lines(&db, &s)[2].mxik, "10305001001000000");
+        assert!(LACKS_MXIK.contains(SERVICE_MXIK_KEY), "SQL filter and setting key must agree");
+
+        // Shop sales, zero charge and refunds get no extra line.
+        s.cafe = None;
+        assert_eq!(build_lines(&db, &s).len(), 2);
+        s.cafe = Some(cafe_order(&s.id, 0));
+        assert_eq!(build_lines(&db, &s).len(), 2);
+        s.cafe = Some(cafe_order(&s.id, 3_000));
+        s.is_refund = true;
+        assert!(service_charge_line(&s, String::new()).is_none());
+    }
+
+    #[test]
+    fn cafe_delivery_fee_is_a_separate_line_so_lines_add_up_to_the_total() {
+        let db = Database::open_in_memory().unwrap();
+        let mut s = sale("0190fffe");
+        s.items = vec![crate::db::sales::SaleItemRecord {
+            id: "i".into(), sale_id: "0190fffe".into(), product_id: "p1".into(), product_name: "Lavash".into(), barcode: String::new(),
+            sold_as_pack: false, pack_qty: 1, input_qty: 1, base_qty: 1, unit_price: 30_000, unit_cost: 0,
+            line_total: 30_000, line_profit: 0, marking_code: None, is_weighed: false, unit: String::new(),
+        }];
+        s.subtotal_uzs = 30_000;
+        s.total_uzs = 40_000;
+        let mut order = cafe_order(&s.id, 0);
+        order.order_type = "delivery".into();
+        order.delivery = Some(crate::cafe::delivery::DeliveryInfo {
+            phone: "+998 90 123 45 67".into(), address: "Chilonzor 5".into(), fee_uzs: 10_000, payment: "cod".into(),
+            ..Default::default()
+        });
+        s.cafe = Some(order);
+
+        let lines = build_lines(&db, &s);
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[1].name.as_str(), lines[1].qty, lines[1].total), ("Yetkazib berish", 1, 10_000));
+        assert_eq!(lines.iter().map(|l| l.total).sum::<i64>(), s.total_uzs);
+        assert_eq!(missing_mxik_message(&lines[1..]).as_deref(), Some("MXIK kodi kiritilmagan: Yetkazib berish"));
+        db.set_setting(crate::cafe::delivery::DELIVERY_MXIK_KEY, "10305001001000000").unwrap();
+        assert_eq!(build_lines(&db, &s)[1].mxik, "10305001001000000");
+        assert!(LACKS_MXIK.contains(crate::cafe::delivery::DELIVERY_MXIK_KEY), "SQL filter and setting key must agree");
+        s.is_refund = true;
+        assert!(delivery_fee_line(&s, String::new()).is_none());
     }
 
     #[test]

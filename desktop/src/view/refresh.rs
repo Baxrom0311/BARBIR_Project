@@ -79,18 +79,37 @@ pub(crate) fn select_product_for_kirim(ui: &MainWindow, state: &mut AppState, pr
 }
 
 /// Writes the receipts to disk so a restart or a power cut loses nothing (they also block closing the shift).
+///
+/// A receipt bound to an open cafe table order is written as empty: the order itself is already in SQLite (and is
+/// loaded again when the table is chosen). Restoring it as an ordinary held receipt would sell it twice.
 pub(crate) fn persist_carts(state: &AppState) {
     let Some(shift) = state.current_shift() else { return };
+    let table_slot = crate::callbacks::cafe_tables::open_order_slot();
+    // Hisobni bo'lish: "Alohida chek" taomlari ham stol buyurtmasida turibdi (u ham yozilmaydi).
+    let part_slot = crate::callbacks::cafe_tables::split_part_slot();
     let carts: Vec<Vec<crate::db::staff::HeldLine>> = state
         .carts
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(slot, c)| {
+            if Some(slot) == table_slot || Some(slot) == part_slot {
+                return Vec::new();
+            }
+            // Cafe: the receipt's order type rides on its first line (empty in a shop: nothing extra is written).
+            let order_type = crate::callbacks::cafe::held_order_type(slot);
+            // Yetkazish: the attached phone / address / fee ride on the first line too (None everywhere else).
+            let delivery = crate::callbacks::cafe_delivery::held_info(slot);
             c.iter()
-                .map(|l| crate::db::staff::HeldLine {
+                .enumerate()
+                .map(|(i, l)| crate::db::staff::HeldLine {
                     product_id: l.product.id.clone(),
                     sold_as_pack: l.sold_as_pack,
                     qty: l.qty,
                     marking_code: l.marking_code.clone(),
+                    note: l.note.clone(),
+                    order_type: if i == 0 { order_type.clone() } else { String::new() },
+                    combo: l.combo.as_ref().map(|c| c.slot_picks()).unwrap_or_default(),
+                    delivery: if i == 0 { delivery.clone() } else { None },
                 })
                 .collect()
         })
@@ -106,20 +125,39 @@ pub(crate) fn restore_carts(state: &mut AppState) {
     let Some(shift) = state.current_shift() else { return };
     let saved = state.db.load_held_carts(&shift.id).unwrap_or_default();
     let mut carts: Vec<Vec<CartLine>> = Vec::new();
+    // Cafe: (restored slot, order type) — read before the lines are filtered (the first line may be gone).
+    let mut order_types: Vec<(usize, String)> = Vec::new();
+    let mut deliveries: Vec<(usize, crate::cafe::delivery::DeliveryInfo)> = Vec::new();
     for lines in saved.into_iter().take(crate::app_state::MAX_HELD_CARTS) {
+        let order_type = lines.first().map(|l| l.order_type.clone()).unwrap_or_default();
+        let delivery = lines.first().and_then(|l| l.delivery.clone());
         let restored: Vec<CartLine> = lines
             .into_iter()
             .filter_map(|l| {
                 let product = state.db.get_product_by_id(&l.product_id).ok().filter(|p| p.is_active)?;
-                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code })
+                // Kombo: tanlangan tarkib joriy ta'rif bo'yicha qayta yig'iladi (narx / nomlar yangilanadi).
+                let combo = if l.combo.is_empty() {
+                    None
+                } else {
+                    state.db.cafe_combo(&product.id).ok().flatten().map(|d| crate::cafe::combos::resolve_pick(&d, &l.combo))
+                };
+                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code, note: l.note, combo })
             })
             .collect();
         if !restored.is_empty() {
+            if !order_type.is_empty() {
+                order_types.push((carts.len(), order_type));
+            }
+            if let Some(d) = delivery {
+                deliveries.push((carts.len(), d));
+            }
             carts.push(restored);
         }
     }
     if !carts.is_empty() {
         state.carts = carts;
+        crate::callbacks::cafe::restore_held_order_types(&order_types);
+        crate::callbacks::cafe_delivery::restore_held(&deliveries);
     }
 }
 
@@ -148,7 +186,7 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
         .enumerate()
         .map(|(i, line)| CartItemRow {
             product_id: line.product.id.clone().into(),
-            name: line.product.name.clone().into(),
+            name: line.display_name().into(),
             barcode: line.product.barcode.clone().into(),
             pack_qty: line.product.pack_qty as i32,
             sold_as_pack: line.sold_as_pack,
@@ -165,7 +203,8 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
             is_weighed: line.is_weighed(),
             qty_text: if line.is_weighed() { crate::weight::format_qty_receipt(line.qty, line.unit_code()) } else { line.qty.to_string() }.into(),
             stock_text: crate::weight::stock_label_unit(line.unit_code(), line.product.stock_qty, 1).into(),
-            low_stock: line.product.is_low_stock() || line.product.is_out_of_stock(),
+            low_stock: (line.product.is_low_stock() || line.product.is_out_of_stock())
+                && !crate::callbacks::cafe::stockless(&state.db, &line.product.id),
             is_marked: line.product.is_marked,
             has_marking: line.marking_code.is_some(),
             is_last_scanned: state.last_scanned_idx == Some(i),
@@ -231,12 +270,31 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
         })
         .collect();
     ui.set_held_carts(ModelRc::new(VecModel::from(held)));
-    persist_carts(state);
 
     let subtotal = state.subtotal();
     let discount = parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
-    let total = subtotal - discount;
+    // Kafe bonus (keshbek) chegirma kabi ayiriladi (do'kon / modul o'chiq -> 0, so'rovsiz).
+    let bonus = crate::callbacks::cafe_loyalty::bonus_for(state, subtotal - discount);
+    let discount = discount + bonus;
+    // Kafe: xizmat haqi jamiga qo'shiladi (do'konda 0).
+    let service = crate::callbacks::cafe::service_charge_at(&state.db, state.active_slot, subtotal - discount);
+    // Kafe yetkazish: narxi jamiga qo'shiladi (do'kon / boshqa tur -> 0).
+    let delivery = crate::callbacks::cafe_delivery::fee_at(state);
+    let total = subtotal - discount + service + delivery;
     ui.set_total_text(format_uzs(total).into());
+    // Mijoz ekrani: the receipt goes to the in-memory snapshot the Wi-Fi page polls (nothing at all while off).
+    if crate::customer_display::HUB.is_enabled() {
+        let extras = crate::customer_display::Extras { discount: discount - bonus, bonus, service, delivery, total };
+        crate::customer_display::HUB.publish_cart(
+            crate::customer_display::cart_view(state.active_cart(), extras),
+            state.active_cart_signature(),
+        );
+    }
+    crate::callbacks::cafe::refresh_cart_side(ui, state, subtotal - discount);
+    crate::callbacks::cafe_loyalty::refresh_ui(ui, state, bonus);
+    crate::callbacks::cafe_delivery::refresh_ui(ui, state);
+    // After the cafe hook: a table receipt has just been saved as an open order, so it is left out (see above).
+    persist_carts(state);
 
     refresh_pay_ui(ui, total);
 }
@@ -644,6 +702,8 @@ pub(crate) fn refresh_products_only(ui: &MainWindow, state: &AppState, query: &s
             }
         })
         .collect();
+    // Kafe rejimi: qoldiqsiz taomlar "Taom" (do'konda qatorlar o'zgarmaydi).
+    let rows = crate::callbacks::cafe_menu_admin::mark_dish_rows(&state.db, state.ombor_filter, rows);
 
     ui.set_products(ModelRc::new(VecModel::from(rows)));
 }
@@ -725,6 +785,8 @@ pub(crate) fn refresh_shift_and_receipts(ui: &MainWindow, state: &AppState) {
     let x_lines: Vec<KvRow> = match state.current_shift() {
         Some(shift) => x_cash_lines(&state.db.shift_breakdown(&shift.id).unwrap_or_default())
             .into_iter()
+            // Kafe yetkazish: kuryerlar bo'yicha qatorlar (do'konda / yetkazmasiz bo'sh).
+            .chain(crate::cafe::delivery::screen_rows(&state.db, &shift.id))
             .map(|(label, value, red)| KvRow { label: label.into(), value: value.into(), kind: i32::from(red) })
             .collect(),
         None => Vec::new(),
@@ -844,23 +906,28 @@ pub(crate) fn fill_receipt_detail(ui: &MainWindow, state: &AppState, sale_id: &s
     let lines: Vec<ReceiptLineRow> = sale
         .items
         .iter()
-        .map(|item| ReceiptLineRow {
+        .enumerate()
+        .map(|(idx, item)| ReceiptLineRow {
             name: item.product_name.clone().into(),
             qty_price_text: item.qty_price_label().into(),
             total_text: format_uzs(item.line_total).into(),
             marking_text: SharedString::default(),
+            components: component_rows(&sale, idx, &item.product_id),
         })
         .collect();
     let discount = if sale.discount_uzs != 0 { format!("{} so'm", format_uzs(sale.discount_uzs.abs())) } else { String::new() };
+    // Kafe sotuvi: " · Buyurtma #N" va xizmat haqi; do'konda ikkalasi "".
+    let (order_suffix, service) = crate::callbacks::cafe::receipt_detail_extras(&sale);
     ui.set_receipt_detail(ReceiptDetail {
         id: sale.id.clone().into(),
-        number: format!("Chek {}", sale.display_number(kassa_no)).into(),
+        number: format!("Chek {}{order_suffix}", sale.display_number(kassa_no)).into(),
         time_text: format_tashkent_time(&sale.created_at, true).into(),
         cashier: sale.cashier_name.clone().into(),
         customer: sale.customer_name.clone().into(),
         is_refund: sale.is_refund,
         subtotal_text: format!("{} so'm", format_uzs(sale.subtotal_uzs)).into(),
         discount_text: discount.into(),
+        service_text: service.into(),
         total_text: format!("{} so'm", format_uzs(sale.total_uzs)).into(),
         cash_text: money(cash).into(),
         card_text: money(card).into(),

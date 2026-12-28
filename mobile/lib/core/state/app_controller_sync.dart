@@ -196,8 +196,8 @@ extension AppControllerSync on AppController {
       await _persistOutbox();
     }
     if (plan.otherShop) {
-      // Cached catalog (with cost prices), history, count draft and rejected-event notes belong to the
-      // old shop.
+      // Cached catalog (with cost prices), history, count draft, rejected-event notes and the cafe
+      // feature profile belong to the old shop.
       await _wipeShopData();
     }
 
@@ -445,6 +445,8 @@ extension AppControllerSync on AppController {
       } else {
         _unchangedPolls++;
       }
+      // Cafe profile: throttled to once a minute on timer cycles, forced on a manual sync.
+      if (await _pullFeaturesSafe(api, force: !silent)) dataChanged = true;
 
       _syncFailures = 0;
       _nextAttemptAt = null;
@@ -515,6 +517,26 @@ extension AppControllerSync on AppController {
     if (kind != SyncFailureKind.transient || !silent) lastError = message;
   }
 
+  /// Refreshes the cafe feature profile (at most once a minute from timer cycles). A server without the
+  /// endpoint (old cloud, the kassa's Wi-Fi server) answers null and the cached profile stays.
+  /// Returns true when the cached profile changed.
+  Future<bool> _pullFeaturesSafe(BariBizApiClient api, {bool force = false}) async {
+    final last = _featuresCheckedAt;
+    final now = DateTime.now();
+    if (!force && last != null && now.difference(last) < const Duration(minutes: 1)) {
+      return false;
+    }
+    _featuresCheckedAt = now;
+    final f = await api.fetchShopFeatures();
+    if (f == null) return false;
+    if (f.businessType == shopFeatures.businessType &&
+        jsonEncode(f.toJson()) == jsonEncode(shopFeatures.toJson())) {
+      return false;
+    }
+    await _setShopFeatures(f);
+    return true;
+  }
+
   /// What the UI shows of a sync cycle; a silent cycle notifies listeners only when this changed.
   String _uiSignature() => [
     isOnline,
@@ -559,6 +581,8 @@ extension AppControllerSync on AppController {
     stocktake = null;
     lastCatalogPullAt = null;
     _unchangedPolls = 0;
+    _featuresCheckedAt = null;
+    await _setShopFeatures(ShopFeatures.shop);
     await _persistCatalog();
     await _persistMovements();
     await _persistFailedEvents();

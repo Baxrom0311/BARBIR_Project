@@ -29,6 +29,14 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     set_toast(&ui, &mut st, "Savat bo'sh — avval tovar skanerlang!", true);
                     return;
                 }
+                // Kafe stollari: oshxona bosqichi chop etilayotgan yoki telefon stolga yangi taom qo'shgan bo'lsa
+                // to'lov rad etiladi (savat bazadagi buyurtma bilan birlashtiriladi). Do'kon / stolsiz chek: inert.
+                if crate::callbacks::cafe_tables::checkout_blocked(&ui, &mut st) {
+                    return;
+                }
+                // Kafe stop-list: savatga oldin qo'shilgan, keyin "TUGADI" bo'lgan taom to'lovni to'xtatmaydi (balki
+                // tayyor), faqat sotuvdan keyin ogohlantiriladi. Do'konda / modul o'chiq: None, so'rovsiz.
+                let stop_warning = crate::callbacks::cafe_stop::checkout_warning(&st.db, st.active_cart());
 
                 // Another kassa or the phone changed stock / prices while this receipt was open: never sell blind and
                 // never rewrite the receipt silently. Bring the lines up to date, say so, and let the cashier confirm.
@@ -60,6 +68,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         set_toast(&ui, &mut st, "Qoldiq yetarli emas: egasi PIN kerak", true);
                         return;
                     }
+                }
+
+                // Kafe yetkazish: "Yetkazish" chekida telefon / manzil kiritilmagan bo'lsa oyna ochiladi (do'konda inert).
+                if crate::callbacks::cafe_delivery::needs_details(&ui, &st) {
+                    set_toast(&ui, &mut st, "Yetkazish: mijoz telefoni va manzilini kiriting", true);
+                    return;
                 }
 
                 let cashier = st.actor_name();
@@ -98,7 +112,19 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     }
                 }
                 // Naqd / karta / nasiya amounts from the keypad. The summary validates them against the total.
-                let total_now = st.subtotal() - discount.clamp(0, st.subtotal());
+                let after_manual = st.subtotal() - discount.clamp(0, st.subtotal());
+                // Kafe bonus (keshbek): mijoz bonus bilan to'lasa u chegirma bo'ladi (do'kon / modul o'chiq -> 0).
+                let bonus = crate::callbacks::cafe_loyalty::bonus_for(&st, after_manual);
+                let after_discount = after_manual - bonus;
+                // Kafe: xizmat haqi jamiga qo'shiladi; do'konda 0 va `cafe: None`.
+                let total_now = after_discount
+                    + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount)
+                    // Kafe yetkazish narxi (do'kon / boshqa tur -> 0).
+                    + crate::callbacks::cafe_delivery::fee_at(&st);
+                let mut cafe = crate::callbacks::cafe::checkout_meta(&st, after_discount);
+                if let Some(meta) = cafe.as_mut() {
+                    meta.loyalty = crate::callbacks::cafe_loyalty::checkout_use(&st, bonus);
+                }
                 let pay = crate::view::pay_entry::summarize(
                     total_now,
                     &ui.get_cash_input(),
@@ -110,7 +136,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     return;
                 }
                 // Plain cash sale keeps the old path (tendered cash -> change); any card/nasiya part is a split.
-                let paid = if pay.cash_auto { 0 } else { pay.tendered };
+                // Kafe "Kuryer oladi": pulni kuryer yetkazganda oladi, kassada qaytim yo'q (aniq naqd).
+                let paid = if pay.cash_auto || crate::callbacks::cafe_delivery::is_cod(&st) { 0 } else { pay.tendered };
                 let customer = ui.get_customer_name().to_string();
                 let raw_phone = ui.get_customer_phone().to_string();
                 let customer_phone = match validation::validate_uz_phone(&raw_phone, false) {
@@ -142,6 +169,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     discount_uzs: discount,
                     paid_uzs: paid,
                     items,
+                    cafe,
                 };
                 // Only a sale the owner approved (or made himself) may take the stock below zero.
                 let sale_result = if oversold.is_empty() {
@@ -207,6 +235,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                             );
                         }
                         // Clear cart immediately for high-speed next customer & re-sync the other held cart slot!
+                        // Kafe: sotilgan chekning taom izohlari o'chadi, keyingi cheklarniki suriladi (do'konda inert).
+                        crate::callbacks::cafe::forget_slot_notes(st.active_slot, st.carts.len());
                         st.finish_active_cart();
                         let held_adjusted = sync_carts_with_live_db(&mut st);
                         ui.set_discount_input("".into());
@@ -219,8 +249,23 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         refresh_nasiya_customers(&ui, &st);
                         refresh_analytics_and_suppliers(&ui, &st);
                         st.sync_state.trigger_now();
+                        // Kafe: buyurtma raqami, izohlarni tozalash, oshxona cheki (fon oqimida). Do'konda hech narsa.
+                        crate::callbacks::cafe::after_sale(&ui, &st, &sale);
+                        crate::callbacks::cafe_loyalty::after_sale(&ui, &sale);
+                        crate::callbacks::cafe_delivery::after_sale(&ui, &st, &sale);
                         // The card stays until the receipt on screen changes (next scan, another slot, sign-out).
                         st.done_card_sig.set(Some(st.active_cart_signature()));
+                        // Mijoz ekrani: "Rahmat!" + Qaytim for 10 s or until the next scan (no-op while off).
+                        crate::customer_display::HUB.publish_paid(
+                            crate::customer_display::PaidView {
+                                total: sale.total_uzs,
+                                paid: sale.paid_uzs,
+                                change: sale.change_uzs,
+                                method: crate::customer_display::method_label(sale.cash_uzs, sale.card_uzs, sale.debt_uzs).into(),
+                            },
+                            st.active_cart_signature(),
+                            Instant::now(),
+                        );
 
                         finish_sale_receipt(&ui, &mut st, sale);
                         if held_adjusted {
@@ -230,6 +275,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                                 "Kutayotgan chekdagi tovar qoldig'i yoki narxi o'zgargan: tekshiring",
                                 true,
                             );
+                        }
+                        if let Some(text) = stop_warning {
+                            crate::callbacks::cafe_stop::show_checkout_warning(&ui, &mut st, text);
                         }
                     }
                     Err(err) => {

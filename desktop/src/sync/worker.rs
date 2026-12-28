@@ -453,6 +453,8 @@ async fn run_sync_cycle(
     // Both swallow every error; neither touches the UI thread.
     super::presence::maybe_sync_kassa_no(db, client, &base_url, &device_id, &sync_token).await;
     super::presence::maybe_send_heartbeat(db, client, &base_url, &device_id, &sync_token).await;
+    // Step 3d (cafe module qr_call): guest calls from table QR cards, every ~10 s only while the module is on.
+    crate::cafe::qr_call::maybe_poll(db, client, &base_url, &device_id, &sync_token).await;
 
     // Step 4: Bidirectional Catalog Pull (ONLY when local outbox is empty so local sales are never overwritten!)
     // Pulls new products, Kirim (intake), Spisaniye, and Inventarizatsiya updates made from Mobile immediately!
@@ -764,6 +766,11 @@ async fn pull_remote_events(
         }
     }
     if recover && reached_end {
+        // The loyalty ledger also comes back from the restore snapshot (lines whose events are gone from the server
+        // log, other kassas included). A transient failure keeps the recovery armed, so the next tick retries.
+        if !restore_loyalty_snapshot(db, client, base_url, device_id, sync_token).await {
+            return catalog_changed;
+        }
         if recovered > 0 {
             db.record_warn(
                 "O'z hodisalari serverdan tiklandi",
@@ -774,6 +781,129 @@ async fn pull_remote_events(
         let _ = db.finish_own_recovery();
     }
     catalog_changed
+}
+
+/// Pages of the loyalty restore snapshot read per recovery (500 lines each).
+const MAX_SNAPSHOT_PAGES: usize = 400;
+
+/// `GET /api/v1/restore/snapshot?section=loyalty` URL of one page.
+fn loyalty_snapshot_url(base_url: &str, cursor: &str) -> String {
+    let mut url = format!("{base_url}/api/v1/restore/snapshot?section=loyalty&limit=500");
+    if !cursor.is_empty() {
+        url.push_str("&cursor=");
+        url.push_str(&urlencode_cursor(cursor));
+    }
+    url
+}
+
+/// The snapshot cursor is base64url (`A-Z a-z 0-9 - _`), safe as is; anything else is percent-encoded.
+fn urlencode_cursor(c: &str) -> String {
+    c.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// A reply that means "this server has no loyalty snapshot": an older server answers 400 with exactly
+/// `{"error":"invalid_section"}` (backend handlers/restore.go), the JSON store 501, a very old server 404. Nothing to
+/// import then: the recovery is complete. Any OTHER 400 (`invalid_cursor`, `invalid_limit`, a proxy page...) is a
+/// real problem: the recovery stays armed and retries.
+fn snapshot_unsupported(status: u16, body: &str) -> bool {
+    match status {
+        404 | 501 => true,
+        400 => serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(|e| e == "invalid_section"))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SnapshotPageDto {
+    #[serde(default)]
+    items: Vec<serde_json::Value>,
+    #[serde(default)]
+    next_cursor: String,
+    #[serde(default)]
+    more: bool,
+}
+
+/// Imports the shop's loyalty ledger from the restore snapshot (idempotent `INSERT OR IGNORE`, never queued). True =
+/// done (imported, empty, or the server does not offer the section); false = transient trouble, retry later.
+async fn restore_loyalty_snapshot(
+    db: &Database,
+    client: &reqwest::Client,
+    base_url: &str,
+    device_id: &str,
+    sync_token: &str,
+) -> bool {
+    let mut cursor = String::new();
+    let mut inserted = 0usize;
+    let mut reached_end = false;
+    for _ in 0..MAX_SNAPSHOT_PAGES {
+        let url = loyalty_snapshot_url(base_url, &cursor);
+        let resp = match identity(db, client.get(&url), device_id, sync_token).send().await {
+            Ok(r) => r,
+            Err(err) => {
+                debug!(error = %err, "Bonus snapshot: tarmoq xatosi");
+                return false;
+            }
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let code = status.as_u16();
+            // Only the small error bodies matter; a failed read is just "not the unsupported answer".
+            let body = if matches!(code, 400 | 404 | 501) { resp.text().await.unwrap_or_default() } else { String::new() };
+            if snapshot_unsupported(code, &body) {
+                return true;
+            }
+            if code == 400 {
+                let head: String = body.chars().take(200).collect();
+                warn!(status = %status, body = %head, "Bonus snapshot: server so'rovni rad etdi — keyingi urinishda");
+            } else {
+                debug!(status = %status, "Bonus snapshot javobi muvaffaqiyatsiz — keyingi urinishda");
+            }
+            return false;
+        }
+        let page = match resp.json::<SnapshotPageDto>().await {
+            Ok(p) => p,
+            Err(err) => {
+                warn!(error = %err, "Bonus snapshot: noto'g'ri JSON");
+                return false;
+            }
+        };
+        match db.import_loyalty_snapshot(&page.items) {
+            Ok(r) => {
+                inserted += r.inserted;
+                if r.skipped > 0 {
+                    warn!(skipped = r.skipped, "Bonus snapshot: noto'g'ri yozuvlar o'tkazib yuborildi");
+                }
+            }
+            Err(err) => {
+                warn!(error = %err, "Bonus snapshot yozuvlarini saqlab bo'lmadi");
+                return false;
+            }
+        }
+        if !page.more || page.next_cursor.is_empty() || page.next_cursor == cursor {
+            reached_end = true;
+            break;
+        }
+        cursor = page.next_cursor;
+    }
+    if !reached_end {
+        // Retrying would read the same first pages again: finish, but say the ledger may be incomplete.
+        warn!(
+            pages = MAX_SNAPSHOT_PAGES,
+            inserted, "Bonus snapshot: sahifalar chegarasiga yetildi — bonus tarixi to'liq tiklanmagan bo'lishi mumkin"
+        );
+    }
+    if inserted > 0 {
+        info!(inserted, "Bonus yozuvlari serverdan tiklandi");
+    }
+    true
 }
 
 struct IsolateOutcome {
@@ -877,6 +1007,25 @@ mod tests {
             "is_marked": false, "is_active": true, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn loyalty_snapshot_url_pages_with_the_opaque_cursor() {
+        assert_eq!(loyalty_snapshot_url("https://x", ""), "https://x/api/v1/restore/snapshot?section=loyalty&limit=500");
+        assert_eq!(
+            loyalty_snapshot_url("https://x", "eyJvIjowfQ"),
+            "https://x/api/v1/restore/snapshot?section=loyalty&limit=500&cursor=eyJvIjowfQ"
+        );
+        assert_eq!(urlencode_cursor("a+b/="), "a%2Bb%2F%3D");
+        // Old servers (invalid_section), the JSON store and unknown routes: nothing to import, recovery completes.
+        assert!(snapshot_unsupported(400, r#"{"error":"invalid_section"}"#));
+        assert!(snapshot_unsupported(501, "") && snapshot_unsupported(404, "not found"));
+        // Any other 400 keeps the recovery armed (bad cursor / limit, a proxy page, an empty body).
+        for body in [r#"{"error":"invalid_cursor"}"#, r#"{"error":"invalid_limit"}"#, "<html>Bad Request</html>", "", r#"{"error":5}"#] {
+            assert!(!snapshot_unsupported(400, body), "{body}");
+        }
+        assert!(!snapshot_unsupported(500, "") && !snapshot_unsupported(401, "") && !snapshot_unsupported(429, ""));
+        assert!(!snapshot_unsupported(200, r#"{"error":"invalid_section"}"#));
     }
 
     #[test]

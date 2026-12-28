@@ -64,10 +64,25 @@ pub(crate) fn enqueue_sale_approved(
     record: &crate::db::sales::SaleRecord,
     approved_by: Option<&str>,
 ) -> DbResult<()> {
+    enqueue_refund_linked(tx, record, approved_by, None)
+}
+
+/// Same as [`enqueue_sale_approved`]; a refund of a CAFE sale also carries the optional `refund_of_sale_id` (the sale
+/// it reverses) so the server can net refunded orders out of the cafe analytics. `None` / empty = key absent, so shop
+/// refunds and sales look exactly as before.
+pub(crate) fn enqueue_refund_linked(
+    tx: &rusqlite::Connection,
+    record: &crate::db::sales::SaleRecord,
+    approved_by: Option<&str>,
+    refund_of_sale_id: Option<&str>,
+) -> DbResult<()> {
     let mut payload = serde_json::to_value(record)?;
     if let Some(obj) = payload.as_object_mut() {
         if let Some(name) = approved_by.map(str::trim).filter(|n| !n.is_empty()) {
             obj.insert("approved_by".into(), Value::from(name));
+        }
+        if let Some(orig) = refund_of_sale_id.map(str::trim).filter(|id| !id.is_empty() && record.is_refund) {
+            obj.insert("refund_of_sale_id".into(), Value::from(orig));
         }
         // The number the receipt was issued under (changing the setting later must not relabel it).
         let k = if record.kassa_no > 0 { record.kassa_no } else { kassa_no_conn(tx) };
@@ -223,6 +238,10 @@ impl Database {
                     Err(e) => return Err(e),
                 }
             };
+            if !is_own && !matches!(outcome, RemoteOutcome::Duplicate) {
+                // A second selling kassa exists (loyalty offline guard, cafe/loyalty.rs).
+                crate::cafe::loyalty::note_remote_device(&tx, &ev.event_type, &ev.device_id)?;
+            }
             mark_known(&tx, &ev.event_id)?;
             if ev.seq > 0 {
                 set_cursor_max(&tx, ev.seq)?;
@@ -418,12 +437,17 @@ fn known(conn: &Connection, event_id: &str) -> DbResult<bool> {
 }
 
 /// True when an event this kassa itself produced has no local record: its `sales` / `stock_intakes` /
-/// `stock_writeoffs` row (found by the event's entity id) is missing. Other event types are never recovered.
+/// `stock_writeoffs` row (found by the event's entity id) is missing; an own `cafe_config` whose row is missing; an
+/// own recipe `stock_adjust` whose sale / refund is missing ([`own_recipe_adjust_missing`]). Other event types are
+/// never recovered.
 fn own_event_missing(conn: &Connection, ev: &RemoteEvent) -> DbResult<bool> {
     let table = match ev.event_type.as_str() {
         "sale" => "sales",
         "stock_intake" => "stock_intakes",
         "writeoff" => "stock_writeoffs",
+        "loyalty_entry" => "cafe_loyalty_entries",
+        "cafe_config" => return crate::cafe::config_sync::own_missing(conn, &ev.payload),
+        "stock_adjust" => return own_recipe_adjust_missing(conn, &ev.payload),
         _ => return Ok(false),
     };
     let id = ev.entity_id.trim();
@@ -431,6 +455,24 @@ fn own_event_missing(conn: &Connection, ev: &RemoteEvent) -> DbResult<bool> {
         return Ok(false);
     }
     let exists: bool = conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id = ?1)"), params![id], |r| r.get(0))?;
+    Ok(!exists)
+}
+
+/// Own `stock_adjust` of a recipe deduction (or its refund): reason [`crate::cafe::recipes::REASON_RECIPE`] with the
+/// `sale_id` of the sale / refund that wrote it. Such an adjust is written in the SAME transaction as its `sales`
+/// row, so the sale row missing locally means the deduction is missing too (restored backup older than the sale).
+/// The event id is then recorded as applied, so a second recovery pass never applies it twice. Other own adjusts
+/// (manual corrections) are never recovered.
+fn own_recipe_adjust_missing(conn: &Connection, payload: &Value) -> DbResult<bool> {
+    let reason = str_of(payload, "reason");
+    if reason != crate::cafe::recipes::REASON_RECIPE && reason != crate::cafe::combos::REASON_COMBO {
+        return Ok(false);
+    }
+    let sale_id = str_of(payload, "sale_id");
+    if sale_id.is_empty() {
+        return Ok(false);
+    }
+    let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sales WHERE id = ?1)", params![sale_id], |r| r.get(0))?;
     Ok(!exists)
 }
 
@@ -548,6 +590,10 @@ fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Va
         "supplier_tx" => apply_supplier_tx(conn, &ev.payload),
         "staff_upsert" => super::staff::apply_staff_event(conn, &ev.payload),
         "handover_accept" => super::staff::apply_handover_event(conn, &ev.payload),
+        "cafe_features" => crate::cafe::features::apply_remote(conn, &ev.payload),
+        "cafe_config" => crate::cafe::config_sync::apply_remote(conn, &ev.payload, defer),
+        "loyalty_entry" => crate::cafe::loyalty::apply_remote(conn, &ev.payload),
+        "cafe_delivery_status" => crate::cafe::delivery::apply_remote_status(conn, &ev.payload),
         // shift_open / shift_close / cash_op are for the server and the phone; unknown types must never block the cursor.
         _ => Ok(RemoteOutcome::Ignored),
     }
@@ -694,6 +740,7 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
                         want_min_qty, want_max_qty
                     ],
                 )?;
+                crate::cafe::menu::apply_remote_track_stock(conn, payload, &id)?;
             }
             Ok(RemoteOutcome::Applied { catalog_changed: true, warnings })
         }
@@ -730,6 +777,7 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
                     want_min_qty.unwrap_or(0), want_max_qty.unwrap_or(0)
                 ],
             )?;
+            crate::cafe::menu::apply_remote_track_stock(conn, payload, &id)?;
             Ok(RemoteOutcome::Applied { catalog_changed: true, warnings })
         }
     }
@@ -933,6 +981,11 @@ fn apply_sale(conn: &Connection, v: &Value, defer: &mut Vec<Value>) -> DbResult<
     let mut unknown: Vec<Value> = Vec::new();
     // DataMatrix codes sold (or returned) on the other kassa: remember them so this kassa cannot sell the same code.
     let warnings = apply_markings(conn, v, items, is_refund)?;
+    // A delivery order of the other kassa appears in this kassa's "Yetkazmalar" list (no-op for other sales).
+    crate::cafe::delivery::mirror_remote_sale_tx(conn, v)?;
+    // Same stock rule as checkout, read once for the whole event. The payload does not say whether the other
+    // kassa moved stock, so the CURRENT rule of this kassa decides (features are shop-wide and synced).
+    let cafe_stockless = crate::cafe::menu::cafe_stockless_enabled(conn);
     for item in items {
         let Some(qty) = item.get("base_qty").and_then(Value::as_i64) else { continue };
         if str_of(item, "product_id").is_empty() && str_of(item, "barcode").is_empty() {
@@ -948,7 +1001,10 @@ fn apply_sale(conn: &Connection, v: &Value, defer: &mut Vec<Value>) -> DbResult<
             continue;
         };
         // Refund payloads carry the original (positive) quantities; the stock goes back.
-        add_stock(conn, &pid, if is_refund { qty.abs() } else { -qty.abs() })?;
+        // Stockless cafe dishes (track_stock = 0 + "Qoldiqsiz taomlar" on) never move stock, same as checkout.
+        if !crate::cafe::menu::stockless_with(conn, &pid, cafe_stockless)? {
+            add_stock(conn, &pid, if is_refund { qty.abs() } else { -qty.abs() })?;
+        }
         changed = true;
     }
     if unknown.is_empty() {
@@ -1319,6 +1375,7 @@ mod tests {
                 input_qty: 1,
                 marking_code: Some("CODE-X".into()),
             }],
+            cafe: None,
         });
         assert!(matches!(res, Err(DbError::DuplicateMarking(_))));
         // a refund event frees the code
@@ -1513,7 +1570,7 @@ mod tests {
             payment_method: crate::db::sales::PaymentMethod::Cash, customer_name: String::new(),
             subtotal_uzs: 1, discount_uzs: 0, total_uzs: 1, paid_uzs: 1, change_uzs: 0, total_cost_uzs: 0,
             cash_uzs: 1, card_uzs: 0, debt_uzs: 0,
-            net_profit_uzs: 1, is_refund: false, created_at: now_iso(), items: vec![], kassa_no: 0,
+            net_profit_uzs: 1, is_refund: false, created_at: now_iso(), items: vec![], kassa_no: 0, cafe: None,
         };
         db.with_conn(|c| {
             let tx = c.transaction()?;
@@ -1627,7 +1684,7 @@ mod tests {
         a.set_setting(SETTING_KASSA_NO, "2").unwrap();
         let p = product(&a, "Fanta", "9100", 50);
         let shift = a.ensure_open_shift("Kassir", 0).unwrap();
-        a.complete_sale(CheckoutInput { split: None,
+        a.complete_sale(CheckoutInput { cafe: None, split: None,
             shift_id: shift.id.clone(),
             cashier_name: "Kassir".into(),
             payment_method: PaymentMethod::Debt,
@@ -1803,6 +1860,72 @@ mod tests {
         // Other event types of the own device are never recovered.
         let upsert = own_ev(4, "o-pu", "product_upsert", &p.id, json!({}));
         assert_eq!(db.apply_remote_event_mode(&upsert, "me", true).unwrap(), RemoteOutcome::Ignored);
+    }
+
+    #[test]
+    fn own_recipe_stock_adjust_is_recovered_once_when_its_sale_is_missing() {
+        let db = Database::open_in_memory().unwrap();
+        let meat = product(&db, "Gosht", "222", 1_000);
+        let adj = |sale_id: &str, reason: &str| {
+            json!({"id": "x", "product_id": meat.id, "barcode": "222", "delta_base": -300, "reason": reason, "sale_id": sale_id})
+        };
+
+        // Normal run: never applied.
+        let normal = own_ev(1, "ra-normal", "stock_adjust", &meat.id, adj("lost-sale", "retsept"));
+        assert_eq!(db.apply_remote_event(&normal, "me").unwrap(), RemoteOutcome::Ignored);
+        assert_eq!(stock(&db, &meat.id), 1_000);
+
+        // Recovery: the sale that wrote it is missing locally -> the deduction is restored, exactly once.
+        let lost = own_ev(2, "ra-lost", "stock_adjust", &meat.id, adj("lost-sale", "retsept"));
+        assert!(matches!(db.apply_remote_event_mode(&lost, "me", true).unwrap(), RemoteOutcome::Applied { .. }));
+        assert_eq!(stock(&db, &meat.id), 700);
+        assert_eq!(db.apply_remote_event_mode(&lost, "me", true).unwrap(), RemoteOutcome::Duplicate);
+        assert_eq!(stock(&db, &meat.id), 700);
+
+        // The sale exists locally (its deduction was written in the same transaction): left alone.
+        let shift = db.ensure_open_shift("T", 0).unwrap();
+        let sale = db
+            .complete_sale(crate::db::sales::CheckoutInput {
+                split: None,
+                shift_id: shift.id.clone(),
+                cashier_name: "T".into(),
+                payment_method: crate::db::sales::PaymentMethod::Cash,
+                customer_name: String::new(),
+                customer_phone: String::new(),
+                discount_uzs: 0,
+                paid_uzs: 0,
+                items: vec![crate::db::sales::CheckoutItemInput {
+                    product_id: meat.id.clone(),
+                    sold_as_pack: false,
+                    input_qty: 1,
+                    marking_code: None,
+                }],
+                cafe: None,
+            })
+            .unwrap();
+        assert_eq!(stock(&db, &meat.id), 699);
+        let present = own_ev(3, "ra-present", "stock_adjust", &meat.id, adj(&sale.id, "retsept"));
+        assert_eq!(db.apply_remote_event_mode(&present, "me", true).unwrap(), RemoteOutcome::Ignored);
+        // Manual corrections and adjusts without a sale id are never recovered.
+        let manual = own_ev(4, "ra-manual", "stock_adjust", &meat.id, adj("lost-sale", "Inventarizatsiya"));
+        assert_eq!(db.apply_remote_event_mode(&manual, "me", true).unwrap(), RemoteOutcome::Ignored);
+        let no_sale = own_ev(5, "ra-nosale", "stock_adjust", &meat.id, adj("", "retsept"));
+        assert_eq!(db.apply_remote_event_mode(&no_sale, "me", true).unwrap(), RemoteOutcome::Ignored);
+        assert_eq!(stock(&db, &meat.id), 699);
+    }
+
+    #[test]
+    fn pulled_sale_of_a_track_stock_zero_product_moves_stock_in_a_shop() {
+        let db = Database::open_in_memory().unwrap();
+        let p = product(&db, "Somsa", "333", 10);
+        db.set_track_stock(&p.id, false).unwrap();
+        // shop (no cafe features): track_stock alone means nothing, the stock moves like on the selling kassa
+        let sale = json!({"id": "ps1", "is_refund": false, "items": [{"product_id": p.id, "base_qty": 4}]});
+        db.apply_remote_event(&ev(1, "ps-1", "sale", sale), "me").unwrap();
+        assert_eq!(stock(&db, &p.id), 6);
+        let refund = json!({"id": "pr1", "is_refund": true, "items": [{"product_id": p.id, "base_qty": 4}]});
+        db.apply_remote_event(&ev(2, "ps-2", "sale", refund), "me").unwrap();
+        assert_eq!(stock(&db, &p.id), 10);
     }
 
     #[test]

@@ -33,7 +33,7 @@ fn product(db: &Database) -> String {
 }
 
 fn sell_cash(db: &Database, pid: &str, shift: &Shift, name: &str, qty: i64) -> sales::SaleRecord {
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { cafe: None,
         split: None,
         shift_id: shift.id.clone(),
         cashier_name: name.into(),
@@ -372,7 +372,7 @@ fn handover_accepted_on_the_phone_is_applied_once() {
 fn held_receipts_survive_and_block_closing_the_shift() {
     let (db, d, j) = setup();
     let sd = db.open_shift_for(&d.id, 1_000).unwrap();
-    let line = |id: &str, q: i64| super::staff::HeldLine { product_id: id.into(), sold_as_pack: false, qty: q, marking_code: None };
+    let line = |id: &str, q: i64| super::staff::HeldLine { product_id: id.into(), qty: q, ..Default::default() };
     db.save_held_carts(&sd.id, &[vec![line("a", 2)], vec![], vec![line("b", 1), line("c", 5)]]).unwrap();
     let back = db.load_held_carts(&sd.id).unwrap();
     assert_eq!(back.len(), 2, "empty receipts are not stored");
@@ -389,6 +389,44 @@ fn held_receipts_survive_and_block_closing_the_shift() {
     db.save_held_carts(&s2.id, &[vec![line("a", 1)]]).unwrap();
     db.save_held_carts(&s2.id, &[vec![]]).unwrap();
     assert!(db.close_shift_as(&s2.id, Some(0), &d.id).is_ok());
+}
+
+#[test]
+fn held_receipts_keep_cafe_notes_and_order_type_but_shop_json_is_unchanged() {
+    use super::staff::HeldLine;
+    // A shop line (no note, no order type) serializes exactly as before the cafe fields existed.
+    let shop = HeldLine { product_id: "a".into(), sold_as_pack: true, qty: 2, marking_code: None, ..Default::default() };
+    assert_eq!(
+        serde_json::to_string(&shop).unwrap(),
+        r#"{"product_id":"a","sold_as_pack":true,"qty":2,"marking_code":null}"#
+    );
+    // Files written by older builds still load.
+    let old: Vec<HeldLine> = serde_json::from_str(r#"[{"product_id":"a","sold_as_pack":false,"qty":1,"marking_code":null}]"#).unwrap();
+    assert_eq!(old[0].note, "");
+    assert_eq!(old[0].order_type, "");
+
+    // Cafe: per-line notes and the receipt's order type survive a save / load (an app restart).
+    let (db, d, _j) = setup();
+    let sd = db.open_shift_for(&d.id, 0).unwrap();
+    let noted = HeldLine { product_id: "l".into(), qty: 1, note: "piyozsiz".into(), order_type: "takeaway".into(), ..Default::default() };
+    let plain = HeldLine { product_id: "l".into(), qty: 1, ..Default::default() };
+    let cola = HeldLine { product_id: "c".into(), qty: 1, note: "muzsiz".into(), ..Default::default() };
+    db.save_held_carts(&sd.id, &[vec![noted.clone(), plain.clone()], vec![], vec![cola.clone()]]).unwrap();
+    let back = db.load_held_carts(&sd.id).unwrap();
+    assert_eq!(back, vec![vec![noted, plain], vec![cola]]);
+
+    // Delivery details ride on the first line of a delivery receipt (additive JSON key).
+    let delivery = crate::cafe::delivery::DeliveryInfo {
+        phone: "+998 90 123 45 67".into(),
+        address: "Chilonzor 9".into(),
+        fee_uzs: 10_000,
+        payment: "cod".into(),
+        ..Default::default()
+    };
+    let first = HeldLine { product_id: "l".into(), qty: 1, order_type: "delivery".into(), delivery: Some(delivery), ..Default::default() };
+    db.save_held_carts(&sd.id, &[vec![first.clone()]]).unwrap();
+    assert_eq!(db.load_held_carts(&sd.id).unwrap(), vec![vec![first]]);
+    assert!(!serde_json::to_string(&shop).unwrap().contains("delivery"), "no key without delivery");
 }
 
 #[test]
@@ -557,6 +595,7 @@ fn sell_with_discount(db: &Database, pid: &str, shift: &Shift, discount: i64) ->
         discount_uzs: discount,
         paid_uzs: 0,
         items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: 10, marking_code: None }],
+        cafe: None,
     })
 }
 

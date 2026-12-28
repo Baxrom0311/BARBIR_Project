@@ -1,0 +1,138 @@
+// Kafe / fast-food rejimi (V2): UI holati. Rust (`callbacks/cafe.rs`) to'ldiradi.
+// Do'kon rejimida (`business_type == "shop"`) hamma bayroqlar false: kassa ekrani o'zgarmaydi.
+
+// Chap ustundagi kategoriya tugmasi. `name` = "" -> "Hammasi".
+export struct CafeCategoryRow {
+    name: string,
+    label: string,
+    active: bool,
+    tint: color,
+}
+
+// Menyu plitkasi (rasmsiz): nom + narx, kategoriya rangi.
+export struct CafeTileRow {
+    product-id: string,
+    name: string,
+    price-text: string,
+    tint: color,
+    unavailable: bool,
+    // Stop-list: "TUGADI" (qo'lda) yoki "xomashyo tugadi" (texnik karta, avtomatik); "" = sotuvda.
+    stop-text: string,
+}
+
+// Bugungi buyurtma qatori. status-variant: 0 yashil, 1 sariq, 2 qizil, 3 ko'k (StatusBadge).
+export struct CafeOrderRow {
+    sale-id: string,
+    order-no: string,
+    time-text: string,
+    type-text: string,
+    lines-text: string,
+    total-text: string,
+    status-text: string,
+    status-variant: int,
+    // Tayyorlash holati (oshxona ekrani / tablo): 0 yo'q, 1 tayyorlanmoqda, 2 tayyor, 3 berildi.
+    prep: int,
+}
+
+// "Biznes turi va modullar" ro'yxatidagi bitta modul. soon = 2-bosqich ("Tez kunda", o'chiq).
+export struct CafeModuleRow {
+    key: string,
+    title: string,
+    detail: string,
+    on: bool,
+    soon: bool,
+}
+
+export global CafeState {
+    // CafeFeatures dan (faqat kafe/fast-food rejimida true bo'lishi mumkin)
+    in-out property <bool> active: false;
+    in-out property <bool> menu-grid: false;
+    in-out property <bool> order-types: false;
+    in-out property <bool> delivery: false;
+    in-out property <bool> item-notes: false;
+    in-out property <bool> order-numbers: false;
+
+    // Kassa: buyurtma turi, menyu, savat qatorlari izohlari, xizmat haqi
+    in-out property <string> order-type: "dine_in"; // dine_in | takeaway | delivery
+    in-out property <[CafeCategoryRow]> categories: [];
+    in-out property <[CafeTileRow]> tiles: [];
+    in-out property <[string]> line-notes: []; // savat qatorlariga parallel ("" = izoh yo'q)
+    in-out property <string> subtotal-text: "";
+    in-out property <string> service-label: "";
+    in-out property <string> service-text: ""; // "" = xizmat haqi qatori ko'rinmaydi
+    // Oshxona printeri oxirgi marta chek chiqarmadi: sarlavhada qizil belgi (keyingi muvaffaqiyatli chekkacha). "" = yo'q.
+    in-out property <string> kitchen-error: "";
+
+    // Ekrandagi chek (o'ng panel / to'liq oyna): faqat kafe sotuvida to'ldiriladi, do'kon chekida hammasi "".
+    in-out property <string> receipt-order: "";         // "BUYURTMA #12"
+    in-out property <string> receipt-order-type: "";    // "OLIB KETISH"
+    in-out property <string> receipt-service-label: ""; // "Xizmat haqi 10%"
+    in-out property <string> receipt-service-text: "";  // "1 500 so'm"; "" = qator ko'rinmaydi
+    callback reload-menu();
+    callback select-category(string);
+    callback tile-clicked(string);
+    callback set-order-type(string);
+
+    // Stop-list (modul `stop_list`): rejim yoqilganda plitkaga bosish taomni "TUGADI" qiladi / qaytaradi.
+    in-out property <bool> stop-list-enabled: false;
+    in-out property <bool> stop-mode: false;
+    callback toggle-stop(string);
+
+    // Taomga izoh oynasi
+    in-out property <bool> note-open: false;
+    in-out property <string> note-title: "";
+    in-out property <string> note-text: "";
+    callback open-note(int);
+    callback note-chip(string);
+    callback save-note();
+    callback cancel-note();
+
+    // Bugungi buyurtmalar
+    in-out property <bool> orders-open: false;
+    in-out property <[CafeOrderRow]> orders: [];
+    in-out property <string> orders-status: "";
+    callback open-orders();
+    callback reprint-kitchen(string);
+    // Oshxona ekrani / "Buyurtma tayyor" tablosi yoqilgan: ro'yxatda "Tayyor" / "Berildi" tugmasi (sale-id bilan).
+    in-out property <bool> prep-enabled: false;
+    callback prep-ready(string);
+    callback prep-served(string);
+
+    // Sozlash oynasi: ekran manzillari (modul yoqilganda ko'rinadi). Manzil 2 qatorda: asos + "?k=kalit".
+    in-out property <bool> screens-kds: false;
+    in-out property <bool> screens-board: false;
+    in-out property <string> kds-url: "";
+    in-out property <string> board-url: "";
+    in-out property <string> screens-key-kds: "";
+    in-out property <string> screens-key-board: "";
+    // QR of the full address (kalit bilan): planshet / televizor kamerasi bilan skanerlanadi.
+    in-out property <image> kds-qr;
+    in-out property <image> board-qr;
+    callback regen-screen-keys();
+    // Oshxona ekrani: shuncha daqiqadan keyin kartochka qizil bo'ladi (shu kassada saqlanadi, darhol). Hisobotlarda
+    // "kechikkan" ham shu chegara bilan sanaladi.
+    in-out property <int> kds-late-min: 15;
+    callback kds-late-step(int);
+
+    // Biznes turi va modullar
+    in-out property <bool> setup-open: false;
+    in-out property <bool> first-run: false;
+    in-out property <string> business-type: "shop"; // shop | fastfood | cafe
+    in-out property <[CafeModuleRow]> modules: [];
+    in-out property <string> kitchen-printer: "";
+    in-out property <int> kitchen-copies: 1;
+    // Oshxona printeri tili: "" = ESC/POS (standart), "tspl" = faqat TSPL tushunadigan printer.
+    in-out property <string> kitchen-printer-language: "";
+    in-out property <int> service-pct: 0;
+    in-out property <bool> service-dine-in-only: false;
+    // Fiskal "Xizmat haqi" qatorining MXIK kodi (sozlama `cafe_service_mxik`; 17 ta raqam yoki bo'sh).
+    in-out property <string> service-mxik: "";
+    in-out property <string> setup-status: "";
+    in-out property <bool> setup-status-error: false;
+    callback open-setup();
+    callback choose-preset(string);
+    callback toggle-module(string);
+    callback save-setup();
+    callback setup-later();
+    callback test-kitchen();
+}

@@ -36,7 +36,8 @@ func (a *API) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	section := strings.TrimSpace(q.Get("section"))
 	switch section {
-	case db.SectionProducts, db.SectionCustomers, db.SectionSuppliers, db.SectionSales, db.SectionShifts, db.SectionCashOps:
+	case db.SectionProducts, db.SectionCustomers, db.SectionSuppliers, db.SectionSales, db.SectionShifts, db.SectionCashOps,
+		db.SectionCafeConfig, db.SectionLoyalty:
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_section"})
 		return

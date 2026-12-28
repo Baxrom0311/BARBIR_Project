@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../../models/product.dart';
+import '../../models/shop_features.dart';
 import '../../models/sync_event.dart';
 import '../../models/warehouse_movement.dart';
 import 'sync_logic.dart';
@@ -371,6 +372,23 @@ class BariBizApiClient {
           ),
         )
         .toList();
+  }
+
+  /// Cafe mode profile from `GET /api/v1/shop/features`. Returns null when the server does not offer it
+  /// (old cloud, the kassa's Wi-Fi server: 404/501) or on any error: the caller keeps its cached value.
+  Future<ShopFeatures?> fetchShopFeatures() async {
+    try {
+      final resp = await client
+          .get(Uri.parse('$_cleanBase/api/v1/shop/features'), headers: _headers)
+          .timeout(const Duration(seconds: 5));
+      _captureLicense(resp);
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) return null;
+      return ShopFeatures.fromJson(decoded);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Ids the server accepted (see [pushSyncResult] for the rejected ones too).

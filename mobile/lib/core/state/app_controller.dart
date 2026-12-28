@@ -9,12 +9,14 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/product.dart';
+import '../../models/shop_features.dart';
 import '../../models/stocktake.dart';
 import '../../models/sync_event.dart';
 import '../../models/warehouse_movement.dart';
 import '../services/ai_api.dart';
 import '../services/analytics_api.dart';
 import '../services/api_client.dart';
+import '../services/cafe_stats_api.dart';
 import '../services/device_api.dart';
 import '../services/device_identity.dart';
 import '../app_navigator.dart';
@@ -23,6 +25,8 @@ import '../services/login_api.dart';
 import '../services/outbox_store.dart';
 import '../services/shifts_api.dart';
 import '../services/sync_logic.dart';
+import '../services/waiter_api.dart';
+import 'waiter_controller.dart';
 import '../utils/formatters.dart';
 import '../utils/intake_math.dart';
 import '../../models/receipt_draft.dart';
@@ -41,6 +45,7 @@ part 'app_controller_devices.dart';
 part 'app_controller_ai.dart';
 part 'app_controller_analytics.dart';
 part 'app_controller_shifts.dart';
+part 'app_controller_waiter.dart';
 
 // Storage keys / keystore settings (library-private so the part files can use them).
 const _kServerUrl = 'baribiz_server_url';
@@ -64,6 +69,7 @@ const _kFailedEvents = 'baribiz_failed_events';
 const _kRecentSuppliers = 'baribiz_recent_suppliers';
 const _kOutboxShop = 'baribiz_outbox_shop';
 const _kTrustedHosts = 'baribiz_trusted_hosts';
+const _kShopFeatures = 'baribiz_shop_features';
 const _kShopId = 'baribiz_shop_id';
 const _kPinFailures = 'baribiz_pin_failures';
 const _kPinRounds = 'baribiz_pin_rounds';
@@ -264,6 +270,15 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   String? connectedServerVersion;
 
   List<Product> products = [];
+
+  /// Cafe / fast-food profile of the paired shop (cached; a plain shop until the server says otherwise).
+  ShopFeatures shopFeatures = ShopFeatures.shop;
+
+  /// Fast-food or cafe: the "Qoldiqsiz (taom)" switch and the dish badges are shown.
+  bool get isCafeMode => shopFeatures.isCafe;
+
+  /// Last time the feature profile was asked from the server (throttles the 4 s timer cycles).
+  DateTime? _featuresCheckedAt;
   List<WarehouseMovement> movements = [];
   List<PendingOutboxEvent> outbox = [];
   StocktakeDraft? stocktake;
@@ -347,13 +362,18 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     return 'Bulut (${host.isEmpty ? 'pos.baribiz.uz' : host})$ver';
   }
 
+  // Cafe dishes carry no stock value.
   int get warehouseCostValue => products.fold(
     0,
-    (s, p) => s + (p.stockQty > 0 ? p.valueOf(p.stockQty, p.costPrice) : 0),
+    (s, p) =>
+        s +
+        (p.trackStock && p.stockQty > 0 ? p.valueOf(p.stockQty, p.costPrice) : 0),
   );
   int get warehouseSaleValue => products.fold(
     0,
-    (s, p) => s + (p.stockQty > 0 ? p.valueOf(p.stockQty, p.salePrice) : 0),
+    (s, p) =>
+        s +
+        (p.trackStock && p.stockQty > 0 ? p.valueOf(p.stockQty, p.salePrice) : 0),
   );
   int get warehouseProjectedProfit => warehouseSaleValue - warehouseCostValue;
 
@@ -434,6 +454,8 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     recentSuppliers = [];
     await _prefs?.remove(_kRecentSuppliers);
     stocktake = null;
+    _featuresCheckedAt = null;
+    await _setShopFeatures(ShopFeatures.shop);
     await _persistFailedEvents();
     await _persistStocktake();
     await _persistCatalog();
@@ -507,6 +529,17 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('BariBiz: skipped $skippedCorruptEntries corrupt local entries');
     }
 
+    final rawFeatures = _prefs?.getString(_kShopFeatures);
+    shopFeatures = ShopFeatures.shop;
+    if (rawFeatures != null && rawFeatures.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawFeatures);
+        if (decoded is Map<String, dynamic>) {
+          shopFeatures = ShopFeatures.fromJson(decoded);
+        }
+      } catch (_) {}
+    }
+
     final rawStocktake = _prefs?.getString(_kStocktake);
     if (rawStocktake != null && rawStocktake.isNotEmpty) {
       try {
@@ -551,6 +584,11 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       _kCatalog,
       jsonEncode(products.map((p) => p.toJson()).toList()),
     );
+  }
+
+  Future<void> _setShopFeatures(ShopFeatures f) async {
+    shopFeatures = f;
+    await _prefs?.setString(_kShopFeatures, jsonEncode(f.toJson()));
   }
 
   Future<void> _persistFailedEvents() async {

@@ -264,6 +264,19 @@ impl Database {
             let tx = conn.transaction()?;
             tx.execute_batch(
                 "
+                DELETE FROM cafe_order_lines;
+                DELETE FROM cafe_orders;
+                DELETE FROM cafe_product_modifier_groups;
+                DELETE FROM cafe_modifier_options;
+                DELETE FROM cafe_modifier_groups;
+                DELETE FROM cafe_menu_items;
+                DELETE FROM cafe_recipes;
+                DELETE FROM cafe_recipe_usage;
+                DELETE FROM cafe_config_versions;
+                DELETE FROM cafe_waiter_requests;
+                DELETE FROM cafe_open_order_lines;
+                DELETE FROM cafe_open_orders;
+                DELETE FROM cafe_prep_tickets;
                 DELETE FROM sale_items;
                 DELETE FROM sold_markings;
                 DELETE FROM remote_markings;

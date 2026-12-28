@@ -227,7 +227,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final ok = await confirmFinishStocktake(
       context,
       draft,
-      totalProducts: _c.products.length,
+      totalProducts: stockTrackedProducts(_c.products).length,
     );
     if (!ok || !mounted) return;
     setState(() => _busy = true);
@@ -317,7 +317,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final query = _search.text.trim().toLowerCase();
     final matches = query.isEmpty
         ? const <Product>[]
-        : _c.products.where((p) => p.matchesQuery(query)).take(30).toList();
+        : stockTrackedProducts(
+            _c.products,
+          ).where((p) => p.matchesQuery(query)).take(30).toList();
 
     return Column(
       children: [

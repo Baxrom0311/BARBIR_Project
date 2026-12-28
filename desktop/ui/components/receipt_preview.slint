@@ -1,5 +1,6 @@
 import { Theme, ReceiptLineRow } from "../theme.slint";
 import { Icon } from "icons.slint";
+import { CafeState } from "../cafe/cafe_state.slint";
 
 /// Standard 80mm Uzbekistan Retail Thermal Receipt Paper (matches exact Xprinter ESC/POS output)
 export component ReceiptPaper inherits Rectangle {
@@ -18,6 +19,11 @@ export component ReceiptPaper inherits Rectangle {
     in property <string> change-text: "";
     in property <bool> is-refund: false;
     in property <bool> compact: false;
+    // Kafe sotuvi (hardware/printer.rs dagi chek bilan bir xil); do'kon chekida "" -> qatorlar ko'rinmaydi.
+    in property <string> order-text: "";
+    in property <string> order-type-text: "";
+    in property <string> service-label: "";
+    in property <string> service-text: "";
 
     background: #FFFFFF;
     border-radius: 4px;
@@ -66,6 +72,20 @@ export component ReceiptPaper inherits Rectangle {
             text: root.receipt-title;
             color: root.is-refund ? #DC2626 : #0F172A;
             font-size: root.compact ? 10.5px : 13px;
+            font-weight: 800;
+            horizontal-alignment: center;
+        }
+        if root.order-text != "": Text {
+            text: root.order-text;
+            color: #0F172A;
+            font-size: root.compact ? 15px : 22px;
+            font-weight: 900;
+            horizontal-alignment: center;
+        }
+        if root.order-type-text != "": Text {
+            text: root.order-type-text;
+            color: #0F172A;
+            font-size: root.compact ? 10px : 12px;
             font-weight: 800;
             horizontal-alignment: center;
         }
@@ -130,6 +150,13 @@ export component ReceiptPaper inherits Rectangle {
                 font-weight: 600;
                 overflow: elide;
             }
+            // Cafe combo: components under the one priced line, unpriced (hardware/printer.rs).
+            for comp in item.components: Text {
+                text: comp;
+                color: #475569;
+                font-size: root.compact ? 9px : 11px;
+                overflow: elide;
+            }
         }
 
         Text {
@@ -141,7 +168,7 @@ export component ReceiptPaper inherits Rectangle {
         }
 
         // Totals Block
-        if root.discount-text != "": HorizontalLayout {
+        if root.discount-text != "" || root.service-text != "": HorizontalLayout {
             alignment: space-between;
             Text { text: "Oraliq jami:"; color: #64748B; font-size: root.compact ? 9px : 11px; }
             Text { text: root.subtotal-text; color: #0F172A; font-size: root.compact ? 9px : 11px; font-weight: 600; }
@@ -150,6 +177,11 @@ export component ReceiptPaper inherits Rectangle {
             alignment: space-between;
             Text { text: "Chegirma:"; color: #059669; font-size: root.compact ? 9px : 11px; font-weight: 700; }
             Text { text: root.discount-text; color: #059669; font-size: root.compact ? 9px : 11px; font-weight: 700; }
+        }
+        if root.service-text != "": HorizontalLayout {
+            alignment: space-between;
+            Text { text: root.service-label + ":"; color: #64748B; font-size: root.compact ? 9px : 11px; }
+            Text { text: root.service-text; color: #0F172A; font-size: root.compact ? 9px : 11px; font-weight: 600; }
         }
 
         HorizontalLayout {
@@ -385,6 +417,10 @@ export component ReceiptPrintDock inherits Rectangle {
                     paid-text: root.paid-text;
                     change-text: root.change-text;
                     is-refund: root.is-refund;
+                    order-text: CafeState.receipt-order;
+                    order-type-text: CafeState.receipt-order-type;
+                    service-label: CafeState.receipt-service-label;
+                    service-text: CafeState.receipt-service-text;
                     compact: true;
 
                     TouchArea {
@@ -524,6 +560,10 @@ export component ReceiptFullModal inherits Rectangle {
                         paid-text: root.paid-text;
                         change-text: root.change-text;
                         is-refund: root.is-refund;
+                        order-text: CafeState.receipt-order;
+                        order-type-text: CafeState.receipt-order-type;
+                        service-label: CafeState.receipt-service-label;
+                        service-text: CafeState.receipt-service-text;
                         compact: false;
                     }
                 }

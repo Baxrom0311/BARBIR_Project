@@ -1,0 +1,447 @@
+// Kombo to'plamlar (4-bosqich): kassadagi tarkib tanlash oynasi va Ombor mahsulot formasidagi "Kombo tarkibi"
+// muharriri. Rust: `callbacks/cafe_combos.rs`, DB: `cafe/combos.rs`. Do'kon rejimida hech narsa ko'rinmaydi.
+import { Theme } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { Th, FieldInput, ChipBtn } from "../components/ombor_form.slint";
+
+// Tanlov oynasidagi variant. index = bo'limdagi asl tartib raqami (0 = standart).
+export struct CafeComboOptionRow {
+    index: int,
+    name: string,
+    price-text: string,
+    selected: bool,
+    available: bool,
+}
+
+// Tanlov oynasidagi bo'lim. rows = variantlar qatorlari soni (3 tadan).
+export struct CafeComboSlotRow {
+    name: string,
+    hint: string,
+    rows: int,
+    options: [CafeComboOptionRow],
+}
+
+// Muharrir: bo'limdagi taom (birinchisi standart).
+export struct CafeComboEditChoice {
+    name: string,
+    detail: string,
+    surcharge: string,
+    is-default: bool,
+}
+
+// Muharrir: bo'lim kartasi. height-px Rust hisoblaydi.
+export struct CafeComboEditSlot {
+    name: string,
+    qty: int,
+    height-px: int,
+    targeted: bool,
+    choices: [CafeComboEditChoice],
+}
+
+export struct CafeComboPickRow {
+    product-id: string,
+    name: string,
+    detail: string,
+}
+
+export global CafeCombo {
+    // Kassa: tanlov oynasi
+    in-out property <bool> popup-open: false;
+    in-out property <string> popup-title: "";
+    in-out property <string> popup-total: "";
+    in-out property <string> popup-error: "";
+    in-out property <[CafeComboSlotRow]> slots: [];
+    in-out property <int> popup-body-px: 0;
+    callback pick(int, int); // bo'lim indeksi, variant (asl) indeksi
+    callback confirm();
+    callback cancel();
+
+    // Mahsulot formasi: "Kombo tarkibi" tugmasi (kafe + "Kombo to'plamlar" moduli)
+    in-out property <bool> enabled: false;
+    in-out property <string> product-id: "";
+    in-out property <bool> editor-open: false;
+    in-out property <string> dish-name;
+    in-out property <string> price-text;
+    in-out property <[CafeComboEditSlot]> edit-slots: [];
+    in-out property <int> edit-body-px: 0;
+    in-out property <int> target: -1;
+    in-out property <string> target-text;
+    in-out property <string> query;
+    in-out property <[CafeComboPickRow]> picks: [];
+    in-out property <string> status;
+    in-out property <bool> status-error: false;
+    callback open-editor();
+    callback close-editor();
+    callback save();
+    callback search(string);
+    callback add-pick(string);
+    callback set-target(int);
+    callback remove-slot(int);
+    callback slot-qty(int, int); // bo'lim, +1 / -1
+    callback slot-name-edited(int, string);
+    callback surcharge-edited(int, int, string); // bo'lim, taom, matn
+    callback remove-choice(int, int);
+}
+
+// Kassa: almashtiriladigan bo'limi bor kombo plitkasi bosilganda. Har bo'limda bitta tanlov (radio).
+export component CafeComboPopup inherits Rectangle {
+    background: #131B268C;
+    TouchArea { clicked => { CafeCombo.cancel(); } }
+
+    Rectangle {
+        width: Math.min(660px, parent.width - 32px);
+        height: Math.min(620px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #131B2659;
+        clip: true;
+        TouchArea { }
+
+        VerticalLayout {
+            HorizontalLayout {
+                height: 68px;
+                padding-left: 20px;
+                padding-right: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: CafeCombo.popup-title; font-size: 18px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                    Text { text: "Kombo tarkibini tanlang"; font-size: 12px; color: Theme.k-muted; }
+                }
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 24px;
+                    background: Theme.k-field-bg;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeCombo.cancel(); } }
+                    Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.k-border-soft; }
+
+            Flickable {
+                vertical-stretch: 1;
+                viewport-height: CafeCombo.popup-body-px * 1px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 14px;
+                    alignment: start;
+                    for g[gi] in CafeCombo.slots: VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            height: 24px;
+                            spacing: 10px;
+                            Text { text: g.name; font-size: 15px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                            Text { horizontal-stretch: 1; text: g.hint; font-size: 12px; color: Theme.k-muted; vertical-alignment: center; overflow: elide; }
+                        }
+                        Rectangle {
+                            height: g.rows * 64px;
+                            for o[oi] in g.options: Rectangle {
+                                x: mod(oi, 3) * ((parent.width - 16px) / 3 + 8px);
+                                y: floor(oi / 3) * 64px;
+                                width: (parent.width - 16px) / 3;
+                                height: 56px;
+                                border-radius: 12px;
+                                background: o.selected ? Theme.k-green : (opt-ta.pressed ? Theme.k-green-soft : Theme.k-key-bg);
+                                border-width: 1.5px;
+                                border-color: o.selected ? Theme.k-green : Theme.k-border;
+                                opacity: o.available || o.selected ? 1.0 : 0.45;
+                                opt-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    enabled: o.available || o.selected;
+                                    clicked => { CafeCombo.pick(gi, o.index); }
+                                }
+                                VerticalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 8px;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: o.name; font-size: 14px; font-weight: 700; color: o.selected ? #FFFFFF : Theme.k-text; overflow: elide; }
+                                    Text {
+                                        text: o.available || o.selected ? o.price-text : "Tugagan";
+                                        font-size: 13px;
+                                        font-weight: 800;
+                                        color: o.selected ? #FFFFFF : (o.available ? (Theme.dark-mode ? #34D399 : #047857) : Theme.danger);
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.k-border-soft; }
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                if CafeCombo.popup-error != "": Text {
+                    text: CafeCombo.popup-error;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    height: 56px;
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 14px;
+                        background: Theme.k-key-bg;
+                        border-width: 1.5px;
+                        border-color: Theme.k-border;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeCombo.cancel(); } }
+                        Text { text: "Bekor"; font-size: 16px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 2;
+                        border-radius: 14px;
+                        background: add-ta.pressed ? #065F46 : Theme.k-green;
+                        add-ta := TouchArea { mouse-cursor: pointer; clicked => { CafeCombo.confirm(); } }
+                        Text {
+                            width: parent.width - 16px;
+                            x: 8px;
+                            height: parent.height;
+                            text: CafeCombo.popup-total;
+                            font-size: 16px;
+                            font-weight: 800;
+                            color: #FFFFFF;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SquareBtn inherits Rectangle {
+    in property <string> icon: "";
+    in property <color> icon-color: Theme.k-text;
+    callback clicked();
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: Theme.k-border;
+    in property <string> label;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if root.icon != "": Icon { name: root.icon; size: 22px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: root.icon-color; }
+    if root.icon == "": Text { text: root.label; font-size: 20px; font-weight: 800; color: root.icon-color; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// "Kombo tarkibi" muharriri: chapda bo'limlar (standart taom + almashtirishlar, qo'shimcha narx), o'ngda qidiruv.
+export component CafeComboEditor inherits Rectangle {
+    background: #00000080;
+    TouchArea { }
+
+    Rectangle {
+        width: Math.min(900px, parent.width - 24px);
+        height: parent.height - 24px;
+        x: (parent.width - self.width) / 2;
+        y: 12px;
+        border-radius: 16px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        clip: true;
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                height: 48px;
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Kombo tarkibi"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                    Text { text: CafeCombo.dish-name + " · " + CafeCombo.price-text; font-size: 13px; color: Theme.k-muted; overflow: elide; }
+                }
+                Rectangle {
+                    width: 112px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: Theme.k-key-bg;
+                    border-width: 1.5px;
+                    border-color: Theme.k-border;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeCombo.close-editor(); } }
+                    Text { text: "Yopish"; font-size: 14px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Rectangle {
+                    width: 128px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: Theme.ombor-accent;
+                    TouchArea { mouse-cursor: pointer; clicked => { CafeCombo.save(); } }
+                    Text { text: "Saqlash"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+            Text {
+                text: "Har bo'lim: standart taom va (ixtiyoriy) almashtirishlar. Almashtirishning qo'shimcha narxi kombo narxiga qo'shiladi (masalan katta ichimlik +3 000). Chekda kombo bitta narxli qator, tarkibi ostida narxsiz.";
+                font-size: 12px;
+                color: Theme.k-muted;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        height: 40px;
+                        spacing: 8px;
+                        Th { horizontal-stretch: 1; text: "BO'LIMLAR · " + CafeCombo.edit-slots.length; vertical-alignment: center; }
+                        ChipBtn { label: "+ Yangi bo'lim"; on: CafeCombo.target < 0; clicked => { CafeCombo.set-target(-1); } }
+                    }
+
+                    if CafeCombo.edit-slots.length == 0: Text {
+                        vertical-stretch: 1;
+                        text: "Hali bo'lim yo'q — o'ngdagi ro'yxatdan taom tanlang (masalan: Burger, Kartoshka fri, Cola)";
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: Theme.k-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    if CafeCombo.edit-slots.length > 0: Flickable {
+                        vertical-stretch: 1;
+                        viewport-height: CafeCombo.edit-body-px * 1px;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 10px;
+                            for s[si] in CafeCombo.edit-slots: Rectangle {
+                                height: s.height-px * 1px;
+                                border-radius: 12px;
+                                background: Theme.k-field-bg;
+                                border-width: s.targeted ? 2.5px : 1.5px;
+                                border-color: s.targeted ? Theme.ombor-accent : Theme.k-border-soft;
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        height: 44px;
+                                        spacing: 6px;
+                                        Text { text: (si + 1) + "."; width: 24px; font-size: 15px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                                        FieldInput {
+                                            horizontal-stretch: 1;
+                                            text: s.name;
+                                            placeholder: "Bo'lim nomi (ixtiyoriy)";
+                                            edited(t) => { CafeCombo.slot-name-edited(si, t); }
+                                        }
+                                        SquareBtn { label: "−"; clicked => { CafeCombo.slot-qty(si, -1); } }
+                                        Text { width: 44px; text: s.qty + " ta"; font-size: 15px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                                        SquareBtn { label: "+"; clicked => { CafeCombo.slot-qty(si, 1); } }
+                                        SquareBtn { icon: "delete"; icon-color: #B91C1C; clicked => { CafeCombo.remove-slot(si); } }
+                                    }
+                                    for c[ci] in s.choices: HorizontalLayout {
+                                        height: 48px;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 1px;
+                                            Text { text: (c.is-default ? "● " : "↔ ") + c.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                            Text { text: c.detail; font-size: 11px; color: Theme.k-muted; overflow: elide; }
+                                        }
+                                        if !c.is-default: Text { text: "+"; font-size: 15px; font-weight: 800; color: Theme.k-muted; vertical-alignment: center; }
+                                        if !c.is-default: FieldInput {
+                                            width: 110px;
+                                            text: c.surcharge;
+                                            placeholder: "0";
+                                            input-type: InputType.number;
+                                            select-on-focus: true;
+                                            edited(t) => { CafeCombo.surcharge-edited(si, ci, t); }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SquareBtn { icon: "close"; icon-color: #B91C1C; clicked => { CafeCombo.remove-choice(si, ci); } }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        height: 44px;
+                                        alignment: start;
+                                        ChipBtn {
+                                            label: s.targeted ? "Almashtirish: o'ngdan tanlang" : "+ Almashtirish qo'shish";
+                                            on: s.targeted;
+                                            clicked => { CafeCombo.set-target(si); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    width: 290px;
+                    spacing: 8px;
+                    Th { text: "TAOM QO'SHISH"; }
+                    Text { text: CafeCombo.target-text; font-size: 12px; font-weight: 700; color: Theme.ombor-accent; wrap: word-wrap; }
+                    FieldInput {
+                        text <=> CafeCombo.query;
+                        placeholder: "Nomi yoki shtrix-kod";
+                        edited(t) => { CafeCombo.search(t); }
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        viewport-height: CafeCombo.picks.length * 52px;
+                        VerticalLayout {
+                            alignment: start;
+                            for p in CafeCombo.picks: Rectangle {
+                                height: 52px;
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                                TouchArea { mouse-cursor: pointer; clicked => { CafeCombo.add-pick(p.product-id); } }
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: p.name; font-size: 13px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                        Text { text: p.detail; font-size: 11px; color: Theme.k-muted; overflow: elide; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon { name: "add_circle"; size: 24px; icon-color: Theme.ombor-accent; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if CafeCombo.status != "": Text {
+                text: CafeCombo.status;
+                font-size: 12px;
+                font-weight: 700;
+                color: CafeCombo.status-error ? #B91C1C : (Theme.dark-mode ? #4ADE80 : #166534);
+                wrap: word-wrap;
+            }
+        }
+    }
+}

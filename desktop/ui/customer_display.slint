@@ -1,0 +1,17 @@
+// "Mijoz ekrani" (customer-facing display) settings: Ombor -> Sozlamalar -> Kassa va printer.
+// Driven by src/callbacks/customer_display.rs; the page itself is served by src/sync/local_http/customer_display.rs.
+export global CustomerDisplay {
+    in-out property <bool> enabled: false;
+    // true = white background on the customer screen (default: black, high contrast)
+    in-out property <bool> light: false;
+    // full address with the key: http://192.168.1.10:8080/display?k=...
+    in-out property <string> url: "";
+    in-out property <image> qr;
+    in-out property <string> promo: "";
+    in-out property <string> status: "";
+    in-out property <bool> status-error: false;
+    callback toggle();
+    callback toggle-light();
+    callback regen-key();
+    callback save-promo();
+}

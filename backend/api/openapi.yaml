@@ -130,6 +130,118 @@ paths:
           description: QR generation failed (plain text).
           content:
             text/plain: {schema: {type: string}}
+  /menu/{token}:
+    get:
+      tags: [Service]
+      summary: Public QR menu (HTML, or JSON with a `.json` suffix)
+      description: |
+        Read-only guest menu of a fast-food / cafe shop, opened by scanning the QR code the kassa prints
+        (cafe module `qr_menu`). No auth: `token` is the random per-shop key the kassa syncs as the `cafe_config`
+        entity kind `qr_menu` (key `menu`, data `{token, title}`); rotating it on the kassa invalidates old QR codes.
+        `/menu/{token}` answers a small self-contained HTML page (no scripts, no external resources, light/dark by
+        `prefers-color-scheme`); `/menu/{token}.json` answers the same menu as JSON. Shows only active, priced products
+        that are visible in the menu, by category; stop-listed dishes have `available: false` ("Hozir yo'q"). Never
+        contains cost prices, stock, suppliers or ids. `Cache-Control: public, max-age=60`; the server also caches each
+        page for 30 s and limits cache misses to 60 per client IP and minute.
+        A table card (cafe module `qr_call`) adds `?t={ref}`: `ref` = first 10 hex characters of
+        sha256("qrt1:" + token + ":" + table_id). A ref of an active table shows "Stol: <name>" (`table` in JSON) and,
+        with `qr_call` on, the guest call form (`calls: true`); an unknown ref shows the plain menu.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: 22..64 characters of A-Z a-z 0-9 _ -, optionally followed by `.json`.
+          schema: {type: string}
+        - name: t
+          in: query
+          required: false
+          description: Table ref (10 lowercase hex characters) from a per-table QR card.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The menu.
+          content:
+            text/html: {schema: {type: string}}
+            application/json:
+              schema:
+                type: object
+                properties:
+                  title: {type: string}
+                  table: {type: string, description: "Label of the scanned table (only with a valid `t`)"}
+                  calls: {type: boolean, description: "The page offers the guest call buttons"}
+                  categories:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              name: {type: string}
+                              price_uzs: {type: integer, format: int64}
+                              unit: {type: string, description: "kg | litr | metr; absent for pieces"}
+                              available: {type: boolean}
+                              description: {type: string, description: "A combo's default components"}
+        "404":
+          description: Unknown or rotated token, or the shop switched the QR menu off / is not a cafe (Uzbek HTML page or JSON error).
+          content:
+            text/html: {schema: {type: string}}
+        "429":
+          description: Too many cache misses from this IP (Retry-After 60).
+          content:
+            text/html: {schema: {type: string}}
+        "503":
+          description: Database unavailable.
+          content:
+            text/html: {schema: {type: string}}
+  /menu/{token}/call:
+    post:
+      tags: [Service]
+      summary: Guest call from a table QR card ("Ofitsiantni chaqirish" / "Hisobni so'rash")
+      description: |
+        Plain HTML form post (no JS) from the table menu page (cafe module `qr_call`). Accepted only for a live token of
+        a cafe / fast-food shop with `qr_menu` AND `qr_call` on, and a ref of one of its ACTIVE tables. One call per
+        table and kind per 60 s, and while a call of that table and kind is still live (not acknowledged, < 15 min)
+        a repeat is folded into it (the guest still sees the confirmation, "allaqachon yuborilgan"). At most 200 live
+        calls per shop; 20 posts per client IP per 10 minutes. Answers an Uzbek HTML page, `Cache-Control: no-store`.
+      security: []
+      parameters:
+        - {name: token, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [t, kind]
+              properties:
+                t: {type: string, description: Table ref (10 lowercase hex characters)}
+                kind: {type: string, enum: [waiter, bill]}
+      responses:
+        "200":
+          description: "\"Chaqiruv yuborildi\" page (new call or folded into the live one)."
+          content:
+            text/html: {schema: {type: string}}
+        "400":
+          description: Malformed token, ref or kind.
+          content:
+            text/html: {schema: {type: string}}
+        "404":
+          description: Unknown / rotated token, unknown or removed table, or the module is off.
+          content:
+            text/html: {schema: {type: string}}
+        "429":
+          description: Too many calls from this IP (Retry-After 600).
+          content:
+            text/html: {schema: {type: string}}
+        "503":
+          description: Database unavailable.
+          content:
+            text/html: {schema: {type: string}}
   /api/v1/pairing:
     get:
       tags: [Sync]
@@ -256,7 +368,7 @@ paths:
         - name: section
           in: query
           required: true
-          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops]}
+          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops, cafe_config, loyalty]}
         - name: kassa_no
           in: query
           description: Required for `sales`, `shifts` and `cash_ops` (0..999).
@@ -714,6 +826,148 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "501": {$ref: "#/components/responses/ShiftsNotPostgres"}
+  /api/v1/shop/features:
+    get:
+      tags: [Sync]
+      summary: The shop's feature profile (cafe / fast-food mode)
+      description: |
+        The desktop `CafeFeatures` JSON as last stored (`business_type` shop|fastfood|cafe plus module switches).
+        Never set = `features: {}` and `updated_at: ""` (treat as `business_type: shop`).
+      responses:
+        "200":
+          description: Stored profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopFeatures"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+    put:
+      tags: [Sync]
+      summary: Replace the shop's feature profile
+      description: |
+        Body is the feature object itself (at most 16 KiB). Unknown keys are kept. Applied as a `cafe_features` sync event,
+        so kassas and phones receive it through `GET /sync/pull`. Last write wins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                business_type: {type: string, enum: [shop, fastfood, cafe]}
+              additionalProperties: true
+      responses:
+        "200":
+          description: The stored profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopFeatures"}
+        "400":
+          description: "`invalid_features` (not a JSON object, or an unknown business_type)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "413":
+          description: "`features_too_large`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /api/v1/cafe/stats:
+    get:
+      tags: [Dashboard]
+      summary: Cafe / fast-food analytics of a date range
+      description: |
+        Cafe orders whose `order_day` (Asia/Tashkent) is in `from..to`, both days included, at most 92 days.
+        Missing `to` = today, missing `from` = `to`. A refund sale is never an order; refunds linked by `refund_of_sale_id`
+        are netted out (an order refunded in full is left out, a partly refunded one counts net of the refund; refunds from
+        kassas that do not send the link cannot be matched). A plain shop gets zeros.
+        Money is whole so'm. `hourly` always has 24 entries (orders per local hour); `top_dishes` keeps the 10 most sold.
+      parameters:
+        - {name: from, in: query, required: false, schema: {type: string, format: date}, example: "2026-12-20"}
+        - {name: to, in: query, required: false, schema: {type: string, format: date}, example: "2026-12-26"}
+      responses:
+        "200":
+          description: Stats.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CafePeriodStats"}
+        "400":
+          description: "`invalid_date` (not YYYY-MM-DD), `invalid_range` (from after to) or `range_too_long` (over 92 days)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /api/v1/loyalty/{phone}:
+    get:
+      tags: [Dashboard]
+      summary: Cafe loyalty (cashback) balance of a customer phone
+      description: |
+        Sum of the shop's `loyalty_entry` lines for the phone and the 20 newest lines (newest first). The phone may be
+        written as `901234567`, `+998901234567` or `+998 90 123 45 67` (URL-encoded); it is normalized to the last form.
+        An unknown phone is balance 0 with no entries. Balances only include entries the kassas already pushed.
+      parameters:
+        - {name: phone, in: path, required: true, schema: {type: string}, example: "+998901234567"}
+      responses:
+        "200":
+          description: Balance.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LoyaltyBalance"}
+        "400":
+          description: "`invalid_phone`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /api/v1/cafe/calls:
+    get:
+      tags: [Sync]
+      summary: Live guest calls of the shop (table QR cards)
+      description: |
+        Calls guests made from table QR cards (`POST /menu/{token}/call`) that no kassa / phone acknowledged yet and
+        that are younger than 15 minutes, oldest first (max 200). Polled by the kassa every ~10 s while the cafe module
+        `qr_call` is on. Never contains client IPs or table ids (only the opaque `table_ref` and the label).
+      responses:
+        "200":
+          description: Live calls.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/QRCallsResponse"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`qr_calls_unsupported` (store without guest calls)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/cafe/calls/ack:
+    post:
+      tags: [Sync]
+      summary: Acknowledge guest calls ("OK" on the kassa or the waiter phone)
+      description: Idempotent. Unknown, foreign-shop and already acknowledged ids are ignored. At most 100 ids are used.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, items: {type: string}}
+      responses:
+        "200":
+          description: How many calls changed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  acked: {type: integer}
+        "400":
+          description: Invalid JSON.
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /api/v1/dashboard/today:
     get:
       tags: [Dashboard]
@@ -2256,6 +2510,21 @@ components:
       content:
         application/json: {schema: {$ref: "#/components/schemas/Error"}}
   schemas:
+    QRCall:
+      type: object
+      properties:
+        id: {type: string}
+        table_ref: {type: string, description: Opaque per-table ref (same as the `t` of the table card)}
+        table_label: {type: string}
+        kind: {type: string, enum: [waiter, bill]}
+        created_at: {type: string, format: date-time}
+    QRCallsResponse:
+      type: object
+      properties:
+        calls:
+          type: array
+          items: {$ref: "#/components/schemas/QRCall"}
+        server_time: {type: string, format: date-time}
     ProductAnalysis:
       type: object
       properties:
@@ -2462,9 +2731,14 @@ components:
         - `inventory_audit`: InventoryAuditRecord with `items`.
         - `stock_adjust`: StockAdjustRecord, a signed correction `stock += delta_base`.
         - `customer_debt_tx`, `supplier_tx`: accepted and logged for pull, no server-side effect.
+        - `cafe_config`: {kind: menu_item|modifier_group|dish_modifiers|recipe|table|stop|combo|qr_menu|courier, key (1..100 chars), data: object (<= 64 KiB) | null (deleted), updated_at: RFC 3339}. Last writer wins per (shop, kind, key); a stale entity is accepted but not relayed.
+        - `cafe_kitchen_status`: {order_id, sale_id (optional), kitchen_status: pending|printed|failed|skipped, updated_at: RFC 3339}. The kitchen ticket result of a cafe order, sent after its sale. Last writer wins per order; an unknown order or a stale status is accepted but changes nothing and is not relayed.
+        - `cafe_delivery_status`: {sale_id (1..100 chars), order_id (optional), status: on_way|delivered|cancelled, courier, updated_at: RFC 3339}. A delivery order's courier / delivered / cancelled status (own couriers). Merge rule per order (independent of arrival order): cancelled > delivered > on_way > cooking regardless of the stamps (cancelled is final); within one status the newer updated_at wins, an equal stamp goes to the greater courier; stored on cafe_orders (delivery_status, delivery_courier, delivery_status_at, delivered_at). An unknown / non-delivery order or a losing status is accepted but changes nothing and is not relayed.
+        - `loyalty_entry`: LoyaltyEntry. One append-only cafe loyalty (cashback) ledger line; `delta` > 0 for `earn`, < 0 for `spend`, != 0 for `refund_reversal`; the phone is normalized to `+998 90 123 45 67`. Idempotent by `id` and by (`sale_id`, `kind`, `phone`): a replay is accepted but not relayed again.
+        - `cafe_prep_time`: {ticket_id (1..100 chars), order_ref, sale_id ("" for an unpaid table round), order_no, order_type, station ("" = no kitchen stations / mixed ticket), items, sent_at, ready_at: RFC 3339, prep_sec (clamped 0..86400), late_after_sec (<= 0 = 900)}. Kitchen preparation time of one kitchen-screen ticket marked ready (KDS module only). The newest `ready_at` per ticket wins; read by the Telegram /kafe report, never relayed. Servers older than this event accept it as an unknown type (stored, relayed, no projection).
 
         Stock only moves through events and is never clamped (may go negative).
-      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx]
+      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config, cafe_kitchen_status, cafe_delivery_status, loyalty_entry, cafe_prep_time]
     OutboxEvent:
       type: object
       required: [id, event_type, payload]
@@ -2529,9 +2803,13 @@ components:
           type: array
           description: |
             products: product_upsert payload plus `stock_qty` (the server's current stock).
-            sales: `sale` payload (SaleRecord with `kassa_no` and `items`).
+            sales: `sale` payload (SaleRecord with `kassa_no` and `items`; `cafe` on cafe sales and `refund_of_sale_id` on linked refunds, both absent otherwise).
             shifts: `shift_close` payload (Shift) plus `kassa_no`, `handover_at`, `handover_by`.
             cash_ops: `cash_op` payload (CashOp) of the shifts of the kassa.
+            cafe_config: `cafe_config` payloads {kind, key, data|null, updated_at} (current state per entity, deletions included),
+            ordered tables, menu tiles, modifier groups, dish links, recipes.
+            loyalty: `loyalty_entry` payloads {id, phone, delta, sale_id, kind, created_at} of every kassa of the shop (ordered by id;
+            empty when loyalty was never used). Apply with INSERT OR IGNORE; the balance of a phone is SUM(delta).
             customers / suppliers: objects with `record` = `customer` {id, full_name, phone, debt_uzs, notes, created_at, updated_at}
             | `customer_debt_tx` {id, customer_id, customer_name, customer_phone, sale_id|null, receipt_number|null, tx_type,
             payment_method, amount_uzs, delta_uzs, balance_after_uzs, note, created_by, created_at, kassa_no}
@@ -2641,6 +2919,7 @@ components:
             (g, ml, mm) and prices are per whole unit. Always present in responses.
         expiry_date: {type: [string, "null"], description: "Read only. Expiry (YYYY-MM-DD) of the latest dated delivery; null when no delivery carried one."}
         expiry_days: {type: [integer, "null"], description: "Read only. Whole days from today (Asia/Tashkent) to expiry_date; negative = expired. Products within 30 days are 'Muddati yaqin'."}
+        track_stock: {type: boolean, description: "False = a dish sold without stock, but only while the shop profile is business_type fastfood|cafe with sell_without_stock = true: then sales never move its stock and it is never low stock (otherwise it has no effect). Optional on a push: absent = true for a new product, keep the stored value on an update. Always present in responses."}
         created_at: {type: string}
         updated_at: {type: string}
     SaleItemRecord:
@@ -2680,10 +2959,99 @@ components:
         total_cost_uzs: {type: integer, format: int64}
         net_profit_uzs: {type: integer, format: int64}
         is_refund: {type: boolean}
+        refund_of_sale_id: {type: string, description: "Refunds only, optional: the sale this refund reverses. Ignored on a non-refund sale."}
         created_at: {type: string}
         items:
           type: array
           items: {$ref: "#/components/schemas/SaleItemRecord"}
+        cafe:
+          description: Cafe / fast-food sales only (absent on plain shop sales).
+          allOf: [{$ref: "#/components/schemas/CafeOrder"}]
+    CafeOrder:
+      type: object
+      required: [id, order_no, order_type]
+      properties:
+        id: {type: string}
+        sale_id: {type: string, description: "Must equal the sale id (empty = filled by the server)."}
+        order_no: {type: integer, format: int64, minimum: 1, description: Daily order number per kassa.}
+        order_day: {type: string, description: "YYYY-MM-DD (empty = derived from created_at in Asia/Tashkent)."}
+        order_type: {type: string, enum: [dine_in, takeaway, delivery]}
+        table_label: {type: string}
+        note: {type: string}
+        service_charge_uzs: {type: integer, format: int64, minimum: 0, description: Already included in the sale total_uzs.}
+        kitchen_status: {type: string}
+        created_at: {type: string}
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              product_id: {type: string}
+              name: {type: string}
+              qty: {type: integer, format: int64}
+              note: {type: string}
+              to_kitchen: {type: boolean}
+        delivery:
+          description: "Delivery orders only (own couriers), optional: absent on other orders and from older kassas. Dropped by the server when order_type is not delivery."
+          allOf: [{$ref: "#/components/schemas/CafeDelivery"}]
+    CafeDelivery:
+      type: object
+      properties:
+        phone: {type: string, example: "+998 90 123 45 67"}
+        address: {type: string}
+        landmark: {type: string, description: "Mo'ljal (optional)."}
+        note: {type: string}
+        fee_uzs: {type: integer, format: int64, minimum: 0, description: Delivery fee, already included in the sale total_uzs.}
+        payment: {type: string, enum: [paid, cod], description: "paid = paid at the kassa; cod = the courier collects cash on delivery (unknown values are stored as paid)."}
+    CafeTopDish:
+      type: object
+      properties:
+        product_id: {type: string}
+        name: {type: string}
+        qty: {type: integer, format: int64, description: "Base units sold (dona; grams for weighed goods)."}
+        revenue_uzs: {type: integer, format: int64}
+        profit_uzs: {type: integer, format: int64}
+    LoyaltyEntry:
+      type: object
+      required: [id, phone, delta, kind]
+      properties:
+        id: {type: string, description: UUID v7 from the kassa}
+        phone: {type: string, example: "+998 90 123 45 67"}
+        delta: {type: integer, format: int64, description: "Bonus so'm; + earned, - spent"}
+        sale_id: {type: string}
+        kind: {type: string, enum: [earn, spend, refund_reversal]}
+        created_at: {type: string, format: date-time}
+    LoyaltyBalance:
+      type: object
+      properties:
+        phone: {type: string}
+        balance: {type: integer, format: int64}
+        entries:
+          type: array
+          items: {$ref: "#/components/schemas/LoyaltyEntry"}
+    CafePeriodStats:
+      type: object
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        orders: {type: integer, format: int64}
+        revenue_uzs: {type: integer, format: int64, description: "Sum of the order sales' totals (service charge included), net of linked refunds."}
+        avg_check_uzs: {type: integer, format: int64}
+        service_charge_uzs: {type: integer, format: int64}
+        profit_uzs: {type: integer, format: int64}
+        dine_in: {type: integer, format: int64}
+        takeaway: {type: integer, format: int64}
+        delivery: {type: integer, format: int64}
+        items_qty: {type: integer, format: int64}
+        avg_items_per_order: {type: number, description: "items_qty / orders, one decimal."}
+        kitchen_failed: {type: integer, format: int64, description: "Orders whose kitchen ticket failed to print: the latest status from the sale or a later cafe_kitchen_status event (a successful reprint clears it). Kassas older than that event only ever send pending, so their failures are not seen."}
+        hourly: {type: array, items: {type: integer, format: int64}, minItems: 24, maxItems: 24}
+        top_dishes: {type: array, items: {$ref: "#/components/schemas/CafeTopDish"}}
+    ShopFeatures:
+      type: object
+      properties:
+        features: {type: object, additionalProperties: true, description: "Desktop CafeFeatures JSON (business_type shop|fastfood|cafe, menu_grid, order_types, ...)."}
+        updated_at: {type: string}
     StockIntakeRecord:
       type: object
       properties:

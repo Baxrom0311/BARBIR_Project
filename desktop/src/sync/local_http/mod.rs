@@ -14,6 +14,10 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tracing::{debug, info, warn};
 
 mod auth;
+mod cafe_calls;
+mod cafe_screens;
+mod cafe_waiter;
+mod customer_display;
 mod discovery;
 mod http_util;
 pub(crate) mod mobile_events;
@@ -23,6 +27,8 @@ mod tests;
 
 #[allow(unused_imports)]
 use auth::*;
+#[allow(unused_imports)]
+use cafe_waiter::*;
 #[allow(unused_imports)]
 use discovery::*;
 #[allow(unused_imports)]
@@ -244,6 +250,16 @@ async fn handle_http_connection(
         return Ok(());
     }
 
+    // Kitchen screen / order board browser pages (cafe phase 4): their own per-shop key in the URL, never the
+    // phone's Bearer token. 404 while the module is off.
+    // "Mijoz ekrani" (customer display) page: its own key in the URL; 404 while the setting is off or the key is wrong.
+    if customer_display::is_display_path(path) {
+        return customer_display::serve_display_request(&mut stream, peer_ip, method, path, query, &db).await;
+    }
+    if path.starts_with("/cafe/") {
+        return cafe_screens::serve_screen_request(&mut stream, peer_ip, method, path, query, &db).await;
+    }
+
     // Protected `/api/v1/*` endpoints: validate Bearer token
     if auth_is_blocked(peer_ip) {
         write_json_response(&mut stream, 429, "Too Many Requests", r#"{"error":"too many failed attempts"}"#).await?;
@@ -277,8 +293,21 @@ async fn handle_http_connection(
     }
     auth_record_success(peer_ip);
 
-    let (status_code, status_text, resp_json) =
-        route_protected_request(method, path, query, &body, &db, &sync_state, started_at);
+    // Handlers are synchronous SQLite work (and the waiter API may print a kitchen ticket: blocking spooler I/O),
+    // so they run on tokio's blocking pool instead of stalling an async worker thread.
+    let (method_owned, path_owned, query_owned) = (method.to_string(), path.to_string(), query.to_string());
+    let (route_db, route_sync) = (db.clone(), sync_state.clone());
+    let routed = tokio::task::spawn_blocking(move || {
+        route_protected_request(&method_owned, &path_owned, &query_owned, &body, &route_db, &route_sync, started_at)
+    })
+    .await;
+    let (status_code, status_text, resp_json) = match routed {
+        Ok(r) => r,
+        Err(err) => {
+            warn!(error = %err, "Lokal HTTP so'rovini qayta ishlashda xato");
+            (500, "Internal Server Error", r#"{"error":"internal"}"#.to_string())
+        }
+    };
     let license_token = crate::license::stored_token(&db);
     write_json_response_licensed(&mut stream, status_code, status_text, &resp_json, &license_token).await
 }
@@ -294,6 +323,11 @@ fn route_protected_request(
 ) -> (u16, &'static str, String) {
     let qparams = parse_query_params(query);
 
+    // Waiter phone API (cafe phase 3): 404 for every path while the module is off.
+    if path.starts_with("/api/v1/cafe/") {
+        return route_cafe_request(method, path, body, db);
+    }
+
     match (method, path) {
         ("GET", "/api/v1/products") => {
             let q = qparams.get("q").map(|s| s.as_str()).unwrap_or("");
@@ -303,7 +337,7 @@ fn route_protected_request(
                 .unwrap_or(2000)
                 .clamp(1, 5000);
             match db.search_products(q, ProductFilter::All, None, limit) {
-                Ok(list) => (200, "OK", serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())),
+                Ok(list) => (200, "OK", products_json_with_track_stock(db, &list)),
                 Err(err) => (500, "Internal Server Error", serde_json::json!({"error": err.to_string()}).to_string()),
             }
         }
@@ -361,6 +395,10 @@ fn route_protected_request(
                 })
                 .to_string(),
             )
+        }
+        ("GET", "/api/v1/shop/features") => (200, "OK", shop_features_json(db)),
+        ("PUT", "/api/v1/shop/features") => {
+            (405, "Method Not Allowed", r#"{"error":"method not allowed"}"#.to_string())
         }
         ("GET", "/api/v1/movements") => {
             let limit: i64 = qparams

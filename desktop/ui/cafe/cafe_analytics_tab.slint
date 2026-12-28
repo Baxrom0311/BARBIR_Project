@@ -1,0 +1,259 @@
+// Kafe analitikasi (3-bosqich): Ombor -> Analitika ichidagi "Kafe" tabi. Faqat kafe rejimida (CafeState.active)
+// ochiladi. Rust (`callbacks/cafe_analytics.rs`) to'ldiradi. Foyda faqat Ombor rejimida (Theme.is-ombor) ko'rinadi;
+// Rust ham Kassa rejimida foyda matnlarini bo'sh qoldiradi.
+import { Theme } from "../theme.slint";
+import { Chp } from "../components/board_widgets.slint";
+
+// Soatlar grafigidagi ustun. label "" = soat yozuvi ko'rsatilmaydi (har 3 soatda bitta).
+export struct CafeHourBar {
+    label: string,
+    count-text: string,
+    percent: float, // 0.0..1.0
+}
+
+export struct CafeDishRow {
+    name: string,
+    qty-text: string,
+    revenue-text: string,
+    profit-text: string,
+}
+
+export global CafeAnalyticsState {
+    in-out property <bool> open: false;          // Analitika ichida "Kafe" tabi ochiqmi
+    in-out property <int> period: 0;             // 0 = bugun, 1 = 7 kun, 2 = 30 kun
+    in-out property <string> range-text: "";
+    in-out property <string> orders-text: "0";
+    in-out property <string> avg-items-text: "";
+    in-out property <string> avg-check-text: "0";
+    in-out property <string> revenue-text: "0";
+    in-out property <string> service-text: "0";
+    in-out property <string> profit-text: "";     // Kassa rejimida doim ""
+    in-out property <string> kitchen-failed-text: "0";
+    in-out property <bool> kitchen-alert: false;
+    // Tayyorlash vaqti (bugun): oshxona ekrani yoki tablo yoqilganda ko'rinadi.
+    in-out property <bool> prep-visible: false;
+    in-out property <string> prep-avg-text: "—";
+    in-out property <string> prep-sub-text: "";
+    in-out property <bool> prep-alert: false;
+    in-out property <string> dine-in-text: "0 ta";
+    in-out property <string> takeaway-text: "0 ta";
+    in-out property <string> delivery-text: "0 ta";
+    in-out property <float> dine-in-share: 0;
+    in-out property <float> takeaway-share: 0;
+    in-out property <float> delivery-share: 0;
+    in-out property <[CafeHourBar]> hours: [];
+    in-out property <[CafeDishRow]> dishes: [];
+    in-out property <string> status: "";          // xato matni ("" = yo'q)
+    callback select-period(int);
+}
+
+component CafeKpi inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <string> sub;
+    in property <color> value-color: Theme.k-text;
+    preferred-width: 0px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 16px;
+    background: Theme.k-key-bg;
+    border-width: 1.5px;
+    border-color: Theme.k-border-soft;
+    VerticalLayout {
+        padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px;
+        alignment: start;
+        Text { text: root.title; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; overflow: elide; }
+        Text { text: root.value; font-size: 24px; font-weight: 800; color: root.value-color; overflow: elide; }
+        Text { text: root.sub; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+    }
+}
+
+component ShareRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <float> share;
+    in property <color> tint;
+    height: 30px;
+    spacing: 10px;
+    Text { width: 96px; text: root.label; font-size: 13px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 12px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 6px;
+        background: Theme.k-border-soft;
+        Rectangle {
+            x: 0px;
+            width: parent.width * Math.max(0, Math.min(1, root.share));
+            height: parent.height;
+            border-radius: 6px;
+            background: root.tint;
+        }
+    }
+    Text { width: 104px; text: root.value; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+}
+
+export component CafeAnalyticsTab inherits VerticalLayout {
+    callback back();
+    // Har ochilganda (yoki Analitikaga qaytganda) tanlangan davr qayta o'qiladi; Rust keyingi aylanishda yuklaydi.
+    init => { CafeAnalyticsState.select-period(CafeAnalyticsState.period); }
+
+    vertical-stretch: 1;
+    spacing: 8px;
+
+    // Davr tugmalari
+    HorizontalLayout {
+        height: 44px;
+        spacing: 8px;
+        Chp {
+            y: (parent.height - self.height) / 2;
+            label: "← Umumiy";
+            clicked => { root.back(); }
+        }
+        Rectangle { width: 8px; }
+        for p in [{ id: 0, label: "Bugun" }, { id: 1, label: "7 kun" }, { id: 2, label: "30 kun" }]: Chp {
+            y: (parent.height - self.height) / 2;
+            label: p.label;
+            on: CafeAnalyticsState.period == p.id;
+            clicked => {
+                CafeAnalyticsState.period = p.id;
+                CafeAnalyticsState.select-period(p.id);
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: CafeAnalyticsState.status != "" ? CafeAnalyticsState.status : CafeAnalyticsState.range-text;
+            font-size: 12px;
+            font-weight: 700;
+            color: CafeAnalyticsState.status != "" ? (Theme.dark-mode ? #FCA5A5 : #B91C1C) : Theme.k-muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // KPI qatori
+    HorizontalLayout {
+        height: 88px;
+        spacing: 10px;
+        CafeKpi { title: "BUYURTMALAR"; value: CafeAnalyticsState.orders-text; sub: CafeAnalyticsState.avg-items-text; }
+        CafeKpi { title: "O'RTACHA CHEK"; value: CafeAnalyticsState.avg-check-text; sub: "Tushum: " + CafeAnalyticsState.revenue-text; }
+        CafeKpi { title: "XIZMAT HAQI"; value: CafeAnalyticsState.service-text; sub: "jami, so'm"; }
+        if Theme.is-ombor: CafeKpi {
+            title: "SOF FOYDA";
+            value: CafeAnalyticsState.profit-text;
+            sub: "tannarx ayirilgan";
+            value-color: Theme.dark-mode ? #4ADE80 : #166534;
+        }
+        CafeKpi {
+            title: "OSHXONA XATOLARI";
+            value: CafeAnalyticsState.kitchen-failed-text;
+            sub: "chek chiqmagan";
+            value-color: CafeAnalyticsState.kitchen-alert ? (Theme.dark-mode ? #FCA5A5 : #B91C1C) : Theme.k-text;
+        }
+        if CafeAnalyticsState.prep-visible: CafeKpi {
+            title: "TAYYORLASH (BUGUN)";
+            value: CafeAnalyticsState.prep-avg-text;
+            sub: CafeAnalyticsState.prep-sub-text;
+            value-color: CafeAnalyticsState.prep-alert ? (Theme.dark-mode ? #FCD34D : #B45309) : Theme.k-text;
+        }
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 10px;
+
+        // Chap: soatlar grafigi + buyurtma turlari ulushi
+        VerticalLayout {
+            preferred-width: 0px; min-width: 0px; horizontal-stretch: 11;
+            spacing: 10px;
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 180px;
+                border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft;
+                VerticalLayout {
+                    padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 10px;
+                    spacing: 6px;
+                    Text { text: "SOATLAR BO'YICHA BUYURTMALAR"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; overflow: elide; }
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 3px;
+                        for bar in CafeAnalyticsState.hours: VerticalLayout {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            min-width: 0px;
+                            alignment: end;
+                            spacing: 3px;
+                            Text { text: bar.count-text; font-size: 10px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; overflow: clip; }
+                            Rectangle {
+                                height: Math.max(2px, bar.percent * 110px);
+                                background: bar.percent > 0 ? #C2410C : Theme.k-border-soft;
+                                border-top-left-radius: 3px;
+                                border-top-right-radius: 3px;
+                            }
+                            Text { text: bar.label; font-size: 10px; color: Theme.k-muted; horizontal-alignment: center; overflow: clip; }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 140px;
+                border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft;
+                VerticalLayout {
+                    padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 10px;
+                    spacing: 4px;
+                    Text { text: "BUYURTMA TURLARI"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; overflow: elide; }
+                    ShareRow { label: "Shu yerda"; value: CafeAnalyticsState.dine-in-text; share: CafeAnalyticsState.dine-in-share; tint: #C2410C; }
+                    ShareRow { label: "Olib ketish"; value: CafeAnalyticsState.takeaway-text; share: CafeAnalyticsState.takeaway-share; tint: #F59E0B; }
+                    ShareRow { label: "Yetkazish"; value: CafeAnalyticsState.delivery-text; share: CafeAnalyticsState.delivery-share; tint: #3B82F6; }
+                }
+            }
+        }
+
+        // O'ng: TOP-10 taom
+        Rectangle {
+            preferred-width: 0px; min-width: 0px; horizontal-stretch: 10;
+            border-radius: 16px; background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border-soft;
+            clip: true;
+            VerticalLayout {
+                Rectangle {
+                    height: 40px;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 14px; spacing: 6px;
+                        Text { horizontal-stretch: 1; text: "TOP-10 TAOM"; font-size: 11px; font-weight: 700; letter-spacing: 0.44px; color: Theme.k-muted; vertical-alignment: center; }
+                        Text { width: 62px; text: "SONI"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: 86px; text: "TUSHUM"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                        if Theme.is-ombor: Text { width: 80px; text: "FOYDA"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                }
+                if CafeAnalyticsState.dishes.length == 0: Text {
+                    height: 46px;
+                    text: "Bu davrda buyurtmalar yo'q";
+                    font-size: 13px; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center;
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: dish-col.preferred-height;
+                    dish-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        for d[i] in CafeAnalyticsState.dishes: Rectangle {
+                            height: 44px;
+                            HorizontalLayout {
+                                padding-left: 14px; padding-right: 14px; spacing: 6px;
+                                Text { width: 22px; text: i + 1; font-size: 13px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                                Text { horizontal-stretch: 1; text: d.name; font-size: 14px; font-weight: 600; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                Text { width: 62px; text: d.qty-text; font-size: 12px; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                Text { width: 86px; text: d.revenue-text; font-size: 13px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                if Theme.is-ombor: Text { width: 80px; text: d.profit-text; font-size: 13px; font-weight: 700; color: Theme.dark-mode ? #4ADE80 : #166534; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

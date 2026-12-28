@@ -56,7 +56,7 @@ extension AppControllerAi on AppController {
         token: syncToken,
         deviceId: deviceId,
         images: images,
-        products: products,
+        products: stockTrackedProducts(products),
         consent: hasAiConsent ? kAiConsentVersion : null,
       ),
     );

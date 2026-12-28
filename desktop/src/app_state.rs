@@ -8,9 +8,28 @@ pub(crate) struct CartLine {
     pub(crate) sold_as_pack: bool,
     pub(crate) qty: i64,
     pub(crate) marking_code: Option<String>,
+    /// Kafe: shu QATORning taom izohi ("piyozsiz"). Qator bilan birga yuradi (o'chirilsa / surilsa ham), shuning
+    /// uchun bir taomning ikki qatori turli izoh olishi mumkin. Do'konda doim bo'sh (izoh oynasi faqat kafe UI da).
+    pub(crate) note: String,
+    /// Kafe kombo: shu qatorning tarkibi (tanlangan almashtirishlar bilan). `None` = oddiy qator (do'konda doim),
+    /// yoki tarkibi tanlanmagan kombo (skaner / stol / telefon) — u standart tarkib bilan sotiladi.
+    pub(crate) combo: Option<crate::cafe::combos::ComboPick>,
 }
 
 impl CartLine {
+    /// Oddiy qator: izohsiz, DataMatrix kodisiz va kombo tarkibisiz (kafe "oddiy qo'shish" faqat shunday qatorga qo'shiladi).
+    pub(crate) fn is_plain(&self) -> bool {
+        self.marking_code.is_none() && self.note.is_empty() && self.combo.is_none()
+    }
+
+    /// Savat qatoridagi nom: kombo bo'lsa tarkibi bilan ("Kombo 1 (Burger, Fri, Fanta (+3 000))").
+    pub(crate) fn display_name(&self) -> String {
+        match &self.combo {
+            Some(c) if !c.items.is_empty() => format!("{} ({})", self.product.name, c.summary()),
+            _ => self.product.name.clone(),
+        }
+    }
+
     /// Weighed line: `qty` is GRAMS and the price is so'm per kg (see `crate::weight`).
     pub(crate) fn is_weighed(&self) -> bool {
         self.product.is_weighed
@@ -26,6 +45,8 @@ impl CartLine {
             self.product.sale_price
         } else if self.sold_as_pack && self.product.pack_qty > 1 {
             self.product.effective_pack_sale_price()
+        } else if let Some(c) = &self.combo {
+            crate::cafe::combos::combo_unit_price(self.product.sale_price, c)
         } else {
             self.product.sale_price
         }
@@ -115,6 +136,10 @@ pub(crate) struct AppState {
     pub(crate) pending_cashop_owner: bool,
     /// Name of the owner who approved the cash operation being re-submitted (used by exactly one confirm).
     pub(crate) cashop_approver: Option<String>,
+    /// The owner PIN was asked for a Z close while cash-on-delivery orders of the shift are still out.
+    pub(crate) pending_z_owner: bool,
+    /// Name of the owner who approved that Z close (used by exactly one confirm).
+    pub(crate) z_cod_approver: Option<String>,
     /// Digits typed on the shift dialog's keypad (opening / closing cash).
     pub(crate) shift_cash_digits: String,
     /// The quick-products section that is open (Ombor editor and the sales screen share it).
@@ -214,6 +239,8 @@ impl AppState {
 
     /// Fresh, empty receipts (a new session).
     pub(crate) fn reset_carts(&mut self) {
+        // Kafe: xotiradagi taom izohlari ham yangidan (do'konda bo'sh — inert).
+        crate::callbacks::cafe::forget_all_notes();
         self.carts = vec![Vec::new()];
         self.held_at.clear();
         self.active_slot = 0;

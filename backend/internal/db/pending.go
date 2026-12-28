@@ -30,17 +30,24 @@ func recordPendingStockMove(ctx context.Context, tx pgx.Tx, shop, productID, bar
 }
 
 // applyPendingStockMoves adds every parked delta that belongs to this product (same id, or same non-empty
-// barcode) to its stock and removes the parked rows. No-op when nothing is parked.
+// barcode) to its stock and removes the parked rows. No-op when nothing is parked. A stockless dish
+// (track_stock = false while the shop's profile enables selling without stock, see stocklessEnabled) never gets
+// stock: its parked rows are removed without effect (a data-modifying CTE always runs, even when the UPDATE matches
+// nothing). In a shop every product takes its parked moves, whatever its track_stock.
 func applyPendingStockMoves(ctx context.Context, tx pgx.Tx, shop, productID, barcode string) error {
-	_, err := tx.Exec(ctx, `
+	stockless, err := stocklessEnabled(ctx, tx, shop)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
 		WITH taken AS (
 			DELETE FROM pending_stock_moves
 			WHERE shop_id = $1 AND ((product_id <> '' AND product_id = $2) OR (barcode <> '' AND barcode = $3))
 			RETURNING delta_base
 		)
 		UPDATE products SET stock_qty = stock_qty + (SELECT COALESCE(SUM(delta_base), 0)::bigint FROM taken)
-		WHERE shop_id = $1 AND id = $2 AND EXISTS (SELECT 1 FROM taken)
-	`, shop, productID, strings.TrimSpace(barcode))
+		WHERE shop_id = $1 AND id = $2 AND (track_stock OR NOT $4::boolean) AND EXISTS (SELECT 1 FROM taken)
+	`, shop, productID, strings.TrimSpace(barcode), stockless)
 	return err
 }
 

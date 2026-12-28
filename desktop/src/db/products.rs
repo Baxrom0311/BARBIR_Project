@@ -631,7 +631,7 @@ impl Database {
     pub fn merge_phone_product_edit(&self, product: Product, phone_event_id: &str) -> DbResult<usize> {
         let (n, warnings) = self.with_conn(|conn| {
             let tx = conn.transaction()?;
-            let r = Self::merge_phone_product_edit_in(&tx, &product, phone_event_id)?;
+            let r = Self::merge_phone_product_edit_in(&tx, &product, phone_event_id, None)?;
             tx.commit()?;
             Ok(r)
         })?;
@@ -642,18 +642,87 @@ impl Database {
     }
 
     /// Transaction-owned part of [`Self::merge_phone_product_edit`] (the caller commits and logs the warnings).
+    /// `track_stock` = the cafe flag of the phone's payload (`None` = absent: keep the local value and forward
+    /// the edit without it, exactly as before for shops).
     pub(crate) fn merge_phone_product_edit_in(
         tx: &rusqlite::Connection,
         product: &Product,
         phone_event_id: &str,
+        track_stock: Option<bool>,
     ) -> DbResult<(usize, Vec<String>)> {
-        let (changed, warnings) = Self::merge_remote_products_tx(tx, std::slice::from_ref(product), false)?;
-        for local_id in &changed {
+        let (changed, mut warnings) = Self::merge_remote_products_tx(tx, std::slice::from_ref(product), false)?;
+        let mut count = changed.len();
+        let Some(wanted) = track_stock else {
+            for local_id in &changed {
+                let sql = format!("SELECT {PRODUCT_SELECT_COLS} FROM products WHERE id = ?1");
+                let merged = tx.query_row(&sql, params![local_id], map_product_row)?;
+                enqueue_product_upsert(tx, Some(phone_event_id), &merged)?;
+            }
+            return Ok((count, warnings));
+        };
+        // The phone's `track_stock` is applied whenever it differs from the local value, even when nothing else of
+        // the product changed (the merge then reports no change, e.g. only "Qoldiqsiz taom" was toggled).
+        let mut targets: Vec<(String, bool)> = changed.iter().map(|id| (id.clone(), true)).collect();
+        if targets.is_empty() {
+            let bc = product.barcode.trim();
+            if !bc.is_empty() && !product.name.trim().is_empty() {
+                let local: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM products WHERE id = ?1 OR barcode = ?2 LIMIT 1",
+                        params![product.id, bc],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(id) = local {
+                    targets.push((id, false));
+                }
+            }
+        }
+        for (local_id, merged_changed) in targets {
+            let current = crate::cafe::menu::tracks_stock(tx, &local_id)?;
+            let mut track = wanted;
+            if track && !current {
+                let has_recipe: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM cafe_recipes WHERE product_id = ?1)",
+                    params![local_id],
+                    |r| r.get(0),
+                )?;
+                if has_recipe {
+                    // Same rule as Database::set_track_stock: a recipe dish never tracks its own stock.
+                    warnings.push(format!(
+                        "{}: texnik kartasi bor taom qoldiqli qilinmadi (telefon tahriri)",
+                        product.name.trim()
+                    ));
+                    track = current;
+                }
+            }
+            if !merged_changed && track == current {
+                continue;
+            }
+            if merged_changed {
+                tx.execute(
+                    "UPDATE products SET track_stock = ?1 WHERE id = ?2",
+                    params![i64::from(track), local_id],
+                )?;
+            } else {
+                // Only the flag changed: bump updated_at so the other kassas (newer-wins) take it too.
+                tx.execute(
+                    "UPDATE products SET track_stock = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![i64::from(track), now_iso(), local_id],
+                )?;
+                count += 1;
+            }
             let sql = format!("SELECT {PRODUCT_SELECT_COLS} FROM products WHERE id = ?1");
             let merged = tx.query_row(&sql, params![local_id], map_product_row)?;
-            enqueue_product_upsert(tx, Some(phone_event_id), &merged)?;
+            // Same wire shape as enqueue_product_upsert (stock never travels) + `track_stock`.
+            let mut wire = serde_json::to_value(&merged)?;
+            if let Some(obj) = wire.as_object_mut() {
+                obj.insert("stock_qty".into(), serde_json::Value::from(0));
+                obj.insert("track_stock".into(), serde_json::Value::from(track));
+            }
+            crate::db::enqueue_outbox_as(tx, phone_event_id, "product_upsert", &merged.id, &wire)?;
         }
-        Ok((changed.len(), warnings))
+        Ok((count, warnings))
     }
 
     /// Merge loop shared by [`Self::merge_remote_products_with`] and [`Self::merge_phone_product_edit`]; returns the
@@ -1061,10 +1130,10 @@ impl Database {
                 match filter {
                     ProductFilter::All => {}
                     ProductFilter::LowStock => {
-                        sql.push_str(" AND stock_qty > 0 AND stock_qty <= min_stock_qty");
+                        sql.push_str(" AND track_stock = 1 AND stock_qty > 0 AND stock_qty <= min_stock_qty");
                     }
                     ProductFilter::OutOfStock => {
-                        sql.push_str(" AND stock_qty <= 0");
+                        sql.push_str(" AND track_stock = 1 AND stock_qty <= 0");
                     }
                     ProductFilter::Category => {
                         sql.push_str(" AND category = ?1");
@@ -1112,10 +1181,10 @@ impl Database {
                     );
                     match filter {
                         ProductFilter::LowStock => {
-                            sql.push_str(" AND p.stock_qty > 0 AND p.stock_qty <= p.min_stock_qty");
+                            sql.push_str(" AND p.track_stock = 1 AND p.stock_qty > 0 AND p.stock_qty <= p.min_stock_qty");
                         }
                         ProductFilter::OutOfStock => {
-                            sql.push_str(" AND p.stock_qty <= 0");
+                            sql.push_str(" AND p.track_stock = 1 AND p.stock_qty <= 0");
                         }
                         ProductFilter::Category => {
                             sql.push_str(" AND p.category = ?2");
@@ -1156,10 +1225,10 @@ impl Database {
                     );
                     match filter {
                         ProductFilter::LowStock => {
-                            sql.push_str(" AND stock_qty > 0 AND stock_qty <= min_stock_qty");
+                            sql.push_str(" AND track_stock = 1 AND stock_qty > 0 AND stock_qty <= min_stock_qty");
                         }
                         ProductFilter::OutOfStock => {
-                            sql.push_str(" AND stock_qty <= 0");
+                            sql.push_str(" AND track_stock = 1 AND stock_qty <= 0");
                         }
                         ProductFilter::Category => {
                             sql.push_str(" AND category = ?2");

@@ -58,12 +58,29 @@ pub struct JournalEntry {
 }
 
 /// One line of a held receipt: enough to rebuild it from the live product row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The cafe fields are written only when set, so a shop's held receipts (always empty there) serialize exactly as
+/// before, and files written before these fields existed still load (`default`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldLine {
     pub product_id: String,
     pub sold_as_pack: bool,
     pub qty: i64,
     pub marking_code: Option<String>,
+    /// Cafe: this line's dish note ("piyozsiz"), see `CartLine::note`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// Cafe: the receipt's order type (`takeaway` / `delivery`), stored on the receipt's FIRST line only; empty =
+    /// dine-in (the default). Kept with the lines so it follows the receipt when empty slots are dropped on restore.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub order_type: String,
+    /// Cafe combo: the picked component per slot (empty = not a combo / default components).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub combo: Vec<crate::cafe::combos::ComboSlotPick>,
+    /// Cafe delivery: the receipt's attached delivery details (phone, address, fee, payment), FIRST line only, like
+    /// `order_type`. Absent everywhere else, so older files and shop receipts are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::cafe::delivery::DeliveryInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

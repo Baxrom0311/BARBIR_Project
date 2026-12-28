@@ -1,0 +1,589 @@
+// Yetkazib berish (o'z kuryerlari): kassadagi "Yetkazish" ma'lumoti oynasi va "Yetkazmalar" ro'yxati.
+// Rust: `callbacks/cafe_delivery.rs`, DB: `cafe/delivery.rs`. Do'kon rejimida yoki modul o'chiq bo'lsa
+// `enabled = false`: hech narsa ko'rinmaydi.
+import { Theme, KeyboardCtl } from "../theme.slint";
+import { Icon } from "../components/icons.slint";
+import { StatusBadge } from "../components/status_badge.slint";
+import { LKey } from "cafe_loyalty.slint";
+
+export struct CafeDeliveryRow {
+    sale-id: string,
+    order-no: string,
+    time-text: string,
+    phone-text: string,
+    address-text: string,   // "Chilonzor 9 · mo'ljal: Metro"
+    note-text: string,
+    total-text: string,
+    pay-text: string,       // "Kuryer oladi" / "To'langan"
+    cod: bool,
+    status: string,         // cooking | on_way | delivered | cancelled
+    status-text: string,
+    status-variant: int,    // StatusBadge: 0 yashil, 1 sariq, 2 qizil, 3 ko'k
+    courier: string,
+    remote: bool,           // boshqa kassada sotilgan (sinxron nusxa): Kuryer / Yetkazildi bor, Bekor (vozvrat) yo'q
+}
+
+export global CafeDelivery {
+    // Kassa (kafe + "Buyurtma turi" + "Yetkazib berish")
+    in-out property <bool> enabled: false;
+    in-out property <bool> attached: false;     // faol chekka manzil biriktirilgan
+    in-out property <string> chip-text: "";     // "90 123 45 67 · Chilonzor 9"
+    in-out property <string> fee-text: "";      // "+10 000 so'm" ("" = narxsiz)
+    in-out property <bool> chip-cod: false;     // kuryer oladi
+    in-out property <int> active-count: 0;      // ochiq yetkazmalar soni
+
+    // Ma'lumot oynasi
+    in-out property <bool> popup-open: false;
+    in-out property <string> phone-text: "";    // "90 123 45 67" (terilgan qismi)
+    in-out property <bool> phone-ok: false;
+    in-out property <string> address: "";
+    in-out property <string> landmark: "";
+    in-out property <string> note: "";
+    in-out property <string> fee-value-text: "0 so'm";
+    in-out property <bool> cod: false;
+    in-out property <string> popup-error: "";
+    in-out property <string> popup-hint: "";    // "Oxirgi manzil qo'yildi"
+    callback open();
+    callback key(string);
+    callback fee-step(int);                      // -1 / +1 (1 000 so'm)
+    callback fee-default();
+    callback save();
+    callback remove();
+    callback close();
+
+    // Yetkazmalar ro'yxati
+    in-out property <bool> list-open: false;
+    in-out property <[CafeDeliveryRow]> rows: [];
+    in-out property <string> list-status: "";
+    in-out property <[string]> couriers: [];
+    in-out property <bool> picker-open: false;
+    in-out property <string> picker-title: "";
+    callback open-list();
+    callback on-way(string);
+    callback pick-courier(string);
+    callback delivered(string);
+    callback cancel(string);
+
+    // Sozlamalar (ro'yxat ichida)
+    in-out property <bool> settings-open: false;
+    in-out property <int> default-fee: 0;
+    in-out property <string> new-courier: "";
+    in-out property <string> mxik: "";
+    in-out property <string> settings-status: "";
+    in-out property <bool> settings-error: false;
+    callback add-courier();
+    callback remove-courier(string);
+    callback save-settings();
+}
+
+component DButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> font-px: 14px;
+    callback clicked();
+    height: 48px;
+    border-radius: 12px;
+    background: !root.enabled ? Theme.k-off-bg : (root.primary ? Theme.k-green : (root.danger ? #DC2626 : Theme.k-key-bg));
+    border-width: root.primary || root.danger ? 0px : 1.5px;
+    border-color: Theme.k-border;
+    opacity: root.enabled ? 1.0 : 0.6;
+    TouchArea { mouse-cursor: pointer; enabled: root.enabled; clicked => { root.clicked(); } }
+    Text {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text: root.label;
+        font-size: root.font-px;
+        font-weight: 800;
+        color: !root.enabled ? Theme.k-muted : (root.primary || root.danger ? #FFFFFF : Theme.k-text);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+}
+
+// Ekran klaviaturasi bilan matn maydoni (klaviatura paneli maydon nomi va matnini ko'rsatadi).
+component DField inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> value;
+    callback request-keyboard();
+    height: 48px;
+    border-radius: 12px;
+    background: Theme.k-field-bg;
+    border-width: 1.5px;
+    border-color: ti.has-focus ? Theme.k-green : Theme.k-border;
+    TouchArea { clicked => { ti.focus(); root.request-keyboard(); } }
+    if root.value == "": Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.placeholder;
+        font-size: 14px;
+        color: Theme.k-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ti := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text <=> root.value;
+        font-size: 15px;
+        color: Theme.k-text;
+        vertical-alignment: center;
+        single-line: true;
+        changed text => { if (self.has-focus) { KeyboardCtl.field-value = self.text; } }
+        changed has-focus => { if (self.has-focus) { KeyboardCtl.field-label = root.label; KeyboardCtl.field-value = self.text; KeyboardCtl.field-secret = false; } }
+    }
+}
+
+component CloseButton inherits Rectangle {
+    callback clicked();
+    width: 48px;
+    height: 48px;
+    border-radius: 24px;
+    background: Theme.k-field-bg;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+}
+
+// Kassa: "Yetkazish" buyurtmasining mijoz telefoni, manzili, narxi va to'lovi.
+export component CafeDeliveryPopup inherits Rectangle {
+    in property <bool> keyboard-open: false;
+    callback request-keyboard();
+    background: #131B268C;
+    TouchArea { clicked => { CafeDelivery.close(); } }
+
+    Rectangle {
+        width: Math.min(780px, parent.width - 24px);
+        height: Math.min(470px, parent.height - 16px);
+        x: (parent.width - self.width) / 2;
+        y: root.keyboard-open ? 8px : (parent.height - self.height) / 2;
+        border-radius: 20px;
+        background: Theme.k-key-bg;
+        drop-shadow-blur: 50px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #00000059;
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Yetkazib berish"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                    Text {
+                        text: CafeDelivery.popup-hint != "" ? CafeDelivery.popup-hint : "Mijoz telefoni, manzil va yetkazish narxi";
+                        font-size: 13px;
+                        color: CafeDelivery.popup-hint != "" ? (Theme.dark-mode ? #A7F3D0 : #065F46) : Theme.k-muted;
+                        overflow: elide;
+                    }
+                }
+                CloseButton { clicked => { CafeDelivery.close(); } }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 16px;
+
+                // telefon + klaviatura
+                VerticalLayout {
+                    width: 270px;
+                    spacing: 6px;
+                    Rectangle {
+                        height: 52px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        border-width: 2px;
+                        border-color: CafeDelivery.phone-ok ? Theme.k-green : Theme.k-border;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            Text { text: "+998"; font-size: 19px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: CafeDelivery.phone-text != "" ? CafeDelivery.phone-text : "__ ___ __ __";
+                                font-size: 21px;
+                                font-weight: 800;
+                                color: CafeDelivery.phone-text != "" ? Theme.k-text : Theme.k-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    for row in [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["clear", "0", "back"]]: HorizontalLayout {
+                        spacing: 6px;
+                        for k in row: LKey { height: 52px; label: k; pressed => { CafeDelivery.key(k); } }
+                    }
+                }
+
+                // manzil, narx, to'lov
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    DField {
+                        label: "Manzil";
+                        placeholder: "Manzil: ko'cha, uy, xonadon";
+                        value <=> CafeDelivery.address;
+                        request-keyboard => { root.request-keyboard(); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        DField {
+                            horizontal-stretch: 1;
+                            label: "Mo'ljal";
+                            placeholder: "Mo'ljal (ixtiyoriy)";
+                            value <=> CafeDelivery.landmark;
+                            request-keyboard => { root.request-keyboard(); }
+                        }
+                        DField {
+                            horizontal-stretch: 1;
+                            label: "Izoh";
+                            placeholder: "Izoh (ixtiyoriy)";
+                            value <=> CafeDelivery.note;
+                            request-keyboard => { root.request-keyboard(); }
+                        }
+                    }
+                    // yetkazish narxi: -/+ 1 000 so'm, "Standart" = sozlamadagi narx
+                    HorizontalLayout {
+                        height: 48px;
+                        spacing: 6px;
+                        Text { width: 92px; text: "Yetkazish narxi"; font-size: 12px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; wrap: word-wrap; }
+                        DButton { width: 52px; label: "−"; font-px: 22px; clicked => { CafeDelivery.fee-step(-1); } }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 12px;
+                            background: Theme.k-field-bg;
+                            Text { text: CafeDelivery.fee-value-text; font-size: 18px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        DButton { width: 52px; label: "+"; font-px: 22px; clicked => { CafeDelivery.fee-step(1); } }
+                        DButton { width: 92px; label: "Standart"; font-px: 13px; clicked => { CafeDelivery.fee-default(); } }
+                    }
+                    // to'lov: kassada yoki kuryer oladi (naqd)
+                    Rectangle {
+                        height: 52px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        border-width: 1.5px;
+                        border-color: Theme.k-border;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 10px;
+                                background: !CafeDelivery.cod ? Theme.k-green : transparent;
+                                TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.cod = false; } }
+                                Text { text: "Kassada to'landi"; font-size: 14px; font-weight: 800; color: !CafeDelivery.cod ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 10px;
+                                background: CafeDelivery.cod ? #EA580C : transparent;
+                                TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.cod = true; } }
+                                Text { text: "Kuryer oladi (naqd)"; font-size: 14px; font-weight: 800; color: CafeDelivery.cod ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                    Text {
+                        text: CafeDelivery.popup-error != "" ? CafeDelivery.popup-error
+                            : (CafeDelivery.cod ? "Kuryer oladi: NAQD tugmasini bosing. Pul kuryer qaytib \"Yetkazildi\" belgilanganda kassaga topshiriladi." : "");
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: CafeDelivery.popup-error != "" ? Theme.danger : Theme.k-text2;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if CafeDelivery.attached: DButton { horizontal-stretch: 1; label: "Olib tashlash"; clicked => { CafeDelivery.remove(); } }
+                        DButton { horizontal-stretch: 2; height: 52px; label: "Saqlash"; primary: true; enabled: CafeDelivery.phone-ok && CafeDelivery.address != ""; clicked => { CafeDelivery.save(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// "Yetkazmalar": ochiq yetkazmalar (eski birinchi) va bugungi yakunlanganlar; holat, kuryer, to'lov.
+export component CafeDeliveryList inherits Rectangle {
+    in property <bool> keyboard-open: false;
+    callback request-keyboard();
+    background: #131B268C;
+    TouchArea { clicked => { CafeDelivery.list-open = false; } }
+
+    Rectangle {
+        x: 12px;
+        y: 0px;
+        width: parent.width - 24px;
+        height: parent.height - 12px;
+        border-radius: 16px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #131B2659;
+        clip: true;
+        TouchArea { }
+
+        VerticalLayout {
+            HorizontalLayout {
+                height: 68px;
+                padding-left: 20px;
+                padding-right: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "Yetkazmalar"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                    Text {
+                        text: CafeDelivery.list-status != "" ? CafeDelivery.list-status : CafeDelivery.active-count + " ta ochiq yetkazma";
+                        font-size: 12px;
+                        color: Theme.k-muted;
+                        overflow: elide;
+                    }
+                }
+                DButton {
+                    width: 128px;
+                    y: (parent.height - self.height) / 2;
+                    label: CafeDelivery.settings-open ? "Ro'yxat" : "Sozlamalar";
+                    font-px: 13px;
+                    clicked => { CafeDelivery.settings-open = !CafeDelivery.settings-open; }
+                }
+                DButton { width: 120px; y: (parent.height - self.height) / 2; label: "Yangilash"; font-px: 13px; clicked => { CafeDelivery.open-list(); } }
+                CloseButton { y: (parent.height - self.height) / 2; clicked => { CafeDelivery.list-open = false; } }
+            }
+
+            // --- Sozlamalar: standart narx, kuryerlar, MXIK
+            if CafeDelivery.settings-open: VerticalLayout {
+                vertical-stretch: 1;
+                padding: 20px;
+                padding-top: 4px;
+                spacing: 12px;
+                HorizontalLayout {
+                    height: 48px;
+                    spacing: 8px;
+                    Text { width: 200px; text: "Standart yetkazish narxi"; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                    DButton { width: 52px; label: "−"; font-px: 22px; clicked => { CafeDelivery.default-fee = Math.max(0, CafeDelivery.default-fee - 1000); } }
+                    Rectangle {
+                        width: 160px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        Text { text: CafeDelivery.default-fee == 0 ? "bepul" : (Math.floor(CafeDelivery.default-fee / 1000) + " 000 so'm"); font-size: 17px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    DButton { width: 52px; label: "+"; font-px: 22px; clicked => { CafeDelivery.default-fee = Math.min(1000000, CafeDelivery.default-fee + 1000); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    height: 48px;
+                    spacing: 8px;
+                    Text { width: 200px; text: "Yetkazish MXIK kodi (fiskal)"; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; wrap: word-wrap; }
+                    DField {
+                        horizontal-stretch: 1;
+                        label: "MXIK kodi";
+                        placeholder: "17 ta raqam (tasnif.soliq.uz) yoki bo'sh";
+                        value <=> CafeDelivery.mxik;
+                        request-keyboard => { root.request-keyboard(); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 48px;
+                    spacing: 8px;
+                    Text { width: 200px; text: "Kuryerlar"; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                    DField {
+                        horizontal-stretch: 1;
+                        label: "Kuryer ismi";
+                        placeholder: "Yangi kuryer ismi";
+                        value <=> CafeDelivery.new-courier;
+                        request-keyboard => { root.request-keyboard(); }
+                    }
+                    DButton { width: 120px; label: "Qo'shish"; primary: true; enabled: CafeDelivery.new-courier != ""; clicked => { CafeDelivery.add-courier(); } }
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: ceil(CafeDelivery.couriers.length / 3.0) * 56px;
+                    for c[i] in CafeDelivery.couriers: Rectangle {
+                        x: mod(i, 3) * ((parent.width - 16px) / 3 + 8px);
+                        y: floor(i / 3) * 56px;
+                        width: (parent.width - 16px) / 3;
+                        height: 48px;
+                        border-radius: 12px;
+                        background: Theme.k-field-bg;
+                        border-width: 1.5px;
+                        border-color: Theme.k-border;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            spacing: 6px;
+                            Text { horizontal-stretch: 1; text: c; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                            Rectangle {
+                                width: 48px;
+                                TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.remove-courier(c); } }
+                                Icon { name: "close"; size: 18px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.danger; }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 52px;
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: CafeDelivery.settings-status;
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: CafeDelivery.settings-error ? Theme.danger : Theme.k-text2;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    DButton { width: 200px; height: 52px; label: "Saqlash"; primary: true; clicked => { CafeDelivery.save-settings(); } }
+                }
+            }
+
+            // --- Ro'yxat
+            if !CafeDelivery.settings-open: Rectangle {
+                height: 34px;
+                background: Theme.k-field-bg;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    Text { width: 48px; text: "NO"; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                    Text { width: 46px; text: "VAQT"; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                    Text { horizontal-stretch: 1; text: "MANZIL / TELEFON"; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                    Text { width: 118px; text: "JAMI / TO'LOV"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                    Text { width: 118px; text: "HOLAT / KURYER"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                    Rectangle { width: 216px; }
+                }
+            }
+            if !CafeDelivery.settings-open && CafeDelivery.rows.length == 0: Rectangle {
+                vertical-stretch: 1;
+                Text { text: "Hozircha yetkazma yo'q"; font-size: 15px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if !CafeDelivery.settings-open && CafeDelivery.rows.length > 0: Flickable {
+                vertical-stretch: 1;
+                viewport-height: CafeDelivery.rows.length * 68px + 8px;
+                VerticalLayout {
+                    alignment: start;
+                    for r in CafeDelivery.rows: Rectangle {
+                        height: 68px;
+                        opacity: r.status == "delivered" || r.status == "cancelled" ? 0.6 : 1.0;
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        HorizontalLayout {
+                            padding-left: 20px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            Text { width: 48px; text: r.order-no; font-size: 18px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                            Text { width: 46px; text: r.time-text; font-size: 13px; color: Theme.k-text2; vertical-alignment: center; }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: r.address-text; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                Text { text: r.note-text != "" ? r.phone-text + " · " + r.note-text : r.phone-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                            }
+                            VerticalLayout {
+                                width: 118px;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: r.total-text; font-size: 14px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; }
+                                Text { text: r.pay-text; font-size: 12px; font-weight: 700; color: r.cod ? #EA580C : Theme.k-muted; horizontal-alignment: right; overflow: elide; }
+                            }
+                            VerticalLayout {
+                                width: 118px;
+                                alignment: center;
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    StatusBadge { label: r.status-text; variant: r.status-variant; show-dot: true; }
+                                }
+                                Text { text: r.courier; font-size: 12px; color: Theme.k-text2; horizontal-alignment: center; overflow: elide; }
+                            }
+                            // Tayyorlanmoqda -> "Yo'lda" (kuryer tanlash); Yo'lda -> "Yetkazildi"
+                            DButton {
+                                width: 120px;
+                                height: 48px;
+                                y: (parent.height - self.height) / 2;
+                                primary: r.status == "on_way";
+                                enabled: r.status == "cooking" || r.status == "on_way";
+                                label: r.status == "cooking" ? "Yo'lda" : (r.status == "on_way" ? "Yetkazildi" : "—");
+                                clicked => {
+                                    if (r.status == "cooking") { CafeDelivery.on-way(r.sale-id); } else { CafeDelivery.delivered(r.sale-id); }
+                                }
+                            }
+                            DButton {
+                                width: 88px;
+                                height: 48px;
+                                y: (parent.height - self.height) / 2;
+                                enabled: r.status == "on_way" || (r.status == "cooking" && !r.remote);
+                                label: r.status == "on_way" ? "Kuryer" : (r.remote ? "—" : "Bekor");
+                                font-px: 13px;
+                                clicked => {
+                                    if (r.status == "on_way") { CafeDelivery.on-way(r.sale-id); } else { CafeDelivery.cancel(r.sale-id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !CafeDelivery.settings-open: Text {
+                height: 32px;
+                text: "\"Yetkazildi\" — kuryer qaytdi (kuryer olgan naqd kassaga topshirildi). Bekor — Vozvrat orqali (Ombor PIN).";
+                font-size: 11px;
+                color: Theme.k-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Kuryer tanlash
+    if CafeDelivery.picker-open: Rectangle {
+        background: #131B268C;
+        TouchArea { clicked => { CafeDelivery.picker-open = false; } }
+        Rectangle {
+            width: Math.min(560px, parent.width - 32px);
+            height: Math.min(80px + ceil(CafeDelivery.couriers.length / 2.0) * 60px + 24px, parent.height - 32px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.k-key-bg;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: #00000059;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { horizontal-stretch: 1; text: CafeDelivery.picker-title; font-size: 17px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                    CloseButton { clicked => { CafeDelivery.picker-open = false; } }
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: ceil(CafeDelivery.couriers.length / 2.0) * 60px;
+                    for c[i] in CafeDelivery.couriers: DButton {
+                        x: mod(i, 2) * ((parent.width - 8px) / 2 + 8px);
+                        y: floor(i / 2) * 60px;
+                        width: (parent.width - 8px) / 2;
+                        height: 52px;
+                        label: c;
+                        font-px: 15px;
+                        clicked => { CafeDelivery.pick-courier(c); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -70,6 +70,33 @@ var heartbeatKassaSQL string
 //go:embed migrations/018_min_max_qty.sql
 var minMaxQtySQL string
 
+//go:embed migrations/019_cafe.sql
+var cafeSQL string
+
+//go:embed migrations/020_cafe_config.sql
+var cafeConfigSQL string
+
+//go:embed migrations/021_cafe_stats_links.sql
+var cafeStatsLinksSQL string
+
+//go:embed migrations/022_loyalty.sql
+var loyaltySQL string
+
+//go:embed migrations/023_qr_menu.sql
+var qrMenuSQL string
+
+//go:embed migrations/024_qr_calls.sql
+var qrCallsSQL string
+
+//go:embed migrations/025_cafe_delivery.sql
+var cafeDeliverySQL string
+
+//go:embed migrations/026_cafe_prep_times.sql
+var cafePrepTimesSQL string
+
+//go:embed migrations/027_cafe_delivery_status.sql
+var cafeDeliveryStatusSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -357,8 +384,8 @@ LIMIT 1
 			INSERT INTO products (
 				id, name, barcode, pack_barcode, category, pack_qty, stock_qty,
 				min_stock_qty, cost_price, sale_price, pack_sale_price,
-				is_marked, is_active, created_at, updated_at, shop_id, sku, is_weighed, unit, min_qty, max_qty
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$18,$19,$20,$23,$25,$26)
+				is_marked, is_active, created_at, updated_at, shop_id, sku, is_weighed, unit, track_stock, min_qty, max_qty
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$18,$19,$20,$23,$25,$27,$28)
 ON CONFLICT (shop_id, id) DO UPDATE SET
 				name = EXCLUDED.name,
 				barcode = EXCLUDED.barcode,
@@ -374,8 +401,9 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 				sku = CASE WHEN $21 THEN EXCLUDED.sku ELSE products.sku END,
 				is_weighed = CASE WHEN $22 THEN EXCLUDED.is_weighed ELSE products.is_weighed END,
 				unit = CASE WHEN $24 THEN EXCLUDED.unit ELSE products.unit END,
-				min_qty = CASE WHEN $27 THEN EXCLUDED.min_qty ELSE products.min_qty END,
-				max_qty = CASE WHEN $28 THEN EXCLUDED.max_qty ELSE products.max_qty END,
+				track_stock = CASE WHEN $26 THEN EXCLUDED.track_stock ELSE products.track_stock END,
+				min_qty = CASE WHEN $29 THEN EXCLUDED.min_qty ELSE products.min_qty END,
+				max_qty = CASE WHEN $30 THEN EXCLUDED.max_qty ELSE products.max_qty END,
 				updated_at = EXCLUDED.updated_at
 			WHERE COALESCE(baribiz_safe_ts(EXCLUDED.updated_at), '-infinity'::timestamptz)
 			   >= COALESCE(baribiz_safe_ts(products.updated_at), '-infinity'::timestamptz)
@@ -383,6 +411,7 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 			p.MinStockQty, p.CostPrice, p.SalePrice, p.PackSalePrice,
 			p.IsMarked, p.IsActive, p.CreatedAt, p.UpdatedAt, flags.costSet, flags.activeSet, shop,
 			p.SKU, p.IsWeighed, flags.skuSet, flags.weighedSet, p.Unit, flags.unitSet,
+			p.TracksStock(), flags.trackSet,
 			p.MinQty, p.MaxQty, flags.minQtySet, flags.maxQtySet)
 		if err != nil {
 			return err
@@ -431,22 +460,28 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 		if strings.TrimSpace(sale.ID) == "" {
 			return reject("sale without id")
 		}
+		if sale.Cafe != nil {
+			if err := sale.Cafe.Normalize(sale.ID, sale.CreatedAt); err != nil {
+				return reject("%v", err)
+			}
+		}
+		sale.NormalizeRefundLink()
 		saleCash, saleCard, saleDebt := sale.Split()
 		saleTag, err := tx.Exec(ctx, `
 			INSERT INTO sales (
 				id, device_id, receipt_number, shift_id, cashier_name, payment_method,
 				customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
 				change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, shop_id, kassa_no,
-				cash_uzs, card_uzs, debt_uzs
+				cash_uzs, card_uzs, debt_uzs, refund_of_sale_id
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
 	COALESCE(NULLIF($18::int, 0), (SELECT kassa_no FROM devices WHERE shop_id = $17 AND device_id = $2), 0),
-	$19, $20, $21)
+	$19, $20, $21, $22)
 ON CONFLICT (shop_id, id) DO NOTHING
 		`, sale.ID, deviceID, sale.ReceiptNumber, sale.ShiftID, sale.CashierName,
 			sale.PaymentMethod, sale.CustomerName, sale.SubtotalUZS, sale.DiscountUZS,
 			sale.TotalUZS, sale.PaidUZS, sale.ChangeUZS, sale.TotalCostUZS,
 			sale.NetProfitUZS, sale.IsRefund, sale.CreatedAt, shop, sale.KassaNo,
-			saleCash, saleCard, saleDebt)
+			saleCash, saleCard, saleDebt, sale.RefundOfSaleID)
 		if err != nil {
 			return err
 		}
@@ -455,7 +490,17 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			effects.skipLog = true
 			return nil
 		}
+		if sale.Cafe != nil {
+			if err := insertCafeOrder(ctx, tx, shop, sale.Cafe); err != nil {
+				return err
+			}
+		}
 
+		// Read once per sale: a cafe_features event earlier in this push is already applied.
+		stockless, err := stocklessEnabled(ctx, tx, shop)
+		if err != nil {
+			return err
+		}
 		for _, item := range sale.Items {
 			if _, err = tx.Exec(ctx, `
 				INSERT INTO sale_items (
@@ -487,9 +532,9 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			var updated models.Product
 			err = tx.QueryRow(ctx, `
 					UPDATE products SET stock_qty = stock_qty + $1
-					WHERE shop_id = $3 AND id = $2
+					WHERE shop_id = $3 AND id = $2 AND (track_stock OR NOT $4::boolean)
 					RETURNING id, name, barcode, pack_qty, stock_qty, min_stock_qty, is_weighed
-				`, delta, pid, shop).Scan(
+				`, delta, pid, shop, stockless).Scan(
 				&updated.ID, &updated.Name, &updated.Barcode,
 				&updated.PackQty, &updated.StockQty, &updated.MinStockQty, &updated.IsWeighed,
 			)
@@ -826,6 +871,105 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			effects.skipLog = true // same ledger line replayed under a new event id
 		}
 
+	case "cafe_features":
+		// The kassa's feature profile (business_type + module switches): last writer wins by the profile's
+		// updated_at (unstamped = older client, always applies). A stale profile changes nothing and is not
+		// relayed, so the kassas converge on the newest one.
+		features, err := models.ValidateShopFeatures(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, err := putShopFeatures(ctx, tx, shop, features, ev.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
+	case "cafe_config":
+		// Menu tiles, modifier groups, dish links, recipes, tables: last writer wins per (shop, kind, key) by
+		// updated_at. A stale entity changes nothing and is not relayed (same rule as product master data).
+		cfg, err := models.ParseCafeConfig(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		if taken, err := qrMenuTokenTaken(ctx, tx, shop, cfg); err != nil {
+			return err
+		} else if taken {
+			return reject("qr_menu token already used by another shop")
+		}
+		put := putCafeConfig
+		if cfg.Kind == models.CafeConfigQRMenu {
+			put = putQRMenuConfig // the token rotated last wins (two kassas)
+		}
+		won, err := put(ctx, tx, shop, cfg)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
+	case "loyalty_entry":
+		// Cafe loyalty ledger line (append-only). Idempotent by id and by (sale, kind, phone); a replay changes
+		// nothing and is not relayed again.
+		le, err := models.ParseLoyaltyEntry(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		inserted, err := insertLoyaltyEntry(ctx, tx, shop, deviceID, le)
+		if err != nil {
+			return err
+		}
+		if !inserted {
+			effects.skipLog = true
+		}
+
+	case "cafe_prep_time":
+		// Kitchen preparation time of one kitchen-screen ticket (the newest ready_at per ticket wins). Only the
+		// owner's reports read it: never relayed to the other devices.
+		pt, err := models.ParseCafePrepTime(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		if err := putCafePrepTime(ctx, tx, shop, deviceID, pt); err != nil {
+			return err
+		}
+		effects.skipLog = true
+
+	case "cafe_kitchen_status":
+		// The kitchen ticket result of a cafe order (printed after its sale was queued; reprints send it again).
+		// Last writer wins per order by updated_at. An order this server does not have (its sale was rejected, or
+		// lives in another shop) changes nothing; the event is still accepted so the kassa stops resending it.
+		ks, err := models.ParseCafeKitchenStatus(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, err := setCafeKitchenStatus(ctx, tx, shop, ks)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
+	case "cafe_delivery_status":
+		// A delivery order's courier / delivered / cancelled status (spec 2026-12-27-cafe-delivery.md). Merge rule
+		// models.DeliveryStatusWins per order. An order this server does not have, or a losing status, changes nothing
+		// and is not relayed; the event is still accepted so the kassa stops resending it.
+		ds, err := models.ParseCafeDeliveryStatus(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, err := setCafeDeliveryStatus(ctx, tx, shop, ds)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
 	default:
 		// Forward compatibility: a newer kassa / phone may emit event types this server does not know. They are
 		// accepted and kept verbatim in sync_log (relayed to the other devices) without any projection, so
@@ -879,7 +1023,7 @@ func (s *Store) ListProductsPage(ctx context.Context, query string, limit int, a
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, barcode, pack_barcode, category, pack_qty, stock_qty,
 		       min_stock_qty, cost_price, sale_price, pack_sale_price,
-		       is_marked, is_active, created_at, updated_at, sku, is_weighed, unit, min_qty, max_qty,
+		       is_marked, is_active, created_at, updated_at, sku, is_weighed, unit, track_stock, min_qty, max_qty,
 		       COALESCE((SELECT i.expiry_date FROM stock_intakes i
 		                 WHERE i.shop_id = products.shop_id AND i.product_id = products.id
 		                   AND i.expiry_date IS NOT NULL AND i.expiry_date <> ''
@@ -901,14 +1045,16 @@ LIMIT $2
 	for rows.Next() {
 		var p models.Product
 		var expiry string
+		var track bool
 		if err := rows.Scan(
 			&p.ID, &p.Name, &p.Barcode, &p.PackBarcode, &p.Category,
 			&p.PackQty, &p.StockQty, &p.MinStockQty, &p.CostPrice,
 			&p.SalePrice, &p.PackSalePrice, &p.IsMarked, &p.IsActive,
-			&p.CreatedAt, &p.UpdatedAt, &p.SKU, &p.IsWeighed, &p.Unit, &p.MinQty, &p.MaxQty, &expiry,
+			&p.CreatedAt, &p.UpdatedAt, &p.SKU, &p.IsWeighed, &p.Unit, &track, &p.MinQty, &p.MaxQty, &expiry,
 		); err != nil {
 			return nil, err
 		}
+		p.TrackStock = &track
 		p.Unit = models.NormalizeUnit(p.Unit, p.IsWeighed)
 		setProductExpiry(&p, expiry, now)
 		list = append(list, p)
@@ -916,14 +1062,21 @@ LIMIT $2
 	return list, rows.Err()
 }
 
+// GetLowStockProducts lists active products at or below their minimum. Stockless dishes (track_stock = false in a
+// shop whose profile sells without stock) are never low; in a shop every product counts.
 func (s *Store) GetLowStockProducts(ctx context.Context) ([]models.Product, error) {
+	shop := ShopFrom(ctx)
+	stockless, err := stocklessEnabled(ctx, s.pool, shop)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, barcode, pack_qty, stock_qty, min_stock_qty, cost_price, sale_price, is_weighed
 		FROM products
-		WHERE shop_id = $1 AND is_active = TRUE AND stock_qty <= min_stock_qty
+		WHERE shop_id = $1 AND is_active = TRUE AND (track_stock OR NOT $2::boolean) AND stock_qty <= min_stock_qty
 ORDER BY stock_qty ASC
 LIMIT 25
-`, ShopFrom(ctx))
+`, shop, stockless)
 	if err != nil {
 		return nil, err
 	}

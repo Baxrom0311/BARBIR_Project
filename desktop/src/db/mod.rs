@@ -146,6 +146,7 @@ impl Database {
         let tx = conn.unchecked_transaction()?;
         Self::migrate_product_search_in(&tx)?;
         tx.commit()?;
+        crate::cafe::schema::migrate(conn)?;
         Ok(())
     }
 

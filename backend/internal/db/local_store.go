@@ -66,6 +66,14 @@ type localSnapshot struct {
 	SyncLog []models.PullEvent       `json:"sync_log,omitempty"`
 	NextSeq int64                    `json:"next_seq,omitempty"`
 	Devices map[string]models.Device `json:"devices,omitempty"`
+	// ShopFeatures is the feature profile (cafe mode); nil = never set.
+	ShopFeatures *models.ShopFeatures `json:"shop_features,omitempty"`
+	// CafeConfig holds the cafe configuration entities (event cafe_config) by kind + "\x00" + key.
+	CafeConfig map[string]models.CafeConfig `json:"cafe_config,omitempty"`
+	// Loyalty holds the cafe loyalty ledger (event loyalty_entry) by entry id.
+	Loyalty map[string]models.LoyaltyEntry `json:"loyalty,omitempty"`
+	// PrepTimes holds the kitchen preparation times (event cafe_prep_time) by ticket id.
+	PrepTimes map[string]localPrepTime `json:"prep_times,omitempty"`
 }
 
 // LocalStore provides an atomic, zero-dependency embedded datastore for All-in-One POS monoblocks
@@ -74,6 +82,10 @@ type LocalStore struct {
 	mu   sync.RWMutex
 	path string
 	data localSnapshot
+
+	// Guest calls from table QR cards (qrcall.go): ephemeral, memory only.
+	callMu  sync.Mutex
+	qrCalls []models.QRCallRow
 }
 
 func OpenLocal(path string) (*LocalStore, error) {
@@ -192,6 +204,12 @@ type parsedLocalEvent struct {
 	writeoff       *models.WriteoffRecord
 	inventoryAudit *models.InventoryAuditRecord
 	stockAdjust    *models.StockAdjustRecord
+	features       json.RawMessage
+	cafeConfig     *models.CafeConfig
+	kitchenStatus  *models.CafeKitchenStatus
+	deliveryStatus *models.CafeDeliveryStatus
+	loyalty        *models.LoyaltyEntry
+	prepTime       *models.CafePrepTime
 }
 
 // productUpsertFlags records which optional fields the payload explicitly carried.
@@ -202,6 +220,8 @@ type productUpsertFlags struct {
 	weighedSet bool
 	// unitSet: the payload carried a unit (or is_weighed, which implies one); otherwise the stored unit is kept.
 	unitSet bool
+	// trackSet: the payload carried track_stock; otherwise a new product tracks stock and an existing one keeps its value.
+	trackSet bool
 	// minQtySet / maxQtySet: the payload carried min_qty / max_qty; otherwise the stored value is kept.
 	minQtySet bool
 	maxQtySet bool
@@ -237,7 +257,7 @@ func parseProductUpsert(raw []byte) (models.Product, productUpsertFlags, error) 
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return p, productUpsertFlags{}, err
 	}
-	flags := productUpsertFlags{costSet: probe.CostPrice != nil, activeSet: probe.IsActive != nil, skuSet: probe.SKU != nil, weighedSet: probe.IsWeighed != nil}
+	flags := productUpsertFlags{costSet: probe.CostPrice != nil, activeSet: probe.IsActive != nil, skuSet: probe.SKU != nil, weighedSet: probe.IsWeighed != nil, trackSet: p.TrackStock != nil}
 	flags.minQtySet, flags.maxQtySet = probe.MinQty != nil, probe.MaxQty != nil
 	flags.unitSet = flags.weighedSet || (probe.Unit != nil && strings.TrimSpace(*probe.Unit) != "")
 	// A known unit decides (measured units always mean is_weighed); an old client sends only is_weighed.
@@ -306,6 +326,14 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
 				continue
 			}
+			if sale.Cafe != nil {
+				if err := sale.Cafe.Normalize(sale.ID, sale.CreatedAt); err != nil {
+					log.Printf("[sync] %s event %s rejected: %v", ev.EventType, ev.ID, err)
+					effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+					continue
+				}
+			}
+			sale.NormalizeRefundLink()
 			item.sale = &sale
 		case "stock_intake":
 			var rec models.StockIntakeRecord
@@ -376,6 +404,54 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				continue
 			}
 			item.stockAdjust = &adj
+		case "cafe_features":
+			features, err := models.ValidateShopFeatures(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.features = features
+		case "cafe_config":
+			cfg, err := models.ParseCafeConfig(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.cafeConfig = &cfg
+		case "cafe_kitchen_status":
+			ks, err := models.ParseCafeKitchenStatus(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.kitchenStatus = &ks
+		case "cafe_delivery_status":
+			ds, err := models.ParseCafeDeliveryStatus(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.deliveryStatus = &ds
+		case "loyalty_entry":
+			le, err := models.ParseLoyaltyEntry(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.loyalty = &le
+		case "cafe_prep_time":
+			pt, err := models.ParseCafePrepTime(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.prepTime = &pt
 		case "customer_debt_tx", "supplier_tx":
 			// POS-local ledgers: accepted (recorded as processed) so terminals stop retrying them.
 		default:
@@ -452,6 +528,9 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				if !item.productFlags.unitSet {
 					p.Unit = models.NormalizeUnit(old.Unit, old.IsWeighed)
 				}
+				if !item.productFlags.trackSet {
+					p.TrackStock = old.TrackStock
+				}
 			}
 			l.data.Products[p.ID] = p
 			// Relay the stored cost_price / is_active when the sender left them out (kassas need both).
@@ -472,8 +551,9 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 			if _, exists := l.data.Sales[sale.ID]; !exists {
 				logIt = true
 				l.data.Sales[sale.ID] = sale
+				stockless := l.stocklessEnabledLocked()
 				for _, si := range sale.Items {
-					if key, ok := l.findProductKeyLocked(si.ProductID, si.Barcode); ok {
+					if key, ok := l.findProductKeyLocked(si.ProductID, si.Barcode); ok && (!stockless || l.data.Products[key].TracksStock()) {
 						p := l.data.Products[key]
 						if sale.IsRefund {
 							p.StockQty += si.BaseQty
@@ -576,6 +656,45 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				}
 				effects.InventoryAudits = append(effects.InventoryAudits, fx)
 			}
+		}
+
+		if item.features != nil {
+			// Last writer wins by the profile's own updated_at (see putShopFeatures); a stale one is not relayed.
+			incoming := models.FeaturesUpdatedAt(item.features)
+			prev := ""
+			if l.data.ShopFeatures != nil {
+				prev = models.FeaturesUpdatedAt(l.data.ShopFeatures.Features)
+			}
+			if l.data.ShopFeatures == nil || models.FeaturesNewer(incoming, prev) {
+				at := incoming
+				if at == "" {
+					at = ev.CreatedAt
+				}
+				l.data.ShopFeatures = &models.ShopFeatures{Features: item.features, UpdatedAt: at}
+			} else {
+				logIt = false
+			}
+		}
+
+		if item.cafeConfig != nil && !l.putCafeConfigLocked(*item.cafeConfig) {
+			logIt = false // a newer version is stored: not relayed
+		}
+
+		if item.kitchenStatus != nil && !l.setCafeKitchenStatusLocked(*item.kitchenStatus) {
+			logIt = false // unknown order or a newer status is stored: not relayed
+		}
+
+		if item.deliveryStatus != nil && !l.setCafeDeliveryStatusLocked(*item.deliveryStatus) {
+			logIt = false // unknown delivery order or the stored status wins: not relayed
+		}
+
+		if item.loyalty != nil && !l.putLoyaltyLocked(*item.loyalty, ev.CreatedAt) {
+			logIt = false // the same ledger line is already stored: not relayed again
+		}
+
+		if item.prepTime != nil {
+			l.putCafePrepTimeLocked(*item.prepTime, time.Now())
+			logIt = false // only the owner's reports read it: never relayed
 		}
 
 		if item.stockAdjust != nil {
@@ -727,13 +846,20 @@ func ProductAfter(name, id, afterName, afterID string) bool {
 	return id > afterID
 }
 
+// stocklessEnabledLocked is the file-store twin of stocklessEnabled (caller holds l.mu): track_stock = false only
+// skips stock when the stored profile is fastfood|cafe with sell_without_stock.
+func (l *LocalStore) stocklessEnabledLocked() bool {
+	return l.data.ShopFeatures != nil && models.StocklessEnabled(l.data.ShopFeatures.Features)
+}
+
 func (l *LocalStore) GetLowStockProducts(_ context.Context) ([]models.Product, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
+	stockless := l.stocklessEnabledLocked()
 	out := make([]models.Product, 0, 25)
 	for _, p := range l.data.Products {
-		if p.IsActive && p.StockQty <= p.MinStockQty {
+		if p.IsActive && (!stockless || p.TracksStock()) && p.StockQty <= p.MinStockQty {
 			out = append(out, p)
 		}
 	}

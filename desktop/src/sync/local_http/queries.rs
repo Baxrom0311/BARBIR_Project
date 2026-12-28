@@ -103,3 +103,45 @@ pub(crate) fn build_local_movements(db: &Database, limit: i64) -> Vec<MobileMove
     list.truncate(limit as usize);
     list
 }
+
+/// `GET /api/v1/products` body: the products plus `track_stock` on each (same as the cloud; the phone reads an
+/// absent value as `true`). Added here so the `Product` DTO, and with it every outbox payload, stays unchanged.
+pub(crate) fn products_json_with_track_stock(db: &Database, list: &[Product]) -> String {
+    let stockless = db.stockless_product_ids().unwrap_or_default();
+    let mut value = match serde_json::to_value(list) {
+        Ok(v) => v,
+        Err(_) => return "[]".into(),
+    };
+    if let Some(items) = value.as_array_mut() {
+        for item in items.iter_mut() {
+            let tracked = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map_or(true, |id| !stockless.contains(id));
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("track_stock".into(), serde_json::Value::Bool(tracked));
+            }
+        }
+    }
+    serde_json::to_string(&value).unwrap_or_else(|_| "[]".into())
+}
+
+/// `GET /api/v1/shop/features` body, same shape as the cloud: `{"features": {...}, "updated_at": ""}`. A shop that
+/// never saved features gets `{}`. The kitchen printer name is a Windows queue of this computer: never sent.
+pub(crate) fn shop_features_json(db: &Database) -> String {
+    use crate::cafe::features::{CafeFeatures, KEY_CAFE_FEATURES};
+    let saved = db
+        .get_setting(KEY_CAFE_FEATURES)
+        .ok()
+        .flatten()
+        .is_some_and(|raw| !raw.trim().is_empty());
+    let mut features = if saved {
+        serde_json::to_value(CafeFeatures::load(db)).unwrap_or_else(|_| serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+    if let Some(obj) = features.as_object_mut() {
+        obj.remove("kitchen_printer_name");
+    }
+    serde_json::json!({"features": features, "updated_at": ""}).to_string()
+}

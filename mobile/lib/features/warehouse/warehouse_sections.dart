@@ -316,11 +316,19 @@ extension WarehouseSections on WarehouseScreenState {
                                     ),
                                   ),
                                   const SizedBox(width: 8),
-                                  BariPill(
-                                    text: p.stockLabel,
-                                    color: stockColor,
-                                    fontSize: 11,
-                                  ),
+                                  // Cafe dish: no stock to show.
+                                  p.isDish
+                                      ? const BariPill(
+                                          key: Key('dish_badge'),
+                                          text: 'Taom',
+                                          color: BariBizColors.kassaEmerald,
+                                          fontSize: 11,
+                                        )
+                                      : BariPill(
+                                          text: p.stockLabel,
+                                          color: stockColor,
+                                          fontSize: 11,
+                                        ),
                                 ],
                               ),
                               const SizedBox(height: 2),
@@ -395,6 +403,7 @@ extension WarehouseSections on WarehouseScreenState {
                                       ),
                                     ),
                                   ),
+                                  if (!p.isDish) ...[
                                   const SizedBox(width: 6),
                                   FilledButton(
                                     style: FilledButton.styleFrom(
@@ -421,6 +430,7 @@ extension WarehouseSections on WarehouseScreenState {
                                       ),
                                     ),
                                   ),
+                                  ],
                                 ],
                               ),
                             ],

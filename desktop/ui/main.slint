@@ -77,6 +77,21 @@ import { OmborScreen } from "screens/ombor_screen.slint";
 import { KirimScreen } from "screens/kirim_screen.slint";
 import { ProductForm } from "screens/intake_modal.slint";
 import { AnalyticsScreen } from "screens/analytics_screen.slint";
+import { CafeState, CafeCategoryRow, CafeTileRow, CafeOrderRow, CafeModuleRow } from "cafe/cafe_state.slint";
+import { CafeMenuScreen } from "cafe/cafe_menu_screen.slint";
+import { CafeSetup } from "cafe/cafe_setup.slint";
+import { CafeStationsState, CafeStationRow, CafeStationCatRow } from "cafe/kitchen_stations.slint";
+import { CafeMenuForm, CafeMenuOrderRow, CafeMxikRow } from "cafe/cafe_menu_admin.slint";
+import { CafeModifierState, CafeModOptionRow, CafeModGroupRow, CafeModAssignRow, CafeModAdminGroupRow, CafeModItemRow } from "cafe/cafe_modifiers.slint";
+import { CafeRecipe, CafeRecipeRow, CafeRecipePick } from "cafe/cafe_recipe_editor.slint";
+import { CafeCombo, CafeComboOptionRow, CafeComboSlotRow, CafeComboEditChoice, CafeComboEditSlot, CafeComboPickRow } from "cafe/cafe_combos.slint";
+import { CafeLoyalty } from "cafe/cafe_loyalty.slint";
+import { CafeDelivery, CafeDeliveryRow } from "cafe/cafe_delivery.slint";
+import { CafeQrMenu, QrTableCard } from "cafe/cafe_qr_menu.slint";
+import { CafeQrCall, QrCallRow, QrCallBanner } from "cafe/cafe_qr_call.slint";
+import { CafeTablesState, CafeTableTile, CafeZoneChip, CafeSplitRow, CafeEqualShare } from "cafe/cafe_tables.slint";
+import { CafeAnalyticsState, CafeHourBar, CafeDishRow } from "cafe/cafe_analytics_tab.slint";
+import { CustomerDisplay } from "customer_display.slint";
 
 export {
     Theme,
@@ -116,6 +131,19 @@ export {
     PrintLogRow,
 }
 export { DevicesState, DeviceRow, SyncHealth }
+export { CafeState, CafeCategoryRow, CafeTileRow, CafeOrderRow, CafeModuleRow }
+export { CafeStationsState, CafeStationRow, CafeStationCatRow }
+export { CafeMenuForm, CafeMenuOrderRow, CafeMxikRow }
+export { CafeModifierState, CafeModOptionRow, CafeModGroupRow, CafeModAssignRow, CafeModAdminGroupRow, CafeModItemRow }
+export { CafeRecipe, CafeRecipeRow, CafeRecipePick }
+export { CafeCombo, CafeComboOptionRow, CafeComboSlotRow, CafeComboEditChoice, CafeComboEditSlot, CafeComboPickRow }
+export { CafeLoyalty }
+export { CafeDelivery, CafeDeliveryRow }
+export { CafeQrMenu, QrTableCard }
+export { CafeQrCall, QrCallRow }
+export { CafeTablesState, CafeTableTile, CafeZoneChip, CafeSplitRow, CafeEqualShare }
+export { CafeAnalyticsState, CafeHourBar, CafeDishRow }
+export { CustomerDisplay }
 export component MainWindow inherits Window {
     title: "Bari Biz! — POS & Ombor";
     icon: @image-url("../assets/baribiz_icon.png");
@@ -1129,7 +1157,38 @@ export component MainWindow inherits Window {
                 }
 
                 // KASSA SCREENS
-            if !Theme.is-ombor && root.kassa-tab == 0: KassaScreen {
+            // Kafe / fast-food: menyu plitkalari (do'kon rejimida CafeState.menu-grid = false, KassaScreen o'zgarmaydi).
+            if !Theme.is-ombor && root.kassa-tab == 0 && CafeState.menu-grid: CafeMenuScreen {
+                    vertical-stretch: 1;
+                    keyboard-open: root.any-keyboard-open;
+                    cart-items: root.cart-items;
+                    total-text: root.total-text;
+                    total-count-text: root.total-count-text;
+                    done-title: root.done-title;
+                    done-amount: root.done-amount;
+                    done-info: root.done-info;
+                    done-receipt: root.done-receipt;
+                    done-print-failed: root.done-print-failed;
+                    reprint-done-receipt => { root.reprint-done-receipt(); }
+                    pay-error: root.pay-error;
+                    no-receipt: root.no-receipt;
+                    quick-cash <=> root.quick-cash;
+                    catalog-open <=> root.catalog-open;
+                    catalog-items: root.products;
+                    price-filter-text: root.price-filter-text;
+                    inc-qty(i) => { root.inc-qty(i); }
+                    dec-qty(i) => { root.dec-qty(i); }
+                    select-line(i) => { root.select-line(i); }
+                    edit-cart-weight(i) => { root.edit-cart-weight(i); }
+                    pay-cash-now => { root.pay-cash-now(); }
+                    pay-card-now => { root.pay-card-now(); }
+                    open-mixed => { root.mixed-open = true; }
+                    toggle-no-receipt => { root.toggle-no-receipt(); }
+                    add-from-catalog(bc) => { root.quick-add-barcode(bc); }
+                    catalog-dismissed => { root.catalog-dismissed(); }
+                    request-keyboard => { root.keyboard-numeric = false; root.keyboard-open = true; }
+                }
+            if !Theme.is-ombor && root.kassa-tab == 0 && !CafeState.menu-grid: KassaScreen {
                     window-width: root.width;
                     vertical-stretch: 1;
                     keyboard-open: root.any-keyboard-open;
@@ -1775,6 +1834,13 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Guest calls from table QR cards (cafe module qr_call): small cards top-right, never blocking; "OK" dismisses.
+    if CafeQrCall.calls.length > 0: QrCallBanner {
+        x: parent.width - self.width - 16px;
+        y: root.toast-message != "" ? 140px : 66px;
+        width: Math.min(parent.width - 32px, 380px);
+    }
+
     // New-device banner (stays ~8 s; Rust clears it)
     if DevicesState.new-device-name != "": Rectangle {
         x: (parent.width - self.width) / 2;
@@ -1957,21 +2023,6 @@ export component MainWindow inherits Window {
         request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
     }
 
-    // PIN Lock Modal overlay (drawn after the cash dialog so the owner's PIN for a big cash operation shows on top)
-    if root.pin-modal-open: PinModal {
-        width: parent.width;
-        height: parent.height;
-        pin-length: root.pin-length;
-        error-message: root.pin-error;
-
-        // the 4th digit sends the PIN by itself (like the login screen); "KIRISH" stays for a keyboard
-        digit-pressed(d) => { root.pin-digit(d); if (root.pin-length == 4) { root.pin-submit(); } }
-        clear-pressed => { root.pin-clear(); }
-        backspace-pressed => { root.pin-backspace(); }
-        submit-pressed => { root.pin-submit(); }
-        cancel-pressed => { root.pin-modal-open = false; root.devices-jump-pending = false; root.pin-cancelled(); }
-    }
-
     // K11: close the shift (Z report). Opened from the menu (tab 2) or from the sign-in dialog (K7).
     if root.z-open && root.is-authenticated: ZCloseScreen {
         x: 0px;
@@ -2008,6 +2059,22 @@ export component MainWindow inherits Window {
         denom-key(k) => { root.shift-key(k); }
         denom-apply => { root.z-denom-apply(); }
         denom-cancel => { root.z-denom-open = false; }
+    }
+
+    // PIN Lock Modal overlay (drawn after the cash dialog and the Z close screen so the owner's PIN for a big cash
+    // operation or a Z close with cash-on-delivery orders still out shows on top)
+    if root.pin-modal-open: PinModal {
+        width: parent.width;
+        height: parent.height;
+        pin-length: root.pin-length;
+        error-message: root.pin-error;
+
+        // the 4th digit sends the PIN by itself (like the login screen); "KIRISH" stays for a keyboard
+        digit-pressed(d) => { root.pin-digit(d); if (root.pin-length == 4) { root.pin-submit(); } }
+        clear-pressed => { root.pin-clear(); }
+        backspace-pressed => { root.pin-backspace(); }
+        submit-pressed => { root.pin-submit(); }
+        cancel-pressed => { root.pin-modal-open = false; root.devices-jump-pending = false; root.pin-cancelled(); }
     }
 
     // K12: close the forgotten shift of another cashier
@@ -2166,6 +2233,12 @@ export component MainWindow inherits Window {
     }
 
     // Built-in Instant 0ms POS Touch Keyboard + Numpad (works on 100% of inputs!)
+    // Kafe / fast-food: "Biznes turi va modullar" (Ombor > Sozlamalar yoki birinchi ishga tushishda egasiga bir marta).
+    if !root.splash-visible && (CafeState.setup-open || (CafeState.first-run && root.is-authenticated && root.is-owner-session)): CafeSetup {
+        keyboard-open: root.keyboard-open;
+        request-keyboard => { root.keyboard-numeric = false; root.keyboard-open = true; }
+    }
+
     if root.keyboard-open && !root.splash-visible: TouchKeyboard {
         x: 0px;
         y: parent.height - self.height;

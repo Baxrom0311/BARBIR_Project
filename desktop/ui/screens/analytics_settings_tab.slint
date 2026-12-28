@@ -4,6 +4,8 @@ import { DevicesState, SyncHealth } from "../devices.slint";
 import { UzPhoneInput } from "../components/uz_phone_input.slint";
 // AboutSlint: attribution required by the Slint Royalty-free license (shown in "Dastur haqida").
 import { AboutSlint, Palette } from "std-widgets.slint";
+import { CafeState } from "../cafe/cafe_state.slint";
+import { CustomerDisplay } from "../customer_display.slint";
 
 component Chip inherits Rectangle {
     in property <string> label;
@@ -382,6 +384,8 @@ export component SettingsTab inherits Rectangle {
 
                             // ---------------------------------------------------------- 1: Kassa va printer
                             if root.section == 1: Text { text: "Kassa va printer"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                            // Kafe / fast-food (V2): biznes turi, modullar, oshxona printeri.
+                            if root.section == 1: BigButton { label: "Biznes turi va modullar (Do'kon / Fast-food / Kafe)"; outline: true; clicked => { CafeState.open-setup(); } }
                             if root.section == 1: HorizontalLayout {
                                 spacing: 12px;
                                 StepField {
@@ -505,6 +509,54 @@ export component SettingsTab inherits Rectangle {
                                     }
                                     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
                                 }
+                            }
+
+                            // Mijoz ekrani (customer display): a tablet / second monitor browser facing the customer.
+                            if root.section == 1: Rectangle { height: 1px; background: Theme.k-border-soft; }
+                            if root.section == 1: Text { text: "Mijoz ekrani"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                            if root.section == 1: ToggleRow {
+                                title: "Mijoz ekrani";
+                                detail: "Planshet, telefon yoki 2-monitor brauzerida savat va JAMI mijozga ko'rinadi";
+                                on: CustomerDisplay.enabled;
+                                last: !CustomerDisplay.enabled;
+                                clicked => { CustomerDisplay.toggle(); }
+                            }
+                            if root.section == 1 && CustomerDisplay.enabled: HorizontalLayout {
+                                spacing: 14px;
+                                // oq fon: QR qorong'i rejimda ham o'qiladi
+                                Rectangle {
+                                    width: 164px; height: 164px; border-radius: 6px; background: #FFFFFF;
+                                    Image { width: 164px; height: 164px; source: CustomerDisplay.qr; image-fit: contain; image-rendering: pixelated; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 6px; alignment: start;
+                                    Text { text: "Mijozga qaragan planshet kamerasi bilan QR ni skanerlang yoki brauzerda shu manzilni oching (kassa bilan bir Wi-Fi tarmog'ida):"; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                                    Text { text: CustomerDisplay.url; font-size: 14px; font-weight: 800; color: Theme.k-text; wrap: word-wrap; }
+                                    HorizontalLayout {
+                                        spacing: 8px; alignment: start;
+                                        Chip { label: "Yangi kalit"; clicked => { CustomerDisplay.regen-key(); } }
+                                    }
+                                    Text { text: "Yangi kalit: eski manzil ishlamay qoladi"; font-size: 11px; color: Theme.k-muted; wrap: word-wrap; }
+                                }
+                            }
+                            if root.section == 1 && CustomerDisplay.enabled: ToggleRow {
+                                title: "Oq fon";
+                                detail: "O'chiq bo'lsa qora fon (yuqori kontrast)";
+                                on: CustomerDisplay.light;
+                                clicked => { CustomerDisplay.toggle-light(); }
+                            }
+                            if root.section == 1 && CustomerDisplay.enabled: HorizontalLayout {
+                                spacing: 12px;
+                                SField { horizontal-stretch: 1; label: "REKLAMA MATNI (SAVAT BO'SH BO'LGANDA)"; placeholder: "Masalan: Bugun Pepsi 1L -10%"; value <=> CustomerDisplay.promo; focused(y) => { root.reveal(y); } }
+                                VerticalLayout {
+                                    width: 120px; spacing: 4px;
+                                    Text { text: " "; font-size: 11px; }
+                                    BigButton { height: 48px; label: "Saqlash"; outline: true; clicked => { CustomerDisplay.save-promo(); } }
+                                }
+                            }
+                            if root.section == 1 && CustomerDisplay.status != "": Text {
+                                text: CustomerDisplay.status; font-size: 12px; font-weight: 700; wrap: word-wrap;
+                                color: CustomerDisplay.status-error ? (Theme.dark-mode ? #FCA5A5 : #B91C1C) : Theme.k-green;
                             }
 
                             // ---------------------------------------------------------- 2: Qurilmalar

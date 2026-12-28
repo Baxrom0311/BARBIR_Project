@@ -10,6 +10,21 @@ fn fmt_stock_qty(unit: &str, qty: i64) -> String {
     }
 }
 
+/// Cafe service charge: 0 <= charge <= 30% of the receipt after discount (`base`).
+pub(crate) fn validate_service_charge(charge: i64, base: i64) -> DbResult<()> {
+    if charge < 0 {
+        return Err(DbError::Validation("Xizmat haqi manfiy bo'lishi mumkin emas!".into()));
+    }
+    let max_pct = i128::from(crate::cafe::features::MAX_SERVICE_CHARGE_PCT);
+    if i128::from(charge) * 100 > i128::from(base.max(0)) * max_pct {
+        return Err(DbError::Validation(format!(
+            "Xizmat haqi ({} so'm) chek summasining {max_pct}% idan oshmasligi kerak!",
+            crate::db::format_uzs(charge)
+        )));
+    }
+    Ok(())
+}
+
 impl Database {
     /// Executes an atomic checkout transaction:
     /// 1. Verifies DataMatrix uniqueness in `sold_markings`
@@ -112,14 +127,25 @@ impl Database {
             let mut sale_items: Vec<SaleItemRecord> = Vec::with_capacity(input.items.len());
             let mut seen_markings: HashSet<String> = HashSet::new();
             let mut stock_demand: HashMap<String, (String, i64, i64)> = HashMap::new();
+            // Stock rule (read once): a `track_stock = 0` dish moves no stock only in a cafe with "Qoldiqsiz taomlar"
+            // on; in a shop every product moves stock. `stock_moved[i]` = the decision for `sale_items[i]`.
+            let cafe_stockless = crate::cafe::menu::cafe_stockless_enabled(&tx);
+            let mut stock_moved: Vec<bool> = Vec::with_capacity(input.items.len());
+            // Cafe texnik karta (empty unless the `recipes` module is on): portion cost + ingredient deduction.
+            let recipes = crate::cafe::recipes::RecipeBook::load_tx(&tx, cafe_stockless);
+            // Cafe kombo to'plamlari (empty unless `combos` + the stockless rule are on): one priced line per combo,
+            // its components' stock / ingredients deducted below. `combo_components[i]` belongs to `sale_items[i]`.
+            let combos = crate::cafe::combos::ComboBook::load_tx(&tx, cafe_stockless);
+            let mut combo_sold: Vec<(crate::cafe::combos::ResolvedCombo, i64)> = Vec::new();
+            let mut combo_components: Vec<Vec<crate::cafe::combos::ComboComponentLine>> = Vec::with_capacity(input.items.len());
 
-            for item in &input.items {
+            for (item_idx, item) in input.items.iter().enumerate() {
                 if item.input_qty <= 0 {
                     return Err(DbError::Validation("Tovar soni musbat bo'lishi kerak".into()));
                 }
 
                 // Fetch current active product state & live stock inside transaction
-                let (name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit_raw): (
+                let (name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit_raw, track_stock): (
                     String,
                     String,
                     i64,
@@ -130,9 +156,10 @@ impl Database {
                     bool,
                     bool,
                     String,
+                    bool,
                 ) = tx
                     .query_row(
-                        "SELECT name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit
+                        "SELECT name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit, track_stock
                          FROM products WHERE id = ?1 AND is_active = 1",
                         params![item.product_id],
                         |r| {
@@ -147,6 +174,7 @@ impl Database {
                                 r.get::<_, i64>(7)? != 0,
                                 r.get::<_, i64>(8)? != 0,
                                 r.get(9)?,
+                                r.get::<_, i64>(10)? != 0,
                             ))
                         },
                     )
@@ -171,14 +199,16 @@ impl Database {
                     .entry(item.product_id.clone())
                     .or_insert_with(|| (name.clone(), stock_qty, 0));
                 entry.2 = entry.2.saturating_add(base_qty);
-                if !allow_oversell && entry.1 <= 0 {
+                // Stockless cafe dishes are sold without stock: no check here, no decrement below.
+                let moves_stock = !(cafe_stockless && !track_stock);
+                if moves_stock && !allow_oversell && entry.1 <= 0 {
                     return Err(DbError::Validation(format!(
                         "Omborda qoldiq qolmagan: {} (0 {})",
                         entry.0,
                         unit_code
                     )));
                 }
-                if !allow_oversell && entry.2 > entry.1 {
+                if moves_stock && !allow_oversell && entry.2 > entry.1 {
                     return Err(DbError::Validation(format!(
                         "Omborda yetarli qoldiq yo'q: {} (omborda: {}, so'raldi: {})",
                         entry.0,
@@ -187,10 +217,45 @@ impl Database {
                     )));
                 }
 
+                // A combo (stockless combo product sold by the piece): its components are checked like cart lines.
+                let combo = if !moves_stock && !sold_as_pack && !is_weighed && !combos.is_empty() {
+                    let picks = crate::cafe::combos::picks_for(input.cafe.as_ref(), item_idx, &item.product_id);
+                    combos
+                        .resolve(&item.product_id, &picks)
+                        .map_err(|m| DbError::Validation(format!("«{name}» kombosini sotib bo'lmaydi: {m}")))?
+                } else {
+                    None
+                };
+                if let Some(c) = &combo {
+                    for comp in c.components.iter().filter(|comp| comp.track_stock) {
+                        let need = comp.qty.saturating_mul(base_qty);
+                        let e = stock_demand
+                            .entry(comp.product_id.clone())
+                            .or_insert_with(|| (comp.name.clone(), comp.stock_qty, 0));
+                        e.2 = e.2.saturating_add(need);
+                        if !allow_oversell && e.1 <= 0 {
+                            return Err(DbError::Validation(format!("Omborda qoldiq qolmagan: {} (0 dona)", e.0)));
+                        }
+                        if !allow_oversell && e.2 > e.1 {
+                            return Err(DbError::Validation(format!(
+                                "Omborda yetarli qoldiq yo'q: {} (omborda: {}, so'raldi: {})",
+                                e.0,
+                                fmt_stock_qty("dona", e.1),
+                                fmt_stock_qty("dona", e.2)
+                            )));
+                        }
+                    }
+                }
+
                 let unit_price = if sold_as_pack {
                     pack_sale_price.unwrap_or_else(|| sale_price.saturating_mul(pq))
                 } else {
                     sale_price
+                };
+                // Combo: price of the combo product + surcharges of the picked swaps (from the stored definition).
+                let unit_price = match &combo {
+                    Some(c) => sale_price.saturating_add(c.surcharge()),
+                    None => unit_price,
                 };
                 // Pack lines: price per pack x packs; single / weighed lines: crate::weight handles grams.
                 let line_total = if sold_as_pack {
@@ -204,6 +269,17 @@ impl Database {
                         "Summa 0 so'm bo'lib qoldi: {name} — vazn juda kichik yoki narx noto'g'ri"
                     )));
                 }
+                // A stock-tracked dish is not made from its recipe here (its own stock moves), so its own cost applies.
+                let cost_price = if moves_stock {
+                    cost_price
+                } else {
+                    recipes.unit_cost(&item.product_id, is_weighed).unwrap_or(cost_price)
+                };
+                // Combo: sum of its components' costs (profit stays right whatever the combo price).
+                let cost_price = match &combo {
+                    Some(c) => c.unit_cost(&recipes),
+                    None => cost_price,
+                };
                 let line_cost = crate::weight::line_amount(is_weighed, cost_price, base_qty)
                     .ok_or_else(|| DbError::Validation(format!("Tannarx juda katta: {name}")))?;
                 let line_profit = line_total - line_cost;
@@ -240,6 +316,7 @@ impl Database {
 
                 subtotal_uzs = subtotal_uzs.saturating_add(line_total);
                 total_cost_uzs = total_cost_uzs.saturating_add(line_cost);
+                stock_moved.push(moves_stock);
 
                 sale_items.push(SaleItemRecord {
                     id: new_id(),
@@ -264,6 +341,10 @@ impl Database {
                     is_weighed,
                     unit: if is_weighed { unit_code.to_string() } else { String::new() },
                 });
+                combo_components.push(combo.as_ref().map(|c| c.component_lines()).unwrap_or_default());
+                if let Some(c) = combo {
+                    combo_sold.push((c, base_qty));
+                }
             }
 
             if input.discount_uzs > subtotal_uzs {
@@ -297,11 +378,30 @@ impl Database {
                     }
                 }
             }
-            let discount_uzs = input.discount_uzs;
-            let total_uzs = subtotal_uzs - discount_uzs;
+            // Cafe loyalty (bonus): checked against the live balance and the cap of the receipt after the manual
+            // discount, then ADDED to the discount (paying with bonus is a discount: totals, shift money and the fiscal
+            // receipt only see real money). `None` for shops and without the module: the discount is unchanged.
+            let loyalty_plan = crate::cafe::loyalty::plan_tx(
+                &tx,
+                input.cafe.as_ref().and_then(|c| c.loyalty.as_ref()),
+                subtotal_uzs - input.discount_uzs,
+            )?;
+            let bonus_uzs = loyalty_plan.as_ref().map_or(0, |p| p.spend);
+            let discount_uzs = input.discount_uzs + bonus_uzs;
+            // Cafe service charge: added on top of the total after discount. It is revenue with no cost, so it is
+            // part of net_profit_uzs (and of the shift totals through the payment split) but of no line_profit.
+            let service_charge_uzs = input.cafe.as_ref().map_or(0, |c| c.service_charge_uzs);
+            validate_service_charge(service_charge_uzs, subtotal_uzs - discount_uzs)?;
+            // Cafe delivery: the fee is added on top like the service charge (never discounted; revenue with no cost,
+            // so it is part of net_profit_uzs). `None` without delivery meta: the total is unchanged.
+            let delivery = crate::cafe::delivery::checkout_delivery_tx(&tx, input.cafe.as_ref())?;
+            let delivery_fee_uzs = delivery.as_ref().map_or(0, |d| d.fee_uzs);
+            let total_uzs = subtotal_uzs - discount_uzs + service_charge_uzs + delivery_fee_uzs;
             let net_profit_uzs = total_uzs - total_cost_uzs;
 
             let pay = resolve_payment(total_uzs, input.payment_method, input.paid_uzs, input.split)?;
+            // "Kuryer oladi" (cash on delivery): the courier collects cash, so no card / nasiya part.
+            crate::cafe::delivery::check_cod_payment(delivery.as_ref(), pay.card, pay.debt)?;
             let (paid_uzs, change_uzs) = (pay.paid, pay.change);
             let stored_method = if input.split.is_some() { pay.dominant() } else { input.payment_method };
 
@@ -335,13 +435,13 @@ impl Database {
                 ],
             )?;
 
-            for si in &sale_items {
+            for (si, &moved) in sale_items.iter().zip(stock_moved.iter()) {
                 tx.execute(
                     "INSERT INTO sale_items (
                         id, sale_id, product_id, product_name, barcode, sold_as_pack,
                         pack_qty, input_qty, base_qty, unit_price, unit_cost,
-                        line_total, line_profit, marking_code, is_weighed
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        line_total, line_profit, marking_code, is_weighed, stock_moved
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         si.id,
                         si.sale_id,
@@ -358,13 +458,16 @@ impl Database {
                         si.line_profit,
                         si.marking_code,
                         i64::from(si.is_weighed),
+                        i64::from(moved),
                     ],
                 )?;
 
-                tx.execute(
-                    "UPDATE products SET stock_qty = stock_qty - ?1 WHERE id = ?2",
-                    params![si.base_qty, si.product_id],
-                )?;
+                if moved {
+                    tx.execute(
+                        "UPDATE products SET stock_qty = stock_qty - ?1 WHERE id = ?2",
+                        params![si.base_qty, si.product_id],
+                    )?;
+                }
 
                 if let Some(code) = &si.marking_code {
                     tx.execute(
@@ -373,6 +476,15 @@ impl Database {
                         params![code, si.product_id, sale_id, now],
                     )?;
                 }
+            }
+
+            // Only stockless dish lines are made from their recipe: a stock-tracked dish already lost its own stock.
+            // A combo line is made from its components (below), never from a recipe of the combo product itself.
+            let recipe_moved: Vec<bool> =
+                stock_moved.iter().zip(combo_components.iter()).map(|(m, c)| *m || !c.is_empty()).collect();
+            recipes.deduct_tx(&tx, &sale_id, &sale_items, &recipe_moved, &input.cashier_name, &now);
+            if !combo_sold.is_empty() {
+                crate::cafe::combos::deduct_tx(&tx, &sale_id, &combo_sold, &recipes, &input.cashier_name, &now)?;
             }
 
             let (cash_add, card_add, debt_add) = (pay.cash, pay.card, pay.debt);
@@ -484,7 +596,7 @@ impl Database {
                 )?;
             }
 
-            let record = SaleRecord {
+            let mut record = SaleRecord {
                 id: sale_id.clone(),
                 receipt_number,
                 shift_id: input.shift_id,
@@ -505,7 +617,24 @@ impl Database {
                 created_at: now,
                 items: sale_items,
                 kassa_no,
+                cafe: None,
             };
+            if let Some(meta) = &input.cafe {
+                record.cafe = Some(crate::cafe::orders::insert_order_tx_with_components(
+                    &tx,
+                    &sale_id,
+                    meta,
+                    &record.created_at,
+                    &combo_components,
+                )?);
+            }
+            // Loyalty ledger entries (spend + earn) and their outbox rows, in this transaction. Earned on the money
+            // really received: the total after bonus, without the nasiya part.
+            if let (Some(plan), Some(order)) = (loyalty_plan.as_ref(), record.cafe.as_mut()) {
+                let earn_base = (record.total_uzs - record.debt_uzs).max(0);
+                order.loyalty =
+                    Some(crate::cafe::loyalty::record_sale_tx(&tx, plan, &sale_id, earn_base, &record.created_at)?);
+            }
 
             crate::db::remote::enqueue_sale_approved(&tx, &record, Some(approver.as_str()))?;
             tx.commit()?;

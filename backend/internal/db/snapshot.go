@@ -18,6 +18,12 @@ const (
 	SectionSales     = "sales"
 	SectionShifts    = "shifts"
 	SectionCashOps   = "cash_ops"
+	// SectionCafeConfig: the shop's cafe configuration (menu tiles, modifier groups, dish links, recipes, tables),
+	// items shaped exactly like the cafe_config event payload, deletions included (data null).
+	SectionCafeConfig = "cafe_config"
+	// SectionLoyalty: the shop's loyalty ledger (cafe bonus / cashback), items shaped exactly like the loyalty_entry
+	// event payload. Empty for shops that never used loyalty; a kassa INSERT-OR-IGNOREs them (balances = SUM(delta)).
+	SectionLoyalty = "loyalty"
 )
 
 const (
@@ -84,12 +90,13 @@ var snapshotSQL = map[string]string{
 			'id', id, 'name', name, 'barcode', barcode, 'pack_barcode', pack_barcode, 'category', category,
 			'pack_qty', pack_qty, 'stock_qty', stock_qty, 'min_stock_qty', min_stock_qty, 'min_qty', min_qty, 'max_qty', max_qty, 'cost_price', cost_price,
 			'sale_price', sale_price, 'pack_sale_price', pack_sale_price, 'is_marked', is_marked, 'is_active', is_active,
-			'sku', sku, 'is_weighed', is_weighed, 'unit', unit, 'created_at', created_at, 'updated_at', updated_at)::text
+			'sku', sku, 'is_weighed', is_weighed, 'unit', unit, 'track_stock', track_stock,
+			'created_at', created_at, 'updated_at', updated_at)::text
 		FROM products WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
 		ORDER BY id LIMIT $5`,
 
 	SectionSales: `
-		SELECT 0 AS ord, s.id, jsonb_build_object(
+		SELECT 0 AS ord, s.id, (jsonb_build_object(
 			'id', s.id, 'receipt_number', s.receipt_number, 'shift_id', s.shift_id, 'cashier_name', s.cashier_name,
 			'payment_method', s.payment_method, 'customer_name', s.customer_name, 'subtotal_uzs', s.subtotal_uzs,
 			'discount_uzs', s.discount_uzs, 'total_uzs', s.total_uzs, 'paid_uzs', s.paid_uzs, 'change_uzs', s.change_uzs,
@@ -101,7 +108,22 @@ var snapshotSQL = map[string]string{
 				'barcode', i.barcode, 'sold_as_pack', i.sold_as_pack, 'pack_qty', i.pack_qty, 'input_qty', i.input_qty,
 				'base_qty', i.base_qty, 'unit_price', i.unit_price, 'unit_cost', i.unit_cost, 'line_total', i.line_total,
 				'line_profit', i.line_profit, 'marking_code', i.marking_code) ORDER BY i.id)
-				FROM sale_items i WHERE i.shop_id = s.shop_id AND i.sale_id = s.id), '[]'::jsonb))::text
+				FROM sale_items i WHERE i.shop_id = s.shop_id AND i.sale_id = s.id), '[]'::jsonb))
+			-- cafe sales only: plain shop sales keep exactly the old shape (no "cafe" key)
+			|| COALESCE((SELECT jsonb_build_object('cafe', jsonb_build_object(
+				'id', o.id, 'sale_id', o.sale_id, 'order_no', o.order_no, 'order_day', o.order_day,
+				'order_type', o.order_type, 'table_label', o.table_label, 'note', o.note,
+				'service_charge_uzs', o.service_charge_uzs, 'kitchen_status', o.kitchen_status, 'created_at', o.created_at,
+				'lines', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+					'product_id', l.product_id, 'name', l.name, 'qty', l.qty, 'note', l.note, 'to_kitchen', l.to_kitchen)
+					ORDER BY l.line_no)
+					FROM cafe_order_lines l WHERE l.shop_id = o.shop_id AND l.order_id = o.id), '[]'::jsonb))
+				-- delivery orders only (omitempty, as in the payload)
+				|| CASE WHEN o.delivery IS NOT NULL THEN jsonb_build_object('delivery', o.delivery) ELSE '{}'::jsonb END)
+				FROM cafe_orders o WHERE o.shop_id = s.shop_id AND o.sale_id = s.id), '{}'::jsonb)
+			-- linked refunds only (omitempty, as in the sale payload): every other sale keeps the old shape
+			|| CASE WHEN s.refund_of_sale_id <> '' THEN jsonb_build_object('refund_of_sale_id', s.refund_of_sale_id)
+				ELSE '{}'::jsonb END)::text
 		FROM sales s WHERE s.shop_id = $1 AND s.kassa_no = $2::int AND (0, s.id) > ($3::int, $4::text)
 		ORDER BY s.id LIMIT $5`,
 
@@ -146,6 +168,24 @@ var snapshotSQL = map[string]string{
 				'kassa_no', kassa_no)::text
 			FROM customer_debt_txs WHERE shop_id = $1
 		) u WHERE (ord, id) > ($3::int, $4::text) ORDER BY ord, id LIMIT $5`,
+
+	// Cafe configuration in dependency order (tables, menu tiles, groups, dish links, recipes; then kind, key), so a
+	// client applying the stream in order never meets a link before its group. Items = cafe_config event payloads.
+	SectionCafeConfig: `
+		SELECT 0 AS ord, sk, j FROM (
+			SELECT ((CASE kind WHEN 'table' THEN '0' WHEN 'menu_item' THEN '1' WHEN 'modifier_group' THEN '2'
+				WHEN 'dish_modifiers' THEN '3' ELSE '4' END) || ':' || kind || ':' || key) COLLATE "C" AS sk,
+				jsonb_build_object('kind', kind, 'key', key, 'data', data,
+					'updated_at', to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))::text AS j
+			FROM cafe_config WHERE shop_id = $1 AND $2::int >= 0
+		) u WHERE (0, sk) > ($3::int, $4::text COLLATE "C") ORDER BY sk LIMIT $5`,
+
+	// Loyalty ledger lines (append-only, every kassa of the shop), ordered by id. Items = loyalty_entry payloads.
+	SectionLoyalty: `
+		SELECT 0 AS ord, id, jsonb_build_object(
+			'id', id, 'phone', phone, 'delta', delta, 'sale_id', sale_id, 'kind', kind, 'created_at', created_at)::text
+		FROM loyalty_entries WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
+		ORDER BY id LIMIT $5`,
 
 	SectionSuppliers: `
 		SELECT ord, id, j FROM (

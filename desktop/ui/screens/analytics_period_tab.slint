@@ -58,6 +58,9 @@ export component AnalyticsPeriodTab inherits VerticalLayout {
     in property <string> sync-text: "Sinxronlangan";
     callback select-analytics-period(int);
     in property <[TopProductRow]> top-products: [];
+    // Kafe rejimida davr tugmalari yonida "Kafe" tabi tugmasi (do'konda false).
+    in property <bool> show-cafe: false;
+    callback open-cafe();
 
     vertical-stretch: 1;
     spacing: 8px;
@@ -74,6 +77,11 @@ export component AnalyticsPeriodTab inherits VerticalLayout {
                 root.analytics-period = p.id;
                 root.select-analytics-period(p.id);
             }
+        }
+        if root.show-cafe: PeriodChip {
+            y: (parent.height - self.height) / 2;
+            label: "Kafe";
+            clicked => { root.open-cafe(); }
         }
         Rectangle { horizontal-stretch: 1; }
         HorizontalLayout {

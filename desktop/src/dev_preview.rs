@@ -289,7 +289,7 @@ pub(crate) fn snapshot_if_requested(ui: &MainWindow, state: &Rc<RefCell<AppState
             for (code, qty) in [("4780000000011", 2), ("4780000000012", 1)] {
                 if let Ok(Some(m)) = st.db.resolve_scanned_code(code) {
                     let product = m.product;
-                    st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty, marking_code: None });
+                    st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None });
                 }
             }
         }
@@ -317,7 +317,7 @@ pub(crate) fn snapshot_if_requested(ui: &MainWindow, state: &Rc<RefCell<AppState
             let mut st = state.borrow_mut();
             // one receipt left waiting (the board's amber warning)
             if let Ok(Some(m)) = st.db.resolve_scanned_code("4780000000012") {
-                st.active_cart_mut().push(CartLine { product: m.product, sold_as_pack: false, qty: 1, marking_code: None });
+                st.active_cart_mut().push(CartLine { product: m.product, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None });
             }
             crate::callbacks::shift_screens::open_z(ui, &mut st);
         }
@@ -429,7 +429,7 @@ fn dev_shift_world(ui: &MainWindow, state: &Rc<RefCell<AppState>>, world: DevWor
     let product = st.db.resolve_scanned_code("4780000000011").ok().flatten().map(|m| m.product.id);
     let sell = |st: &AppState, shift: &crate::db::sales::Shift, who: &str, qty: i64| {
         if let Some(pid) = &product {
-            let _ = st.db.complete_sale(CheckoutInput {
+            let _ = st.db.complete_sale(CheckoutInput { cafe: None,
                 split: None,
                 shift_id: shift.id.clone(),
                 cashier_name: who.into(),

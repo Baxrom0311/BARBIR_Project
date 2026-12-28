@@ -40,6 +40,16 @@ var schemaMigrations = []migration{
 	{"016", "sku_unique_typed_ts", skuTypedTsSQL},
 	{"017", "heartbeat_kassa", heartbeatKassaSQL},
 	{"018", "min_max_qty", minMaxQtySQL},
+	{"019", "cafe", cafeSQL},
+	{"020", "cafe_config", cafeConfigSQL},
+	{"021", "cafe_stats_links", cafeStatsLinksSQL},
+	{"022", "loyalty", loyaltySQL},
+	{"023", "qr_menu", qrMenuSQL},
+	{"024", "qr_calls", qrCallsSQL},
+	{"025", "cafe_delivery", cafeDeliverySQL},
+	{"026", "cafe_prep_times", cafePrepTimesSQL},
+	{"027", "cafe_delivery_status", cafeDeliveryStatusSQL},
+	{"028", "cafe_alerts", cafeAlertsSQL},
 }
 
 // migrationLockKey is the session advisory lock that serializes migrations across server instances.

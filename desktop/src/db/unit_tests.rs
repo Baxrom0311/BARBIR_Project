@@ -27,7 +27,7 @@ fn with_unit(db: &Database, name: &str, barcode: &str, unit: &str, stock: i64, c
 
 fn sell(db: &Database, product_id: &str, qty: i64) -> Result<SaleRecord, DbError> {
     let shift = db.ensure_open_shift("Kassir", 0).expect("shift");
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { cafe: None,
         split: None,
         shift_id: shift.id,
         cashier_name: "Kassir".into(),

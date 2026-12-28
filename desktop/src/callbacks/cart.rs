@@ -140,7 +140,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 let entered = st.active_slot;
                 st.held_at.remove(&entered);
                 st.last_scanned_idx = None;
+                // Kafe stollari: stolga bog'langan chekka qaytildi — telefon qo'shgan taomlar savatga birlashtiriladi.
+                crate::callbacks::cafe_tables::on_slot_entered(&ui, &mut st);
                 let adjusted = sync_carts_with_live_db(&mut st);
+                // Kafe: shu chekning o'z buyurtma turi (xizmat haqi unga qarab). Do'konda inert.
+                crate::callbacks::cafe::on_slot_switched(&ui, &st);
                 refresh_cart_ui(&ui, &st);
                 if adjusted {
                     set_toast(
@@ -187,6 +191,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if let Some(ui) = ui_weak.upgrade() {
                 let mut st = st_rc.borrow_mut();
                 let before = st.active_cart().clone();
+                // Kafe: yopilgan chekning taom izohlari keyingi chekka o'tib qolmasin (do'konda inert).
+                crate::callbacks::cafe::forget_slot_notes(st.active_slot, st.carts.len());
                 st.finish_active_cart();
                 crate::cart_audit::record(&st, &before, &[], crate::db::cart_audit::ACTION_CLEAR);
                 ui.set_discount_input("".into());
@@ -268,7 +274,17 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     );
                     return;
                 }
+                if let Some((pid, name, _, _)) = &check {
+                    // Kafe stop-list: "TUGADI" taomning sonini oshirib bo'lmaydi (qo'shishdagi bilan bir xil xabar).
+                    // Do'konda / modul o'chiq: so'rovsiz None.
+                    if let Some(msg) = crate::callbacks::cafe_stop::blocked(&st.db, pid, name) {
+                        set_toast(&ui, &mut st, &msg, true);
+                        return;
+                    }
+                }
                 if let Some((pid, _, step, _)) = check {
+                    // Kafe: qoldiqsiz taom uchun PIN ogohlantirishi yo'q. Do'konda doim false.
+                    let stockless = crate::callbacks::cafe::stockless(&st.db, &pid);
                     let live_stock = st
                         .db
                         .get_product_by_id(&pid)
@@ -279,7 +295,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         line.product.stock_qty = live_stock;
                         line.qty += 1;
                     }
-                    if cur_total.saturating_add(step) > live_stock {
+                    if !stockless && cur_total.saturating_add(step) > live_stock {
                         set_toast(&ui, &mut st, "Qoldiq yetarli emas: egasi PIN kerak", true);
                     }
                 }
@@ -505,7 +521,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                                 return;
                             }
                         };
-                        match apply_weight(st.active_cart_mut(), &WeightTarget::EditLine { index: idx }, &live, grams) {
+                        let stockless = crate::callbacks::cafe::stockless(&st.db, &live.id);
+                        match apply_weight_checked(st.active_cart_mut(), &WeightTarget::EditLine { index: idx }, &live, grams, !stockless) {
                             Ok(_) => refresh_cart_ui(&ui, &st),
                             Err(msg) => set_toast(&ui, &mut st, &msg, true),
                         }
@@ -523,7 +540,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         return;
                     }
                     let step = if line.sold_as_pack { line.product.pack_qty.max(1) } else { 1 };
-                    let live_stock = st.db.get_product_by_id(&line.product.id).map(|p| p.stock_qty).unwrap_or(0);
+                    let live_stock = if crate::callbacks::cafe::stockless(&st.db, &line.product.id) {
+                        i64::MAX
+                    } else {
+                        st.db.get_product_by_id(&line.product.id).map(|p| p.stock_qty).unwrap_or(0)
+                    };
                     let others = cart_base_qty_for_product(st.active_cart(), &line.product.id) - line.qty * step;
                     let over = others.saturating_add(qty.saturating_mul(step)) > live_stock;
                     if let Some(l) = st.active_cart_mut().get_mut(idx) {
@@ -605,7 +626,17 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     line_total: l.line_total(),
                 })
                 .collect();
-            let total = st.subtotal();
+            // Same amount as the screen (`current_total`): after the typed discount, plus the cafe service charge.
+            let subtotal = st.subtotal();
+            let discount = parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
+            let discount = discount + crate::callbacks::cafe_loyalty::bonus_for(&st, subtotal - discount);
+            let service = crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, subtotal - discount);
+            let extras = crate::hardware::printer::BasketSlipExtras {
+                total: current_total(&ui, &st),
+                discount,
+                service,
+                service_label: crate::cafe::service_charge_label(service, subtotal - discount),
+            };
             let cfg = crate::hardware::receipt_config::ReceiptConfig::load(&st.db);
             let store_name = st
                 .db
@@ -623,7 +654,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 .unwrap_or_else(|| "XP-80C".to_string());
             let cashier = st.actor_name();
             let time = format_tashkent_time(&chrono::Utc::now().to_rfc3339(), false);
-            let bytes = crate::hardware::printer::build_basket_slip_escpos(&store_name, &lines, total, &cashier, &time, &cfg);
+            let bytes =
+                crate::hardware::printer::build_basket_slip_escpos_with_extras(&store_name, &lines, &extras, &cashier, &time, &cfg);
             let ui_bg = ui.as_weak();
             std::thread::spawn(move || {
                 let res = crate::hardware::printer::send_raw_to_printer(&printer_name, &bytes);
@@ -670,6 +702,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let mut st = st_rc.borrow_mut();
             let before = st.active_cart().clone();
             crate::cart_audit::record(&st, &before, &[], crate::db::cart_audit::ACTION_CANCEL);
+            // Kafe: bekor qilingan chekning taom izohlari o'chadi, keyingi cheklarniki bittaga suriladi (do'konda inert).
+            crate::callbacks::cafe::forget_slot_notes(st.active_slot, st.carts.len());
             if st.carts.len() > 1 {
                 let slot = st.active_slot;
                 st.carts.remove(slot);
@@ -794,7 +828,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 /// Receipt total after the typed discount.
 fn current_total(ui: &MainWindow, st: &AppState) -> i64 {
     let subtotal = st.subtotal();
-    subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal)
+    let after_manual = subtotal - parse_i64_digits(&ui.get_discount_input()).clamp(0, subtotal);
+    // Kafe bonus (keshbek) chegirma kabi (do'kon / modul o'chiq -> 0).
+    let after_discount = after_manual - crate::callbacks::cafe_loyalty::bonus_for(st, after_manual);
+    after_discount
+        + crate::callbacks::cafe::service_charge_at(&st.db, st.active_slot, after_discount)
+        + crate::callbacks::cafe_delivery::fee_at(st)
 }
 
 fn get_pay_field(ui: &MainWindow, i: i32) -> String {

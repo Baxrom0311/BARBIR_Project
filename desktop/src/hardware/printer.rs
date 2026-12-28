@@ -155,7 +155,22 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
         format!("SAVDO CHEKI {}", sale.display_number(cfg.kassa_no))
     };
     push_ascii_line(&mut buf, &title);
+    if let Some(order) = &sale.cafe {
+        // Cafe sale: big order number (double width + height) and the order type.
+        buf.extend_from_slice(&[0x1D, 0x21, 0x11]);
+        push_ascii_line(&mut buf, &format!("BUYURTMA #{}", order.order_no));
+        buf.extend_from_slice(&[0x1D, 0x21, 0x00]);
+        push_ascii_line(&mut buf, crate::cafe::order_type_label(&order.order_type));
+    }
     buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    // Cafe delivery: who and where (the receipt travels with the courier). Nothing for other sales.
+    let delivery = sale.cafe.as_ref().and_then(|o| o.delivery.as_ref());
+    if let Some(d) = delivery {
+        buf.extend_from_slice(&[0x1B, 0x61, 0x00]);
+        for line in crate::cafe::delivery::receipt_lines(d) {
+            push_ascii_line(&mut buf, &line);
+        }
+    }
 
     // Left align (ESC a 0)
     buf.extend_from_slice(&[0x1B, 0x61, 0x00]);
@@ -182,12 +197,37 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
             let short: String = code.chars().take(24).collect();
             push_ascii_line(&mut buf, &format!("   [Asl Belgisi: {short}]"));
         }
+        // Cafe combo: its components under the one priced line, indented and unpriced (none for other lines).
+        for c in crate::cafe::combos::sale_item_components(sale.cafe.as_ref(), idx, &item.product_id) {
+            push_ascii_line(&mut buf, &crate::cafe::combos::receipt_component_line(c));
+        }
     }
 
     push_ascii_line(&mut buf, &dash);
-    if sale.discount_uzs > 0 {
+    let service = sale.cafe.as_ref().map_or(0, |o| o.service_charge_uzs);
+    // Cafe bonus (loyalty): the bonus spent is part of `discount_uzs`; it gets its own "Bonus:" line and only the
+    // manual rest is printed as "Chegirma:". Without loyalty `bonus_spent` is 0 and the lines are as before.
+    let loyalty = sale.cafe.as_ref().and_then(|o| o.loyalty.as_ref());
+    let bonus_spent = loyalty.map_or(0, |l| l.spent).clamp(0, sale.discount_uzs.max(0));
+    let manual_discount = sale.discount_uzs - bonus_spent;
+    let delivery_fee = delivery.map_or(0, |d| d.fee_uzs);
+    if sale.discount_uzs > 0 || service > 0 || delivery_fee > 0 {
         push_ascii_line(&mut buf, &pad_lr("Oraliq jami:", &format!("{} so'm", format_uzs(sale.subtotal_uzs)), w));
-        push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(sale.discount_uzs)), w));
+        if manual_discount > 0 {
+            push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(manual_discount)), w));
+        }
+        if bonus_spent > 0 {
+            push_ascii_line(&mut buf, &pad_lr("Bonus:", &format!("-{} so'm", format_uzs(bonus_spent)), w));
+        }
+    }
+    if service > 0 {
+        let base = sale.subtotal_uzs - sale.discount_uzs;
+        let label = format!("{}:", crate::cafe::service_charge_label(service, base));
+        push_ascii_line(&mut buf, &pad_lr(&label, &format!("{} so'm", format_uzs(service)), w));
+    }
+    if delivery_fee > 0 {
+        let label = format!("{}:", crate::cafe::delivery::FEE_LINE_NAME);
+        push_ascii_line(&mut buf, &pad_lr(&label, &format!("{} so'm", format_uzs(delivery_fee)), w));
     }
     // Bold ON + double height for JAMI TO'LOV
     buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
@@ -196,6 +236,13 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
     push_ascii_line(&mut buf, &pad_lr("Qabul qilindi:", &format!("{} so'm", format_uzs(sale.paid_uzs)), w));
     if sale.change_uzs > 0 {
         push_ascii_line(&mut buf, &pad_lr("Qaytim:", &format!("{} so'm", format_uzs(sale.change_uzs)), w));
+    }
+    if let Some(l) = loyalty {
+        // "Bonus +Z" (earned) and "Bonus qoldig'i: Y" (balance after this receipt). The "Bonus:" discount is above.
+        if l.earned > 0 {
+            push_ascii_line(&mut buf, &pad_lr("Bonus +", &format!("{} so'm", format_uzs(l.earned)), w));
+        }
+        push_ascii_line(&mut buf, &pad_lr("Bonus qoldig'i:", &format!("{} so'm", format_uzs(l.balance)), w));
     }
     push_ascii_line(&mut buf, &dash);
 
@@ -256,6 +303,66 @@ pub fn build_test_receipt_escpos(store_name: &str, store_phone: &str, cfg: &Rece
     buf
 }
 
+/// QR menu table card ("QR'ni chop etish", cafe module `qr_menu`): shop name, a big native QR code of the public menu
+/// URL, "Menyuni ko'rish uchun skanerlang" and the URL itself (for typing). ESC/POS only: a TSPL receipt printer drops
+/// QR blocks, so the caller must not send this there (see [`tspl_receipts_enabled`]). Never opens the till.
+pub fn build_qr_menu_card_escpos(store_name: &str, url: &str, cfg: &ReceiptConfig) -> Vec<u8> {
+    let _enc = EncGuard::set(cfg.encoding);
+    let mut buf: Vec<u8> = vec![0x1B, 0x40];
+    buf.extend_from_slice(cfg.encoding.init_bytes());
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01]); // centre
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x11]); // bold, double width + height
+    push_ascii_line(&mut buf, store_name.trim());
+    buf.extend_from_slice(&[0x1D, 0x21, 0x00]);
+    push_ascii_line(&mut buf, "MENYU");
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    buf.push(b'\n');
+    // Short URLs: 8-dot modules (a version 3-4 symbol is ~260 dots, fits 58 mm paper) so phones read it from afar.
+    let module = if url.len() <= 80 { 8 } else { 0 };
+    push_qr_with_module(&mut buf, url.trim(), module);
+    buf.push(b'\n');
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    push_ascii_line(&mut buf, "Menyuni ko'rish uchun skanerlang");
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    push_ascii_line(&mut buf, url.trim());
+    buf.extend_from_slice(b"\n\n\n");
+    finish_receipt(&mut buf, cfg, false);
+    buf
+}
+
+/// Per-table QR card (cafe modules `qr_menu` + tables, spec `2026-12-27-cafe-qr-call.md`): shop name, the table name in
+/// big letters ("STOL 5"), a big QR of the table's menu URL (`/menu/<token>?t=<ref>`) and a hint ("... ofitsiantni
+/// chaqirish" when guest calls are on). Same ESC/POS-only rule as [`build_qr_menu_card_escpos`]; each card ends with
+/// its own cut, so several cards can be sent as one job ("Hammasini chop etish"). Never opens the till.
+pub fn build_qr_table_card_escpos(store_name: &str, table_label: &str, url: &str, calls: bool, cfg: &ReceiptConfig) -> Vec<u8> {
+    let _enc = EncGuard::set(cfg.encoding);
+    let mut buf: Vec<u8> = vec![0x1B, 0x40];
+    buf.extend_from_slice(cfg.encoding.init_bytes());
+    buf.extend_from_slice(&[0x1B, 0x61, 0x01]); // centre
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    push_ascii_line(&mut buf, store_name.trim());
+    buf.extend_from_slice(&[0x1D, 0x21, 0x11]); // double width + height
+    push_ascii_line(&mut buf, &format!("STOL {}", table_label.trim()));
+    buf.extend_from_slice(&[0x1D, 0x21, 0x00, 0x1B, 0x45, 0x00]);
+    buf.push(b'\n');
+    // A table URL is ~90 characters (version 5-6 symbol): 7-dot modules still fit 58 mm paper.
+    let len = url.trim().len();
+    let module = if len <= 80 { 8 } else if len <= 110 { 7 } else { 0 };
+    push_qr_with_module(&mut buf, url.trim(), module);
+    buf.push(b'\n');
+    buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+    if calls {
+        push_ascii_line(&mut buf, "Menyu va ofitsiantni chaqirish");
+        push_ascii_line(&mut buf, "uchun skanerlang");
+    } else {
+        push_ascii_line(&mut buf, "Menyuni ko'rish uchun skanerlang");
+    }
+    buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+    buf.extend_from_slice(b"\n\n\n");
+    finish_receipt(&mut buf, cfg, false);
+    buf
+}
+
 /// The picker has room for this many printers; the printer name can always be typed by hand.
 const MAX_LISTED_PRINTERS: usize = 8;
 
@@ -279,6 +386,30 @@ pub fn build_basket_slip_escpos(
     time: &str,
     cfg: &ReceiptConfig,
 ) -> Vec<u8> {
+    build_basket_slip_escpos_with_extras(store_name, lines, &BasketSlipExtras { total, ..Default::default() }, cashier, time, cfg)
+}
+
+/// Totals of the basket list: `total` is what the customer will pay (after the discount, plus the cafe service
+/// charge), the same amount the kassa screen shows. `discount` / `service` lines print only when > 0.
+#[derive(Debug, Clone, Default)]
+pub struct BasketSlipExtras {
+    pub total: i64,
+    pub discount: i64,
+    pub service: i64,
+    /// e.g. `Xizmat haqi 10%`
+    pub service_label: String,
+}
+
+/// [`build_basket_slip_escpos`] with the discount and service charge lines before `JAMI`.
+pub fn build_basket_slip_escpos_with_extras(
+    store_name: &str,
+    lines: &[BasketSlipLine],
+    extras: &BasketSlipExtras,
+    cashier: &str,
+    time: &str,
+    cfg: &ReceiptConfig,
+) -> Vec<u8> {
+    let total = extras.total;
     let _enc = EncGuard::set(cfg.encoding);
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let w = cfg.width_chars();
@@ -302,6 +433,13 @@ pub fn build_basket_slip_escpos(
         push_ascii_line(&mut buf, &pad_lr(&left, &format_uzs(l.line_total), w));
     }
     push_ascii_line(&mut buf, &dash);
+    if extras.discount > 0 {
+        push_ascii_line(&mut buf, &pad_lr("Chegirma:", &format!("-{} so'm", format_uzs(extras.discount)), w));
+    }
+    if extras.service > 0 {
+        let label = if extras.service_label.trim().is_empty() { "Xizmat haqi" } else { extras.service_label.trim() };
+        push_ascii_line(&mut buf, &pad_lr(&format!("{label}:"), &format!("{} so'm", format_uzs(extras.service)), w));
+    }
     buf.extend_from_slice(&[0x1B, 0x45, 0x01, 0x1D, 0x21, 0x01]);
     push_ascii_line(&mut buf, &pad_lr("JAMI:", &format!("{} so'm", format_uzs(total)), w));
     buf.extend_from_slice(&[0x1D, 0x21, 0x00, 0x1B, 0x45, 0x00]);
@@ -365,6 +503,18 @@ pub fn repeat_copies(bytes: Vec<u8>, copies: u32) -> Vec<u8> {
 
 /// Builds raw ESC/POS bytes for X-Report or Z-Report.
 pub fn build_shift_report_escpos(store_name: &str, shift: &Shift, is_z_report: bool, cfg: &ReceiptConfig) -> Vec<u8> {
+    build_shift_report_escpos_with_extra(store_name, shift, is_z_report, cfg, &[])
+}
+
+/// [`build_shift_report_escpos`] with an extra block of `(label, value)` lines before the end (cafe delivery: per
+/// courier money). A line with an empty value is a bold heading. Empty `extra` = exactly the plain report.
+pub fn build_shift_report_escpos_with_extra(
+    store_name: &str,
+    shift: &Shift,
+    is_z_report: bool,
+    cfg: &ReceiptConfig,
+    extra: &[(String, String)],
+) -> Vec<u8> {
     let _enc = EncGuard::set(cfg.encoding);
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let w = cfg.width_chars();
@@ -407,6 +557,18 @@ pub fn build_shift_report_escpos(store_name: &str, shift: &Shift, is_z_report: b
     }
     if let Some(diff) = shift.cash_diff {
         push_ascii_line(&mut buf, &pad_lr("Farq:", &format!("{} so'm", format_uzs(diff)), w));
+    }
+    if !extra.is_empty() {
+        push_ascii_line(&mut buf, &dash);
+        for (label, value) in extra {
+            if value.is_empty() {
+                buf.extend_from_slice(&[0x1B, 0x45, 0x01]);
+                push_ascii_line(&mut buf, label);
+                buf.extend_from_slice(&[0x1B, 0x45, 0x00]);
+            } else {
+                push_ascii_line(&mut buf, &pad_lr(label, value, w));
+            }
+        }
     }
     push_ascii_line(&mut buf, &dash);
     buf.extend_from_slice(b"\n\n\n");
@@ -581,6 +743,11 @@ pub fn set_tspl_receipts(on: bool) {
     TSPL_RECEIPTS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// True when receipts are converted to TSPL (`printer_language` = `tspl`): such a printer drops ESC/POS QR codes.
+pub fn tspl_receipts_enabled() -> bool {
+    TSPL_RECEIPTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn usb_direct_enabled() -> bool {
     USB_DIRECT.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -679,6 +846,31 @@ fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> Pri
             message: format!("Mock print: {} bayt ({})", data.len(), printer_name),
             status: PrinterStatus::Ready,
         }
+    }
+}
+
+/// A second printer by its Windows queue name (the cafe kitchen printer). Unlike [`send_raw_to_printer`] it never
+/// takes the USB-direct path (that writes to the first USB printer, i.e. the receipt printer) and sends the bytes
+/// as they are (the caller picks ESC/POS or TSPL). Never panics.
+pub fn send_raw_to_named_printer(printer_name: &str, data: &[u8]) -> PrintOutcome {
+    #[cfg(target_os = "windows")]
+    {
+        match send_raw_windows(printer_name, data) {
+            Ok(written) => PrintOutcome {
+                sent_to_hardware: true,
+                fallback_used: false,
+                message: format!("{printer_name} ga yuborildi ({written} bayt)"),
+            },
+            Err(err) => {
+                warn!(printer = printer_name, error = %err, "Ikkinchi printerga yuborib bo'lmadi");
+                PrintOutcome { sent_to_hardware: false, fallback_used: false, message: format!("Printer ulanmagan ({printer_name}): {err}") }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        info!(printer = printer_name, bytes = data.len(), "Mock print (non-Windows)");
+        PrintOutcome { sent_to_hardware: false, fallback_used: false, message: format!("Mock print: {} bayt ({})", data.len(), printer_name) }
     }
 }
 
@@ -1034,14 +1226,16 @@ fn send_raw_windows(printer_name: &str, data: &[u8]) -> Result<u32, String> {
 
 /// Native ESC/POS QR code (GS ( k), centered by the caller. Skips URLs the printer cannot hold.
 fn push_qr(buf: &mut Vec<u8>, data: &str) {
-    // Module size shrinks with the payload so the symbol stays within a 58 mm (384 dot) receipt.
-    let len = data.len();
-    let module = if len <= 150 { 6 } else if len <= 350 { 4 } else { 3 };
-    push_qr_module(buf, data, module);
+    push_qr_with_module(buf, data, 0);
 }
 
 /// Same QR command with an explicit module size (dots per module, 1..=16).
 fn push_qr_module(buf: &mut Vec<u8>, data: &str, module: u8) {
+    push_qr_with_module(buf, data, module);
+}
+
+/// [`push_qr`] with an explicit module size in dots (1..=16); 0 = by payload length.
+fn push_qr_with_module(buf: &mut Vec<u8>, data: &str, module: u8) {
     let bytes = data.as_bytes();
     if bytes.is_empty() || bytes.len() > 700 {
         return;
@@ -1049,6 +1243,16 @@ fn push_qr_module(buf: &mut Vec<u8>, data: &str, module: u8) {
     let module = module.clamp(1, 16);
     let len = bytes.len() + 3;
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]); // model 2
+    // Module size shrinks with the payload so the symbol stays within a 58 mm (384 dot) receipt.
+    let module = if (1..=16).contains(&module) {
+        module
+    } else if bytes.len() <= 150 {
+        6
+    } else if bytes.len() <= 350 {
+        4
+    } else {
+        3
+    };
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, module]);
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]); // error correction M
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, (len & 0xFF) as u8, (len >> 8) as u8, 0x31, 0x50, 0x30]);
@@ -1104,6 +1308,19 @@ mod basket_slip_tests {
         }
         assert!(bytes.ends_with(&[0x1D, 0x56, 0x42, 0x00]), "ends with the cut command");
         assert!(!bytes.windows(2).any(|w| w == [0x1B, 0x70]), "never kicks the drawer");
+    }
+
+    #[test]
+    fn slip_total_matches_the_screen_with_discount_and_service_lines() {
+        let cfg = ReceiptConfig { encoding: TextEnc::Translit, ..ReceiptConfig::default() };
+        // 34 000 - 4 000 discount = 30 000, + 10 % service = 33 000 (what the kassa screen shows)
+        let extras = BasketSlipExtras { total: 33_000, discount: 4_000, service: 3_000, service_label: "Xizmat haqi 10%".into() };
+        let text = String::from_utf8_lossy(&build_basket_slip_escpos_with_extras("K", &lines(), &extras, "A", "t", &cfg)).to_string();
+        for want in ["Chegirma:", "-4 000 so'm", "Xizmat haqi 10%:", "3 000 so'm", "33 000 so'm"] {
+            assert!(text.contains(want), "missing {want:?}: {text}");
+        }
+        let plain = String::from_utf8_lossy(&build_basket_slip_escpos("K", &lines(), 34_000, "A", "t", &cfg)).to_string();
+        assert!(!plain.contains("Chegirma") && !plain.contains("Xizmat haqi"), "no extras -> no extra lines");
     }
 
     #[test]
@@ -1297,6 +1514,47 @@ mod safety_tests {
         assert!(t(12_000, 1).contains("\"4\",0,1,1,\"12 000 so'm\""));
         assert!(t(1_250_000, 1).contains("\"3\",0,1,1,\"1 250 000 so'm\""));
         assert!(t(12_000, 0).contains("\"3\",0,1,1,\"12 000 so'm\""));
+    }
+
+    #[test]
+    fn qr_menu_card_has_store_name_big_qr_and_hint_without_drawer_kick() {
+        let mut cfg = ReceiptConfig::default();
+        cfg.drawer = true;
+        let url = "https://pos.baribiz.uz/menu/0123456789abcdef0123456789abcdef";
+        let b = build_qr_menu_card_escpos("Oqtepa", url, &cfg);
+        let text = String::from_utf8_lossy(&b);
+        assert!(text.contains("Oqtepa"));
+        assert!(text.contains("Menyuni ko'rish uchun skanerlang"));
+        assert!(text.contains(url));
+        // module size 8 for a short URL, the URL itself is the QR payload (len + 3 in pL pH)
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 8]));
+        let n = url.len() + 3;
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, (n & 0xFF) as u8, (n >> 8) as u8, 0x31, 0x50, 0x30]));
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]));
+        assert!(!b.ends_with(&DRAWER_KICK));
+    }
+
+    #[test]
+    fn qr_table_card_has_table_name_hint_and_one_cut_per_card() {
+        let mut cfg = ReceiptConfig::default();
+        cfg.drawer = true;
+        cfg.cut = true;
+        let url = "https://pos.baribiz.uz/menu/0123456789abcdef0123456789abcdef?t=6aff9a5f93";
+        let b = build_qr_table_card_escpos("Oqtepa", " 5 ", url, true, &cfg);
+        let text = String::from_utf8_lossy(&b);
+        assert!(text.contains("Oqtepa"));
+        assert!(text.contains("STOL 5"));
+        assert!(text.contains("ofitsiantni chaqirish"));
+        let n = url.len() + 3;
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, (n & 0xFF) as u8, (n >> 8) as u8, 0x31, 0x50, 0x30]));
+        // ~70 chars: 8-dot modules
+        assert!(b.windows(8).any(|w| w == [0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 8]));
+        assert!(!b.ends_with(&DRAWER_KICK));
+        assert_eq!(b.windows(4).filter(|w| *w == [0x1D, 0x56, 0x42, 0x00]).count(), 1);
+        let plain = build_qr_table_card_escpos("Oqtepa", "5", url, false, &cfg);
+        let plain_text = String::from_utf8_lossy(&plain);
+        assert!(plain_text.contains("Menyuni ko'rish uchun skanerlang"));
+        assert!(!plain_text.contains("chaqirish"));
     }
 
     #[test]

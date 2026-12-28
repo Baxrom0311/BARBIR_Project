@@ -234,7 +234,8 @@ export component ReceiptsView inherits Rectangle {
                             width: parent.width;
                             alignment: start;
                             for ln in root.detail.lines: Rectangle {
-                                height: 52px;
+                                // + one 16px row per combo component (none outside cafe combos)
+                                height: 52px + ln.components.length * 16px;
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
@@ -245,6 +246,7 @@ export component ReceiptsView inherits Rectangle {
                                         spacing: 2px;
                                         Text { text: ln.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
                                         Text { text: ln.qty-price-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                        for comp in ln.components: Text { text: comp; font-size: 12px; color: Theme.k-muted; overflow: elide; }
                                     }
                                     Text { text: ln.total-text; font-size: 14px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
                                 }
@@ -257,6 +259,7 @@ export component ReceiptsView inherits Rectangle {
                     VerticalLayout {
                         spacing: 2px;
                         if root.detail.discount-text != "": RvLine { label: "Chegirma"; value: root.detail.discount-text; }
+                        if root.detail.service-text != "": RvLine { label: "Xizmat haqi"; value: root.detail.service-text; }
                         if root.detail.cash-text != "": RvLine { label: "Naqd"; value: root.detail.cash-text; }
                         if root.detail.card-text != "": RvLine { label: "Karta/QR"; value: root.detail.card-text; }
                         if root.detail.debt-text != "": RvLine { label: "Nasiya"; value: root.detail.debt-text; }

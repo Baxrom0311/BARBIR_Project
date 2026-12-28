@@ -162,6 +162,11 @@ extension WarehouseActions on WarehouseScreenState {
       await _openProductForm(initialBarcode: cleanBc);
       return;
     }
+    if (found.product.isDish) {
+      // A cafe dish has no stock: there is nothing to receive, open its card instead.
+      await _openProductForm(existing: found.product);
+      return;
+    }
     await _openIntake(found.product);
   }
 
@@ -195,13 +200,16 @@ extension WarehouseActions on WarehouseScreenState {
             ),
             const SizedBox(height: 2),
             Text(
-              '${product.barcode} • Qoldiq: ${product.stockDetailLabel}',
+              product.isDish
+                  ? '${product.barcode} • Taom (qoldiqsiz)'
+                  : '${product.barcode} • Qoldiq: ${product.stockDetailLabel}',
               style: TextStyle(
                 fontSize: 12,
                 color: Theme.of(ctx).colorScheme.onSurfaceVariant,
               ),
             ),
             const SizedBox(height: 14),
+            if (!product.isDish)
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const CircleAvatar(
@@ -253,6 +261,7 @@ extension WarehouseActions on WarehouseScreenState {
                 _openProductForm(existing: product);
               },
             ),
+            if (!product.isDish)
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: CircleAvatar(
@@ -355,6 +364,7 @@ extension WarehouseActions on WarehouseScreenState {
       packSalePrice: res.packSalePrice,
       isMarked: res.isMarked,
       unit: res.unit,
+      trackStock: res.trackStock,
       baseStockQty: res.baseStockQty,
       minQty: res.minQty,
       maxQty: res.maxQty,
@@ -377,6 +387,7 @@ extension WarehouseActions on WarehouseScreenState {
         initialBarcode: initialBarcode,
         findByBarcode: widget.controller.findExistingByBarcode,
         onSaveAndContinue: existing == null ? _saveProductResult : null,
+        showTrackStock: widget.controller.isCafeMode,
       ),
     );
     if (!mounted || res == null) return;
