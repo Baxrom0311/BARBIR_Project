@@ -1,0 +1,19 @@
+# Daily logical backup (pg_dump + server files, age-encrypted) and its offsite copy.
+# Install: cp baribiz-backup.service baribiz-backup.timer /etc/systemd/system/
+#          systemctl daemon-reload && systemctl enable --now baribiz-backup.timer
+# Exit 3 (offsite not configured) and 4 (offsite upload failed) mark the unit failed on purpose,
+# so baribiz-alert@ sends the warning.
+[Unit]
+Description=BariBiz daily backup (pg_dump + files, age, offsite S3)
+Wants=network-online.target
+After=network-online.target postgresql.service
+OnFailure=baribiz-alert@%n.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/baribiz-backup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h
+PrivateTmp=true

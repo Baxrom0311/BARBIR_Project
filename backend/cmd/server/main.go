@@ -139,6 +139,16 @@ func main() {
 		PublicBaseURL:           cfg.PublicBaseURL,
 		UpdatesDir:              cfg.UpdatesDir,
 		StartedAt:               time.Now(),
+		MetricsToken:            strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
+		BackupStatusDir:         backupStatusDir(),
+	}
+	switch t := api.MetricsToken; {
+	case t == "":
+		log.Printf("/metrics: faqat localhost (METRICS_TOKEN berilmagan)")
+	case len(t) < handlers.MinMetricsTokenLen:
+		log.Printf("METRICS_TOKEN juda qisqa (%d belgi, kamida %d kerak): /metrics YOPIQ", len(t), handlers.MinMetricsTokenLen)
+	default:
+		log.Printf("/metrics: Bearer METRICS_TOKEN bilan ochiq")
 	}
 
 	go api.RunWebJanitor(ctx)
@@ -261,6 +271,21 @@ func runLicenseImportOnly(ctx context.Context, cfg config.Config, store db.Repos
 		return 1
 	}
 	return 0
+}
+
+// defaultBackupStatusDir is where the backup scripts (docs/ops) write their <kind>.last_success files.
+const defaultBackupStatusDir = "/var/lib/baribiz/backup-status"
+
+// backupStatusDir returns BACKUP_STATUS_DIR, or the default. "off" disables the backup metric.
+func backupStatusDir() string {
+	v := strings.TrimSpace(os.Getenv("BACKUP_STATUS_DIR"))
+	switch {
+	case v == "":
+		return defaultBackupStatusDir
+	case strings.EqualFold(v, "off"):
+		return ""
+	}
+	return v
 }
 
 // connectWithRetry tries to reach PostgreSQL with exponential backoff (1s, 2s, 4s, ... capped at 15s).

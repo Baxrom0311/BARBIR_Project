@@ -1,0 +1,10 @@
+[Unit]
+Description=BariBiz daily backup at 03:15 (before the built-in tenant export at 03:40)
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

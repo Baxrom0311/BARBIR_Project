@@ -1,5 +1,12 @@
 # Ops notes: per-shop backup
 
+Related pages:
+
+- [BACKUP-PITR.md](./BACKUP-PITR.md): continuous backup (WAL-G → S3, 14 days PITR + 12 monthly), setup, keys
+- [RESTORE-RUNBOOK.md](./RESTORE-RUNBOOK.md): step-by-step restores (staging + row counts, new server, point in time, dump)
+- [STAGING.md](./STAGING.md): staging environment, `/metrics` and alert rules
+- `pitr/` (WAL-G wrapper, base backup, restore drill, row counts), `systemd/` (units and timers), `baribiz-alert.sh`, `backup.env.example`
+
 A reference template of the server script is in [`baribiz-backup.sh`](./baribiz-backup.sh). It is a template written from the description below, not a copy of the live script, and it has not been run. It contains no secrets: the age public key, database URL and paths come from the environment. This page also describes what the Go server does by itself and what an external backup routine should expect.
 
 ## Built-in daily export (internal/tenantbackup)
@@ -56,7 +63,14 @@ What this does not cover:
 
 ## Reference script
 
-`baribiz-backup.sh` does `pg_dump` (custom format), copies `licenses.json`, `server_sync_data.json`, `updates/`, the built-in export directory and the env file, packs them with `tar` and encrypts with `age` to `BACKUP_AGE_RECIPIENT`, then keeps the newest `BACKUP_KEEP` archives. Needs `pg_dump`, `age`, `tar`. Run it as root (the env file is root-only) from cron or a systemd timer, and copy the result off the host. Adjust to match the live server before relying on it.
+`baribiz-backup.sh` does `pg_dump` (custom format), copies `licenses.json`, `server_sync_data.json`, `updates/`, the built-in export directory and the env file, packs them with `tar` and encrypts with `age` to `BACKUP_AGE_RECIPIENT`, then keeps the newest `BACKUP_KEEP` archives. It then uploads the archive to S3-compatible storage with `rclone` (`BACKUP_RCLONE_REMOTE`) or the aws cli (`BACKUP_S3_URI`, `BACKUP_S3_ENDPOINT`), checks the remote size, and prunes old remote copies (35 days + 12 monthly; `BACKUP_OFFSITE_PRUNE=false` leaves that to a bucket lifecycle rule). Settings go in `/etc/baribiz/backup.env` (see `backup.env.example`). Exit codes: 0 ok, 3 **offsite not configured**, 4 offsite upload/verify failed. Both 3 and 4 are failures on purpose, so the timer alerts. On success it writes `daily.last_success` / `offsite.last_success` to `BACKUP_STATUS_DIR` for `/metrics`. Needs `pg_dump`, `age`, `tar`, and `rclone` or `aws`. Run it as root (the env file is root-only) from `systemd/baribiz-backup.timer`. Adjust to match the live server before relying on it.
+
+## Metrics env
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `METRICS_TOKEN` | empty | Bearer token for `GET /metrics` (24+ chars). Empty: loopback-only. Details in [STAGING.md](./STAGING.md#metrics). |
+| `BACKUP_STATUS_DIR` | `/var/lib/baribiz/backup-status` | `<kind>.last_success` files of the backup scripts, exported as `baribiz_backup_last_success_timestamp_seconds`. `off` disables. |
 
 ## Optional Telegram alerts (env)
 
