@@ -620,6 +620,7 @@ impl Database {
         let now_t = parse_ts(now).unwrap_or_else(Utc::now);
         self.with_conn(|conn| {
             purge_daily(conn);
+            let late_sec = late_secs_conn(conn);
             // Only the last 12 hours are read (index on status, created_at): old rows are never scanned.
             let mut stmt = conn.prepare(
                 "SELECT id, order_no, order_type, table_label, extra_round, note, lines_json, struck_json, status,
@@ -687,7 +688,7 @@ impl Database {
                 });
             }
             ready.sort_by_key(|r| r.age_sec);
-            Ok(KdsView { tickets, ready, late_sec: late_secs_conn(conn) })
+            Ok(KdsView { tickets, ready, late_sec })
         })
     }
 
@@ -804,6 +805,7 @@ impl Database {
     pub fn cafe_prep_summary_day(&self, now: &str) -> DbResult<PrepSummary> {
         let day = order_day_of(now);
         self.with_conn(|conn| {
+            let late_after_sec = late_secs_conn(conn);
             let mut stmt = conn.prepare(
                 "SELECT created_at, ready_at FROM cafe_prep_tickets WHERE order_day = ?1 AND ready_at IS NOT NULL",
             )?;
@@ -815,7 +817,7 @@ impl Database {
                     secs.push(age_secs(&created, &t));
                 }
             }
-            Ok(summarize_prep(secs, late_secs_conn(conn)))
+            Ok(summarize_prep(secs, late_after_sec))
         })
     }
 
