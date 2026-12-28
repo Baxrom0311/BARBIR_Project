@@ -350,6 +350,9 @@ pub struct KdsTicket {
     pub note: String,
     pub age_sec: i64,
     pub lines: Vec<KdsLine>,
+    /// A delivery order (own couriers): the card shows a "YETKAZISH" badge. Omitted from the JSON when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub delivery: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -371,6 +374,9 @@ pub struct KdsReady {
     pub id: String,
     pub heading: String,
     pub age_sec: i64,
+    /// Delivery order ("YETKAZISH" mark on the chip). Omitted from the JSON when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub delivery: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -385,6 +391,8 @@ pub struct BoardView {
     pub cooking: Vec<i64>,
     /// Ready order numbers, newest first.
     pub ready: Vec<i64>,
+    /// The numbers (cooking or ready) that are delivery orders: the board marks them "YETKAZISH" (no address).
+    pub delivery: Vec<i64>,
 }
 
 fn heading_of(order_no: i64, table: &str) -> String {
@@ -457,7 +465,8 @@ impl Database {
                 if status == PREP_READY {
                     let since = age_secs(&ready_at, &now_t);
                     if since < KDS_READY_SECS {
-                        ready.push(KdsReady { id, heading: heading_of(order_no, &table), age_sec: since });
+                        let delivery = order_type == "delivery";
+                        ready.push(KdsReady { id, heading: heading_of(order_no, &table), age_sec: since, delivery });
                     }
                     continue;
                 }
@@ -467,6 +476,7 @@ impl Database {
                 let lines: Vec<PrepLine> = serde_json::from_str(&lines_json).unwrap_or_default();
                 let struck: Vec<usize> = serde_json::from_str(&struck_json).unwrap_or_default();
                 tickets.push(KdsTicket {
+                    delivery: order_type == "delivery",
                     heading: heading_of(order_no, &table),
                     type_label: order_type_label(&order_type).to_string(),
                     id,
@@ -504,18 +514,24 @@ impl Database {
         self.with_conn(|conn| {
             purge_daily(conn);
             let mut stmt = conn.prepare(
-                "SELECT order_ref, order_no, status, COALESCE(ready_at, '')
+                "SELECT order_ref, order_no, status, COALESCE(ready_at, ''), order_type
                  FROM cafe_prep_tickets
                  WHERE on_board = 1 AND order_no > 0 AND order_day = ?1 AND status IN ('cooking', 'ready')
                        AND created_at >= ?2
                  ORDER BY rowid",
             )?;
-            let rows: Vec<(String, i64, String, String)> = stmt
-                .query_map(params![day, cutoff(&now_t, KDS_MAX_AGE_SECS)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            let rows: Vec<(String, i64, String, String, String)> = stmt
+                .query_map(params![day, cutoff(&now_t, KDS_MAX_AGE_SECS)], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             // order_ref -> (order_no, any cooking, newest ready age)
             let mut orders: Vec<(String, i64, bool, Option<i64>)> = Vec::new();
-            for (order_ref, order_no, status, ready_at) in rows {
+            let mut delivery_nos: Vec<i64> = Vec::new();
+            for (order_ref, order_no, status, ready_at, order_type) in rows {
+                if order_type == "delivery" && !delivery_nos.contains(&order_no) {
+                    delivery_nos.push(order_no);
+                }
                 let idx = match orders.iter().position(|o| o.0 == order_ref) {
                     Some(i) => i,
                     None => {
@@ -546,7 +562,10 @@ impl Database {
                     ready_nos.push(no);
                 }
             }
-            Ok(BoardView { cooking, ready: ready_nos })
+            // Only numbers that are on the board right now.
+            delivery_nos.retain(|n| cooking.contains(n) || ready_nos.contains(n));
+            delivery_nos.sort_unstable();
+            Ok(BoardView { cooking, ready: ready_nos, delivery: delivery_nos })
         })
     }
 
@@ -782,6 +801,33 @@ mod tests {
     }
 
     #[test]
+    fn delivery_orders_get_the_yetkazish_badge_on_both_screens() {
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, true, true);
+        let now = now_iso();
+        let mut d = record("d1", 12, &now, vec![line("Lavash", 1, true, 0)]);
+        d.order_type = "delivery".into();
+        paid(&db, &d);
+        paid(&db, &record("t1", 13, &now, vec![line("Burger", 1, true, 0)]));
+        let view = db.cafe_prep_kds(&now).unwrap();
+        let flags: Vec<(String, bool)> = view.tickets.iter().map(|t| (t.heading.clone(), t.delivery)).collect();
+        assert_eq!(flags, vec![("#12".to_string(), true), ("#13".to_string(), false)]);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["tickets"][0]["delivery"], true);
+        assert!(json["tickets"][1].get("delivery").is_none(), "other orders: JSON unchanged");
+        assert_eq!(db.cafe_prep_board(&now).unwrap(), BoardView { cooking: vec![12, 13], ready: vec![], delivery: vec![12] });
+
+        let id = view.tickets[0].id.clone();
+        assert!(db.cafe_prep_ticket_action(&id, PrepAction::Ready).unwrap());
+        let later = now_iso();
+        let ready = db.cafe_prep_kds(&later).unwrap().ready;
+        assert_eq!((ready[0].heading.as_str(), ready[0].delivery), ("#12", true));
+        assert_eq!(db.cafe_prep_board(&later).unwrap(), BoardView { cooking: vec![13], ready: vec![12], delivery: vec![12] });
+        assert!(db.cafe_prep_ticket_action(&id, PrepAction::Served).unwrap());
+        assert_eq!(db.cafe_prep_board(&now_iso()).unwrap().delivery, Vec::<i64>::new(), "served: off the board");
+    }
+
+    #[test]
     fn nothing_is_written_while_the_screens_are_off() {
         let db = Database::open_in_memory().unwrap();
         let o = record("o1", 1, &now_iso(), vec![line("Lavash", 2, true, 0)]);
@@ -817,7 +863,7 @@ mod tests {
         let shown: Vec<(&str, i64)> = t.lines.iter().map(|l| (l.name.as_str(), l.qty)).collect();
         assert_eq!(shown, vec![("Lavash", 2), ("Pishloq", 1)], "unsent remainder only, no drinks");
         assert_eq!(t.lines[0].note, "piyozsiz");
-        assert_eq!(db.cafe_prep_board(&now).unwrap(), BoardView { cooking: vec![7], ready: vec![] });
+        assert_eq!(db.cafe_prep_board(&now).unwrap(), BoardView { cooking: vec![7], ready: vec![], delivery: vec![] });
 
         // strike a line, then un-strike; out of range refused
         assert!(db.cafe_prep_toggle_strike(&t.id, 1).unwrap());
@@ -835,7 +881,7 @@ mod tests {
         assert!(view.tickets.is_empty());
         assert_eq!(view.ready.len(), 1);
         assert_eq!(view.ready[0].heading, "#7");
-        assert_eq!(db.cafe_prep_board(&later).unwrap(), BoardView { cooking: vec![], ready: vec![7] });
+        assert_eq!(db.cafe_prep_board(&later).unwrap(), BoardView { cooking: vec![], ready: vec![7], delivery: vec![] });
         assert_eq!(db.cafe_prep_order_status("o1").unwrap(), PrepStatus::Ready);
 
         // undo, ready again, then served: gone everywhere
@@ -846,7 +892,7 @@ mod tests {
         assert_eq!(db.cafe_prep_order_status("o1").unwrap(), PrepStatus::Served);
         let view = db.cafe_prep_kds(&later).unwrap();
         assert!(view.tickets.is_empty() && view.ready.is_empty());
-        assert_eq!(db.cafe_prep_board(&later).unwrap(), BoardView { cooking: vec![], ready: vec![] });
+        assert_eq!(db.cafe_prep_board(&later).unwrap(), BoardView { cooking: vec![], ready: vec![], delivery: vec![] });
         assert!(!db.cafe_prep_ticket_action("nope", PrepAction::Ready).unwrap());
     }
 
