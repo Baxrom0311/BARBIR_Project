@@ -109,6 +109,10 @@ export global CafeState {
     in-out property <image> kds-qr;
     in-out property <image> board-qr;
     callback regen-screen-keys();
+    // Oshxona ekrani: shuncha daqiqadan keyin kartochka qizil bo'ladi (shu kassada saqlanadi, darhol). Hisobotlarda
+    // "kechikkan" ham shu chegara bilan sanaladi.
+    in-out property <int> kds-late-min: 15;
+    callback kds-late-step(int);
 
     // Biznes turi va modullar
     in-out property <bool> setup-open: false;

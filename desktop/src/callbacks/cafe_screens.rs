@@ -26,6 +26,14 @@ pub(crate) fn load_urls(ui: &MainWindow, db: &Database) {
         Ok((kds, board)) => show_urls(ui, &kds, &board),
         Err(err) => tracing::warn!(error = %err, "Ekran kalitlarini o'qib bo'lmadi"),
     }
+    ui.global::<CafeState>().set_kds_late_min(db.cafe_kds_late_min() as i32);
+}
+
+/// Next late threshold after a stepper tap: 1-minute steps up to 30, 5-minute steps above (3..=120).
+fn late_step(current: i64, dir: i32) -> i64 {
+    use crate::cafe::prep::clamp_late_min;
+    let step = if dir > 0 { if current >= 30 { 5 } else { 1 } } else if current > 30 { 5 } else { 1 };
+    clamp_late_min(if dir > 0 { current + step } else { current - step })
 }
 
 fn show_urls(ui: &MainWindow, kds_key: &str, board_key: &str) {
@@ -103,6 +111,19 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         order_action(&ui, &mut st, sale_id.as_str(), PrepAction::Served);
     });
 
+    on!(on_kds_late_step, |ui, st, dir| {
+        let _ = &mut st;
+        let next = late_step(st.db.cafe_kds_late_min(), dir);
+        match st.db.cafe_set_kds_late_min(next) {
+            Ok(v) => ui.global::<CafeState>().set_kds_late_min(v as i32),
+            Err(err) => {
+                let g = ui.global::<CafeState>();
+                g.set_setup_status(format!("Kechikish chegarasini saqlab bo'lmadi: {err}").into());
+                g.set_setup_status_error(true);
+            }
+        }
+    });
+
     on!(on_regen_screen_keys, |ui, st| {
         let _ = &mut st;
         match st.db.cafe_screen_keys_regenerate() {
@@ -127,6 +148,12 @@ mod tests {
 
     #[test]
     fn screen_url_matches_the_two_line_text_and_renders_as_qr() {
+        assert_eq!(late_step(15, 1), 16);
+        assert_eq!(late_step(30, 1), 35);
+        assert_eq!(late_step(35, -1), 30);
+        assert_eq!(late_step(30, -1), 29);
+        assert_eq!(late_step(3, -1), 3);
+        assert_eq!(late_step(120, 1), 120);
         let url = screen_url("http://192.168.1.10:8080/", "/cafe/kds", " abc123 ");
         assert_eq!(url, "http://192.168.1.10:8080/cafe/kds?k=abc123");
         assert_eq!(screen_url("http://10.0.0.2:8080", "/cafe/board", "k9"), "http://10.0.0.2:8080/cafe/board?k=k9");

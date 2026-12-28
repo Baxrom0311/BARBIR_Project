@@ -482,7 +482,7 @@ export component CafeSetup inherits Rectangle {
                             spacing: 6px;
                             Text { text: "EKRAN MANZILLARI (BRAUZERDA OCHING)"; font-size: 11px; font-weight: 700; color: Theme.k-muted; }
                             if CafeState.screens-kds: Rectangle {
-                                height: 252px;
+                                height: 322px;
                                 border-radius: 12px;
                                 background: Theme.k-field-bg;
                                 VerticalLayout {
@@ -515,6 +515,12 @@ export component CafeSetup inherits Rectangle {
                                             color: Theme.k-muted;
                                             wrap: word-wrap;
                                         }
+                                    }
+                                    Stepper {
+                                        label: "KECHIKISH: KARTOCHKA QIZIL BO'LADI";
+                                        value: CafeState.kds-late-min + " daqiqa";
+                                        minus => { CafeState.kds-late-step(-1); }
+                                        plus => { CafeState.kds-late-step(1); }
                                     }
                                 }
                             }
