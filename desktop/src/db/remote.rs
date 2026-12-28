@@ -11,6 +11,11 @@ pub const SETTING_PULL_CURSOR: &str = "sync_pull_cursor";
 pub const SETTING_KASSA_NO: &str = "kassa_no";
 pub const SETTING_SHOP_ID: &str = "shop_id";
 pub const SETTING_SHOP_TOKEN: &str = "shop_sync_token";
+/// `account` once the owner linked this kassa to a shop of their website account (device onboarding). The license
+/// replies then no longer replace `shop_id` / `shop_sync_token` (they would point back at the per-machine trial shop).
+pub const SETTING_SHOP_BINDING: &str = "shop_binding";
+/// `true` while the kassa runs in Demo rejim (local demo data; nothing is sent to the server).
+pub const SETTING_DEMO_MODE: &str = "demo_mode";
 pub const MAX_KASSA_NO: i64 = 99;
 /// `pending` while an own-event recovery pass is armed, `done` after it (see `apply_remote_event_mode`).
 pub const SETTING_OWN_RECOVERY: &str = "own_recovery";
@@ -159,6 +164,16 @@ impl Database {
         } else {
             self.merge_remote_products(remote)
         }
+    }
+
+    /// True when the shop credentials came from the owner's account (device onboarding), not from a license reply.
+    pub fn shop_bound_to_account(&self) -> bool {
+        self.get_setting(SETTING_SHOP_BINDING).ok().flatten().is_some_and(|v| v.trim() == "account")
+    }
+
+    /// True while Demo rejim is on: the sync worker then never talks to the server.
+    pub fn demo_mode(&self) -> bool {
+        self.get_setting(SETTING_DEMO_MODE).ok().flatten().is_some_and(|v| v.trim() == "true")
     }
 
     /// Stores `shop_id` / `sync_token` from a license reply (re-read on every trial/activate/refresh).

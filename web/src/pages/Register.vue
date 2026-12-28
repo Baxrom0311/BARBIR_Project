@@ -1,17 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useHead } from '@unhead/vue'
 import { uz } from '../i18n/uz'
 import { legalLive } from '../legal'
 import { api, mapAuthError } from '../lib/api'
-import { session } from '../lib/session'
+import { safeNext, session } from '../lib/session'
 import { formatUzPhone, isValidPassword, isValidUzPhone, passwordStrength, phoneToWire, STORE_NAME_MAX } from '../lib/validation'
 import AuthShell from '../components/AuthShell.vue'
 import PasswordField from '../components/PasswordField.vue'
 
 const a = uz.auth
 const router = useRouter()
+const route = useRoute()
+// After signup: back to the kassa onboarding page when it sent us here, else the cabinet.
+const next = safeNext(route.query.next)
+const loginLink = next === '/kabinet' ? '/kirish' : { path: '/kirish', query: { next } }
 useHead({ title: `${a.meta.signup} — ${uz.brand}`, meta: [{ name: 'robots', content: 'noindex' }], link: [{ rel: 'canonical', href: 'https://baribiz.uz/royxat' }] })
 
 const store = ref('')
@@ -65,7 +69,7 @@ async function submit() {
     password.value = ''
     repeat.value = ''
     session.status = 'in'
-    await router.push('/kabinet')
+    await router.push(next)
   } catch (e) {
     const m = mapAuthError(e)
     await fail(m.message, m.field)
@@ -109,6 +113,6 @@ async function submit() {
         <span v-if="busy" class="spinner" aria-hidden="true" />{{ busy ? a.sending : a.signupBtn }}
       </button>
     </form>
-    <template #foot>{{ a.signupHave }} <RouterLink to="/kirish" class="font-bold text-brand-ink underline">{{ a.signupToLogin }}</RouterLink></template>
+    <template #foot>{{ a.signupHave }} <RouterLink :to="loginLink" class="font-bold text-brand-ink underline">{{ a.signupToLogin }}</RouterLink></template>
   </AuthShell>
 </template>

@@ -230,6 +230,9 @@ func (a *API) registerWebRoutes(handle func(string, func(http.ResponseWriter, *h
 	handle("DELETE /api/v1/web/shops/{shop_id}/sessions/{id}", a.webAuth(a.handleWebRevokeShopSession))
 	handle("GET /api/v1/web/sessions", a.webAuth(a.handleWebListSessions))
 	handle("DELETE /api/v1/web/sessions/{id}", a.webAuth(a.handleWebRevokeSession))
+	handle("GET /api/v1/web/device-codes", a.webAuth(a.handleWebDeviceCodeInfo))
+	handle("POST /api/v1/web/device-codes/approve", a.webAuth(a.handleWebDeviceCodeApprove))
+	handle("POST /api/v1/web/device-codes/deny", a.webAuth(a.handleWebDeviceCodeDeny))
 }
 
 type webShopJSON struct {
@@ -374,14 +377,34 @@ func (a *API) handleWebAddShop(w http.ResponseWriter, r *http.Request, s *webSes
 	if !readWebBody(w, r, &body) {
 		return
 	}
-	storeName := strings.TrimSpace(body.StoreName)
-	if n := utf8.RuneCountInString(storeName); n < minStoreName || n > accounts.MaxStoreName || !utf8.ValidString(storeName) {
-		authErr(w, http.StatusBadRequest, "invalid_store_name")
+	storeName, ok := validStoreName(w, body.StoreName)
+	if !ok {
 		return
 	}
+	shopID, ok := a.createAccountShop(w, r, s, storeName)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, webShopJSON{ShopID: shopID, StoreName: storeName})
+}
+
+// validStoreName trims and checks a store name; it answers 400 invalid_store_name itself.
+func validStoreName(w http.ResponseWriter, raw string) (string, bool) {
+	storeName := strings.TrimSpace(raw)
+	if n := utf8.RuneCountInString(storeName); n < minStoreName || n > accounts.MaxStoreName || !utf8.ValidString(storeName) {
+		authErr(w, http.StatusBadRequest, "invalid_store_name")
+		return "", false
+	}
+	return storeName, true
+}
+
+// createAccountShop mints a new trial shop and links it to the logged-in account, applying every cap (global
+// signup rate, shops per account, new shops per day). It answers every error itself; ok=false means the response
+// is written. The caller has checked that the license service can mint shop tokens.
+func (a *API) createAccountShop(w http.ResponseWriter, r *http.Request, s *webSess, storeName string) (string, bool) {
 	if ok, wait := a.signup().signupAll.take("all", signupGlobalMax); !ok {
 		tooMany(w, wait)
-		return
+		return "", false
 	}
 	ctx := r.Context()
 	// One at a time: the cap check and the link must not interleave between concurrent requests.
@@ -390,33 +413,33 @@ func (a *API) handleWebAddShop(w http.ResponseWriter, r *http.Request, s *webSes
 	list, err := s.acc.ListAccountShops(ctx, s.AccountID)
 	if err != nil {
 		authErr(w, http.StatusInternalServerError, "internal_error")
-		return
+		return "", false
 	}
 	if len(list) >= a.maxShops() {
 		authErr(w, http.StatusConflict, "too_many_shops")
-		return
+		return "", false
 	}
 	day, err := s.store.CountAccountShopsSince(ctx, s.AccountID, a.nowWeb().Add(-24*time.Hour))
 	if err != nil {
 		authErr(w, http.StatusInternalServerError, "internal_error")
-		return
+		return "", false
 	}
 	if day >= webMaxShopsDay {
 		w.Header().Set("Retry-After", "3600")
 		authErr(w, http.StatusTooManyRequests, "too_many_shops_today")
-		return
+		return "", false
 	}
 	shopID, err := a.License.CreateTrialShop(a.clientIP(r))
 	if err != nil {
 		authErr(w, http.StatusInternalServerError, "internal_error")
-		return
+		return "", false
 	}
 	if err := s.acc.LinkShop(ctx, s.AccountID, shopID, storeName); err != nil {
 		a.License.DiscardTrialShop(shopID)
 		authErr(w, http.StatusInternalServerError, "internal_error")
-		return
+		return "", false
 	}
-	writeJSON(w, http.StatusOK, webShopJSON{ShopID: shopID, StoreName: storeName})
+	return shopID, true
 }
 
 // ownedShop answers 404 unless the shop is linked to the logged-in account (tenant isolation: never 403, so a
@@ -536,6 +559,13 @@ func (a *API) RunWebJanitor(ctx context.Context) {
 			log.Printf("[web] session cleanup failed: %v", err)
 		} else if n > 0 {
 			log.Printf("[web] removed %d expired web sessions", n)
+		}
+		if ds, ok := a.Store.(db.DeviceCodeStore); ok {
+			if n, err := ds.PurgeDeviceCodes(ctx, a.nowWeb().Add(-webPurgeGrace)); err != nil {
+				log.Printf("[device] code cleanup failed: %v", err)
+			} else if n > 0 {
+				log.Printf("[device] removed %d expired onboarding codes", n)
+			}
 		}
 	}
 	run()

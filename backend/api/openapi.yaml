@@ -2036,6 +2036,99 @@ paths:
         "403": {$ref: "#/components/responses/AuthError"}
         "404": {$ref: "#/components/responses/AuthError"}
         "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/device/codes:
+    post:
+      tags: [Auth]
+      summary: Start device onboarding (kassa first run)
+      description: |
+        Public (the kassa has no credentials yet). Modelled on the OAuth device authorization grant (RFC 8628).
+        `device_code` is the kassa's secret for polling `/device/token` (only its SHA-256 is stored);
+        `user_code` (6 characters, no 0/O/1/I) is shown on the screen and as a QR of `verification_url_complete`
+        (`https://baribiz.uz/ulash?code=XXXXXX`). Codes live 15 minutes and are single use. The code is bound to
+        `device_id` and `fingerprint` (same hashed components as `/license/trial`, at least 2). Max 6 requests per
+        IP per minute and 30 per hour (429 `too_many_attempts`). 400 `invalid_device_id` / `fingerprint_invalid`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id, fingerprint]
+              properties:
+                device_id: {type: string, minLength: 8}
+                device_name: {type: string, description: "Shown to the owner when approving (default Kassa)."}
+                fingerprint: {type: object, additionalProperties: {type: string}}
+      responses:
+        "200":
+          description: A new code pair.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  device_code: {type: string}
+                  user_code: {type: string, example: "K7MQ2P"}
+                  verification_url: {type: string, example: "https://baribiz.uz/ulash"}
+                  verification_url_complete: {type: string, example: "https://baribiz.uz/ulash?code=K7MQ2P"}
+                  expires_in: {type: integer, example: 900}
+                  interval: {type: integer, example: 5}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+        "503": {$ref: "#/components/responses/AuthError"}
+  /api/v1/device/token:
+    post:
+      tags: [Auth]
+      summary: Poll a device onboarding code
+      description: |
+        Public. Send the `device_code` with the SAME `device_id` and `fingerprint` as at `/device/codes`, every
+        `interval` seconds. `status`: `pending` (keep polling), `slow_down` (polling too fast: wait `interval`),
+        `denied` (the owner refused), `expired` (also for an unknown code, another device / machine, or credentials
+        already delivered: request a new code) or `approved`. `approved` mints the kassa's device session for the
+        chosen shop and is delivered exactly once. Max 120 polls per IP per minute (429). 403 `shop_unavailable`,
+        409 `too_many_devices` (the code stays approved, the kassa may retry).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_code, device_id, fingerprint]
+              properties:
+                device_code: {type: string}
+                device_id: {type: string}
+                fingerprint: {type: object, additionalProperties: {type: string}}
+      responses:
+        "200":
+          description: Current state; credentials only with `approved`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [pending, slow_down, approved, denied, expired]}
+                  interval: {type: integer}
+                  expires_in: {type: integer}
+                  shop_id: {type: string}
+                  store_name: {type: string}
+                  sync_url: {type: string}
+                  sync_token: {type: string}
+                  business_type: {type: string, enum: [grocery, cafe, fastfood, clothing, building]}
+                  plan: {type: string, enum: [bepul, dokon, biznes, tarmoq]}
+                  license:
+                    type: object
+                    properties:
+                      state: {type: string}
+                      plan: {type: string}
+                      expires_at: {type: [string, "null"]}
+                      days_left: {type: [integer, "null"]}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "409": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
   /api/v1/sessions:
     get:
       tags: [Auth]
@@ -2652,6 +2745,115 @@ paths:
         "403": {$ref: "#/components/responses/AuthError"}
         "404": {$ref: "#/components/responses/AuthError"}
         "415": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/device-codes:
+    get:
+      tags: [Web]
+      summary: Describe a pending device onboarding code
+      description: |
+        The kassa behind a `user_code` (from the QR or typed), the account's shops to choose from, and the business
+        types and plans to pick. 404 `invalid_or_expired` for unknown, expired or already decided codes. Failed
+        lookups are limited: 10 per account and 20 per IP per 15 minutes (429 `too_many_attempts`).
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: code, in: query, required: true, schema: {type: string, example: "K7MQ2P"}}
+      responses:
+        "200":
+          description: The pending kassa and the choices.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_code: {type: string}
+                  device_name: {type: string}
+                  device_kind: {type: string}
+                  device_id_tail: {type: string}
+                  ip: {type: string, example: "202.79.x.x"}
+                  requested_seconds_ago: {type: integer}
+                  expires_in: {type: integer}
+                  shops:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        shop_id: {type: string}
+                        store_name: {type: string}
+                  business_types:
+                    type: array
+                    items: {type: object, properties: {code: {type: string}, name: {type: string}}}
+                  plans:
+                    type: array
+                    items: {type: object, properties: {code: {type: string}, name: {type: string}}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/device-codes/approve:
+    post:
+      tags: [Web]
+      summary: Approve a device onboarding code
+      description: |
+        Links the kassa to one of the account's shops (`shop_id`) or to a new trial shop (`store_name`, same caps as
+        `POST /web/shops`). Records the business type and the plan (no payment yet: the shop runs its trial) on the
+        tenant and writes an `admin_audit_log` row. Single use: a decided or expired code gives 404
+        `invalid_or_expired`; a shop that is not the account's gives 404 `not_found`. 400 `invalid_business_type` /
+        `invalid_plan` / `invalid_store_name`; 409 `too_many_devices` / `too_many_shops`; 403 `shop_unavailable`.
+        The kassa's next poll of `/device/token` receives its credentials; this response never carries any.
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, business_type, plan]
+              properties:
+                code: {type: string}
+                shop_id: {type: string, description: "An existing shop of the account; omit to create a new one."}
+                store_name: {type: string, description: "Name of the new shop (when shop_id is omitted)."}
+                business_type: {type: string, enum: [grocery, cafe, fastfood, clothing, building]}
+                plan: {type: string, enum: [bepul, dokon, biznes, tarmoq]}
+      responses:
+        "200":
+          description: Approved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  shop_id: {type: string}
+                  store_name: {type: string}
+                  business_type: {type: string}
+                  plan: {type: string}
+        "400": {$ref: "#/components/responses/AuthError"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "409": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/device-codes/deny:
+    post:
+      tags: [Web]
+      summary: Refuse a device onboarding code
+      description: Single use, like approve (audited). The kassa's next poll answers `denied`.
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/WebOK"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+        "429": {$ref: "#/components/responses/AuthError"}
 components:
   securitySchemes:
     cookieAuth:

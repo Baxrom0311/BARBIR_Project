@@ -1,0 +1,333 @@
+// First-run onboarding ("Telefoningizda skanerlang"): the kassa shows a QR + 6-character code, the owner approves
+// it on the website from the phone, and the kassa continues by itself (driven by src/callbacks/onboarding.rs).
+import { BariBizLogo } from "components/icons.slint";
+
+export global OnboardState {
+    in-out property <image> qr;
+    in-out property <bool> have-code: false;
+    // "K7M Q2P"
+    in-out property <string> code: "";
+    // "baribiz.uz/ulash" (typed by the installer in Usta rejimi)
+    in-out property <string> url: "";
+    // "14:32" until the code expires
+    in-out property <string> countdown: "";
+    in-out property <float> progress: 0.0;
+    in-out property <string> status: "";
+    in-out property <bool> status-error: false;
+    // Approved: the store name, shown for a moment before the PIN setup opens
+    in-out property <bool> approved: false;
+    in-out property <string> approved-store: "";
+    // Usta rejimi: the installer links the kassa to the owner's account with the same code
+    in-out property <bool> usta: false;
+    in-out property <bool> demo-confirm: false;
+    in-out property <bool> demo-busy: false;
+    // Demo rejim is active: a badge is shown on every screen
+    in-out property <bool> demo-mode: false;
+    callback renew();
+    callback start-demo();
+    callback use-activation-code();
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback pressed();
+
+    height: 48px;
+    horizontal-stretch: 1;
+    border-radius: 14px;
+    opacity: root.enabled ? 1.0 : 0.5;
+    background: root.primary ? (ta.pressed ? #047857 : #059669) : (ta.pressed ? #E2E8F0 : #FFFFFF);
+    border-width: root.primary ? 0px : 1.5px;
+    border-color: #CBD5E1;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.pressed(); }
+    }
+    Text {
+        text: root.label;
+        color: root.primary ? #FFFFFF : #0F172A;
+        font-size: 15px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Step inherits HorizontalLayout {
+    in property <string> num;
+    in property <string> text;
+    spacing: 10px;
+    alignment: start;
+    Rectangle {
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        background: #10B98126;
+        Text {
+            text: root.num;
+            color: #10D86B;
+            font-size: 13px;
+            font-weight: 900;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: #E2E8F0;
+        font-size: 14px;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+}
+
+export component OnboardingScreen inherits Rectangle {
+    in property <string> app-version: "";
+    background: #F4F6F9;
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+
+        // LEFT: what happens, in three steps
+        Rectangle {
+            width: Math.max(320px, Math.min(parent.width * 0.40, 480px));
+            background: #0F172A;
+            VerticalLayout {
+                padding: 32px;
+                spacing: 18px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    BariBizLogo { size: 36px; logo-color: #10D86B; }
+                    Text { text: "BARI BIZ!"; color: #FFFFFF; font-size: 24px; font-weight: 900; vertical-alignment: center; }
+                }
+                Text {
+                    text: OnboardState.usta ? "Usta rejimi" : "Kassani ulash";
+                    color: #FFFFFF;
+                    font-size: 26px;
+                    font-weight: 900;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: OnboardState.usta
+                        ? "O'rnatuvchi usta kassani egasining hisobiga shu kod bilan ulaydi. Parol kassada kiritilmaydi."
+                        : "Kassada parol yozish shart emas: hammasi telefoningizda bir daqiqada bajariladi.";
+                    color: #94A3B8;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                if !OnboardState.usta: VerticalLayout {
+                    spacing: 14px;
+                    Step { num: "1"; text: "Telefon kamerasi bilan QR kodni skanerlang."; }
+                    Step { num: "2"; text: "Saytda ro'yxatdan o'ting yoki hisobingizga kiring."; }
+                    Step { num: "3"; text: "Do'kon, faoliyat turi va tarifni tanlab tasdiqlang."; }
+                    Step { num: "4"; text: "Kassa o'zi davom etadi — PIN-kod yaratasiz."; }
+                }
+                if OnboardState.usta: VerticalLayout {
+                    spacing: 14px;
+                    Step { num: "1"; text: "Egasining telefonida " + OnboardState.url + " sahifasini oching."; }
+                    Step { num: "2"; text: "Egasi o'z hisobiga kiradi (yoki ro'yxatdan o'tadi)."; }
+                    Step { num: "3"; text: "Ekrandagi 6 belgili kodni kiriting va tasdiqlang."; }
+                    Step { num: "4"; text: "Kassa ulanadi, egasi o'z PIN-kodini yaratadi."; }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Text { text: root.app-version; color: #64748B; font-size: 12px; }
+            }
+        }
+
+        // RIGHT: QR, code, countdown and the other ways in
+        Rectangle {
+            horizontal-stretch: 1;
+            Rectangle {
+                width: Math.min(460px, parent.width - 32px);
+                height: Math.min(card.preferred-height, parent.height - 24px);
+                x: (parent.width - self.width) / 2;
+                y: Math.max(12px, (parent.height - self.height) / 2);
+                border-radius: 20px;
+                background: #FFFFFF;
+                border-width: 1.5px;
+                border-color: #CBD5E1;
+                clip: true;
+
+                card := VerticalLayout {
+                    padding: 24px;
+                    spacing: 12px;
+
+                    Text {
+                        text: OnboardState.approved ? "Kassa ulandi!" : (OnboardState.usta ? "Kodni egasining telefonida kiriting" : "Telefoningizda skanerlang");
+                        color: #0F172A;
+                        font-size: 22px;
+                        font-weight: 900;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    // QR (hidden in Usta rejimi: the installer types the code)
+                    if !OnboardState.usta && !OnboardState.approved: HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 236px;
+                            height: 236px;
+                            border-radius: 12px;
+                            background: #FFFFFF;
+                            border-width: 1px;
+                            border-color: #E2E8F0;
+                            if OnboardState.have-code: Image {
+                                width: 220px;
+                                height: 220px;
+                                source: OnboardState.qr;
+                                image-fit: contain;
+                                image-rendering: pixelated;
+                            }
+                            if !OnboardState.have-code: Text {
+                                text: "QR tayyorlanmoqda...";
+                                color: #64748B;
+                                font-size: 14px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if OnboardState.approved: Text {
+                        text: "Do'kon: " + OnboardState.approved-store + "\nEndi shaxsiy 4 raqamli PIN-kod yaratasiz.";
+                        color: #047857;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    if OnboardState.usta && !OnboardState.approved: Text {
+                        text: OnboardState.url;
+                        color: #0F172A;
+                        font-size: 22px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                    }
+
+                    // The 6-character code (always shown, large in Usta rejimi)
+                    if !OnboardState.approved: Text {
+                        text: OnboardState.have-code ? OnboardState.code : "··· ···";
+                        color: #0F172A;
+                        font-size: OnboardState.usta ? 54px : 36px;
+                        font-weight: 900;
+                        letter-spacing: 4px;
+                        horizontal-alignment: center;
+                    }
+
+                    if !OnboardState.approved && OnboardState.have-code: VerticalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: #E2E8F0;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * OnboardState.progress;
+                                height: parent.height;
+                                border-radius: 3px;
+                                background: #10B981;
+                            }
+                        }
+                        Text {
+                            text: "Kod amal qiladi: " + OnboardState.countdown;
+                            color: #64748B;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: OnboardState.status;
+                        color: OnboardState.status-error ? #DC2626 : #475569;
+                        font-size: 13px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    if !OnboardState.approved && !OnboardState.demo-confirm: HorizontalLayout {
+                        spacing: 10px;
+                        ActionButton {
+                            label: "Yangi kod";
+                            pressed => { OnboardState.renew(); }
+                        }
+                        ActionButton {
+                            label: OnboardState.usta ? "QR rejimi" : "Usta rejimi";
+                            pressed => { OnboardState.usta = !OnboardState.usta; }
+                        }
+                    }
+
+                    if !OnboardState.approved && !OnboardState.demo-confirm: ActionButton {
+                        label: "Demo rejim — ro'yxatdan o'tmasdan sinab ko'rish";
+                        enabled: !OnboardState.demo-busy;
+                        pressed => { OnboardState.demo-confirm = true; }
+                    }
+
+                    if OnboardState.demo-confirm: VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Demo rejimda kassa sinov ma'lumotlari bilan to'ldiriladi va hech narsa serverga yuborilmaydi. Haqiqiy savdo uchun keyinroq kassani qaytadan o'rnatib ulaysiz.";
+                            color: #92400E;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ActionButton {
+                                label: "Bekor qilish";
+                                enabled: !OnboardState.demo-busy;
+                                pressed => { OnboardState.demo-confirm = false; }
+                            }
+                            ActionButton {
+                                label: OnboardState.demo-busy ? "Yuklanmoqda..." : "Demo boshlash";
+                                primary: true;
+                                enabled: !OnboardState.demo-busy;
+                                pressed => { OnboardState.start-demo(); }
+                            }
+                        }
+                    }
+
+                    if !OnboardState.approved: Rectangle {
+                        height: 32px;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { OnboardState.use-activation-code(); }
+                        }
+                        Text {
+                            text: "Internet yo'qmi? Aktivatsiya kodi bilan kirish";
+                            color: #059669;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Shown on top of every screen while Demo rejim is on (never blocks touches).
+export component DemoBadge inherits Rectangle {
+    width: 300px;
+    height: 24px;
+    border-radius: 12px;
+    background: #F59E0BEE;
+    Text {
+        text: "DEMO REJIM — sinov ma'lumotlari";
+        color: #1C1917;
+        font-size: 12px;
+        font-weight: 900;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

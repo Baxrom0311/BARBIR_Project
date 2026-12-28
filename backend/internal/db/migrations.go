@@ -55,6 +55,10 @@ var schemaMigrations = []migration{
 	{"031", "cart_removals", cartRemovalsSQL},
 	{"032", "device_telemetry", deviceTelemetrySQL},
 	{"033", "alerts", alertsSQL},
+	// 034 belongs to the module-registry branch (developed in parallel). Until it lands, a documented no-op keeps
+	// the sequence gap-free; when the real 034 replaces this line its new checksum makes it apply normally.
+	{"034", "reserved_module_registry", reservedSQL},
+	{"035", "device_codes", deviceCodesSQL},
 }
 
 // migrationLockKey is the session advisory lock that serializes migrations across server instances.

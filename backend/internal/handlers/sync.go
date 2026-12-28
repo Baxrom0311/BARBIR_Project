@@ -82,6 +82,8 @@ type API struct {
 	authInit           sync.Once
 	signupSt           *signupState
 	signupInit         sync.Once
+	deviceSt           *deviceState // onboarding code limiters (device_codes.go)
+	deviceInit         sync.Once
 
 	// DisableLegacyShopTokens turns the stateless bz1.* shop tokens off (LEGACY_SHOP_TOKENS=false). The default
 	// (false here) keeps them working so old POS / phone builds are not locked out.
@@ -227,6 +229,9 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("POST /api/v1/auth/qr/status", a.handleQRStatus)
 	mux.HandleFunc("GET /api/v1/auth/qr/info", a.requireAuth(a.handleQRInfo))
 	mux.HandleFunc("POST /api/v1/auth/qr/approve", a.requireAuth(a.handleQRApprove))
+	// Device onboarding (device_codes.go): public, rate limited; the website approves (web/device-codes/*).
+	mux.HandleFunc("POST /api/v1/device/codes", a.handleDeviceCodeStart)
+	mux.HandleFunc("POST /api/v1/device/token", a.handleDeviceCodePoll)
 
 	// API docs (public, no auth): OpenAPI spec, Redoc page and its vendored script.
 	mux.HandleFunc("GET /api/v1/openapi.yaml", a.handleOpenAPISpec)

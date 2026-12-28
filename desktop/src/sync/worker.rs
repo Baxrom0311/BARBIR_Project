@@ -288,6 +288,11 @@ async fn run_sync_cycle(
     updater: &UpdaterState,
     client: &reqwest::Client,
 ) -> bool {
+    // Demo rejim: the demo data stays on this computer (no push, pull or telemetry).
+    if db.demo_mode() {
+        state.is_online.store(false, Ordering::Relaxed);
+        return false;
+    }
     let was_online = state.is_online();
     let pending_outbox = db.pending_outbox_count().unwrap_or(0);
     let pending_crashes = db.pending_crash_log_count().unwrap_or(0);

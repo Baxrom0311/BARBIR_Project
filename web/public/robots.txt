@@ -3,5 +3,6 @@ Allow: /
 Disallow: /kirish
 Disallow: /royxat
 Disallow: /kabinet
+Disallow: /ulash
 
 Sitemap: https://baribiz.uz/sitemap.xml
