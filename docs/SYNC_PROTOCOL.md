@@ -295,6 +295,19 @@ back to the outbox (no echo).
 - A stocktake from the phone has one event id. If it reaches the desktop by LAN and later by pull, the second arrival is
   dropped by the applied-id table.
 
+## Owner web back-office (`/api/v1/web/shops/{shop_id}/...`)
+- Website cookie session + the shop must be linked to the account (404 otherwise). No new event types: every web write is
+  ONE existing event processed by `ProcessSyncBatch` exactly like a push, with device id `web:<account id>` and
+  `created_by` "Egasi (veb)", so every kassa pulls it.
+- `product_upsert`: the full product (stored `cost_price`, `is_active`, `sku`, `track_stock`, `min_qty`/`max_qty` always
+  present, `stock_qty` 0 and ignored), `updated_at` = max(now, stored + 1 ms) so the web edit wins the catalog rule. A
+  barcode used by another product of the shop (also archived) is refused before any event (the server merges by
+  barcode). Optional `expected_updated_at` gives 409 `stale`.
+- Stock: `stock_adjust` (+N / -N with a reason), `stock_intake`, `writeoff`. There is no "set stock to X".
+- Ledgers: `supplier_tx` payment (`delta_uzs` = -amount), `customer_debt_tx` payment (never above the current debt).
+- `staff_upsert`: the PIN is hashed on the server in the desktop format (`pbkdf2-sha256$100000$<salt>$<hash>`); an edit
+  without a new PIN re-sends the stored hash. The owner row (`owner` / `egasi`) is never written from the web.
+
 ## Compatibility
 No shops run the old protocol, so the legacy token is kept only for the owner's own shop (`default`).
 

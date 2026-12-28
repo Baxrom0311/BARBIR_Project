@@ -233,6 +233,7 @@ func (a *API) registerWebRoutes(handle func(string, func(http.ResponseWriter, *h
 	handle("GET /api/v1/web/device-codes", a.webAuth(a.handleWebDeviceCodeInfo))
 	handle("POST /api/v1/web/device-codes/approve", a.webAuth(a.handleWebDeviceCodeApprove))
 	handle("POST /api/v1/web/device-codes/deny", a.webAuth(a.handleWebDeviceCodeDeny))
+	a.registerBackofficeRoutes(handle)
 }
 
 type webShopJSON struct {

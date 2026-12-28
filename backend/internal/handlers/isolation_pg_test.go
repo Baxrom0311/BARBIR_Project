@@ -71,6 +71,39 @@ var isoShopRoutes = []string{
 	"delete /api/v1/web/sessions/{id}",
 	"get /api/v1/web/device-codes",
 	"post /api/v1/web/device-codes/approve",
+	"get /api/v1/web/shops/{shop_id}/dashboard",
+	"get /api/v1/web/shops/{shop_id}/sales",
+	"get /api/v1/web/shops/{shop_id}/sales/{id}",
+	"get /api/v1/web/shops/{shop_id}/products",
+	"post /api/v1/web/shops/{shop_id}/products",
+	"get /api/v1/web/shops/{shop_id}/products/{id}",
+	"put /api/v1/web/shops/{shop_id}/products/{id}",
+	"patch /api/v1/web/shops/{shop_id}/products/{id}/price",
+	"patch /api/v1/web/shops/{shop_id}/products/{id}/levels",
+	"post /api/v1/web/shops/{shop_id}/products/{id}/stock-adjust",
+	"get /api/v1/web/shops/{shop_id}/movements",
+	"get /api/v1/web/shops/{shop_id}/intakes",
+	"post /api/v1/web/shops/{shop_id}/intakes",
+	"get /api/v1/web/shops/{shop_id}/writeoffs",
+	"post /api/v1/web/shops/{shop_id}/writeoffs",
+	"get /api/v1/web/shops/{shop_id}/suppliers",
+	"get /api/v1/web/shops/{shop_id}/suppliers/{id}",
+	"post /api/v1/web/shops/{shop_id}/suppliers/{id}/payments",
+	"get /api/v1/web/shops/{shop_id}/customers",
+	"get /api/v1/web/shops/{shop_id}/customers/{id}",
+	"post /api/v1/web/shops/{shop_id}/customers/{id}/payments",
+	"get /api/v1/web/shops/{shop_id}/shifts",
+	"get /api/v1/web/shops/{shop_id}/shifts/{id}",
+	"post /api/v1/web/shops/{shop_id}/shifts/{id}/accept",
+	"get /api/v1/web/shops/{shop_id}/staff",
+	"post /api/v1/web/shops/{shop_id}/staff",
+	"put /api/v1/web/shops/{shop_id}/staff/{id}",
+	"get /api/v1/web/shops/{shop_id}/devices",
+	"get /api/v1/web/shops/{shop_id}/modules",
+	"put /api/v1/web/shops/{shop_id}/modules",
+	"get /api/v1/web/shops/{shop_id}/export/sales.csv",
+	"get /api/v1/web/shops/{shop_id}/export/products.csv",
+	"get /api/v1/web/shops/{shop_id}/export/stock.csv",
 	"get /api/v1/shop/features",
 	"put /api/v1/shop/features",
 	"get /api/v1/shop/modules",
@@ -229,6 +262,7 @@ type isoCase struct {
 	web    bool
 	own    bool
 	allow  int
+	want   int
 	check  func(t *testing.T, v *isoTenant, body []byte)
 }
 
@@ -384,6 +418,98 @@ func isoReadCases(v *isoTenant) []isoCase {
 	return cs
 }
 
+// isoListID returns the id of the first row of a web back-office list (suppliers / customers).
+func isoListID(t *testing.T, e *webEnv, v *isoTenant, kind string) string {
+	t.Helper()
+	rec := isoDo(e, v, isoCase{method: "GET", path: "/api/v1/web/shops/" + v.shop + "/" + kind, web: true})
+	var l map[string][]struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &l)
+	if rec.Code != http.StatusOK || len(l[kind]) == 0 || l[kind][0].ID == "" {
+		t.Fatalf("%s %s: %d %s", v.name, kind, rec.Code, rec.Body)
+	}
+	return l[kind][0].ID
+}
+
+func isoCheckDashboard(t *testing.T, v *isoTenant, body []byte) {
+	t.Helper()
+	var d struct {
+		Receipts int64 `json:"receipts"`
+		Revenue  int64 `json:"revenue"`
+	}
+	if err := json.Unmarshal(body, &d); err != nil || d.Receipts != 1 || d.Revenue != 3000 {
+		t.Errorf("%s dashboard: %s (want 1 receipt of 3000)", v.name, body)
+	}
+}
+
+// isoBackofficeReads are the web back-office reads of shop (the caller's own shop or another one).
+func isoBackofficeReads(shop string, ids map[string]string) []isoCase {
+	b := "/api/v1/web/shops/" + shop
+	r := func(route, path string, own bool, check func(*testing.T, *isoTenant, []byte)) isoCase {
+		return isoCase{route: "get /api/v1/web/shops/{shop_id}" + route, method: "GET", path: b + path, web: true, own: own, check: check}
+	}
+	return []isoCase{
+		r("/dashboard", "/dashboard?period=7d", false, isoCheckDashboard),
+		r("/sales", "/sales", true, nil),
+		r("/sales/{id}", "/sales/sale-1", true, nil),
+		r("/products", "/products", true, nil),
+		r("/products/{id}", "/products/p-1", true, nil),
+		r("/movements", "/movements", true, nil),
+		r("/intakes", "/intakes", true, nil),
+		r("/writeoffs", "/writeoffs", true, nil),
+		r("/suppliers", "/suppliers", true, nil),
+		r("/suppliers/{id}", "/suppliers/"+ids["supplier"], true, nil),
+		r("/customers", "/customers", true, nil),
+		r("/customers/{id}", "/customers/"+ids["customer"], true, nil),
+		r("/shifts", "/shifts", true, nil),
+		r("/shifts/{id}", "/shifts/iso-sh1", true, nil),
+		r("/staff", "/staff", false, nil),
+		r("/devices", "/devices", true, nil),
+		r("/modules", "/modules", false, isoCheckModules),
+		r("/export/sales.csv", "/export/sales.csv?period=7d", true, nil),
+		r("/export/products.csv", "/export/products.csv", true, nil),
+		r("/export/stock.csv", "/export/stock.csv", true, nil),
+	}
+}
+
+// isoBackofficeWrites are the web back-office writes of tenant v on shop. Each one emits the sync event a kassa
+// would send.
+func isoBackofficeWrites(v *isoTenant, shop string, ids map[string]string) []isoCase {
+	b := "/api/v1/web/shops/" + shop
+	m := v.marker
+	w := func(route, method, path string, body any, want int, own bool) isoCase {
+		return isoCase{route: strings.ToLower(method) + " /api/v1/web/shops/{shop_id}" + route, method: method, path: b + path,
+			body: body, web: true, want: want, own: own}
+	}
+	mods := w("/modules", "PUT", "/modules", map[string]any{"business_type": isoBizType(v), "modules": map[string]bool{"nasiya": true}}, http.StatusOK, false)
+	mods.check = isoCheckModules
+	return []isoCase{
+		w("/products", "POST", "/products", map[string]any{"name": "Web " + m, "sale_price": 1000, "pack_qty": 1}, http.StatusCreated, true),
+		w("/products/{id}", "PUT", "/products/p-1", map[string]any{"name": "Cola " + m + " v2", "barcode": "4780000000011", "pack_qty": 6,
+			"sale_price": 1600, "min_stock_qty": 5}, http.StatusOK, true),
+		w("/products/{id}/price", "PATCH", "/products/p-1/price", map[string]any{"sale_price": 1700}, http.StatusOK, true),
+		w("/products/{id}/levels", "PATCH", "/products/p-1/levels", map[string]any{"min_qty": 5, "max_qty": 50}, http.StatusOK, true),
+		w("/products/{id}/stock-adjust", "POST", "/products/p-1/stock-adjust", map[string]any{"delta": 3, "reason": "Topildi"}, http.StatusOK, true),
+		w("/intakes", "POST", "/intakes", map[string]any{"product_id": "p-1", "packs": 1, "units": 2, "unit_cost": 900, "paid_uzs": 0,
+			"supplier_name": "Supplier " + m}, http.StatusOK, true),
+		w("/writeoffs", "POST", "/writeoffs", map[string]any{"product_id": "p-1", "qty_base": 1, "reason": "Singan"}, http.StatusOK, false),
+		w("/suppliers/{id}/payments", "POST", "/suppliers/"+ids["supplier"]+"/payments", map[string]any{"amount_uzs": 1000}, http.StatusOK, true),
+		w("/customers/{id}/payments", "POST", "/customers/"+ids["customer"]+"/payments", map[string]any{"amount_uzs": 100, "payment_method": "cash"},
+			http.StatusOK, true),
+		w("/staff", "POST", "/staff", map[string]any{"full_name": "Kassir2 " + m, "role": "kassir", "pin": "4821"}, http.StatusCreated, true),
+		// the shift was already taken over in the write phase above
+		w("/shifts/{id}/accept", "POST", "/shifts/iso-sh1/accept", map[string]any{"received_cash": 100, "accepted_by": "Egasi (veb)"},
+			http.StatusConflict, false),
+		mods,
+	}
+}
+
+func isoStaffEdit(v *isoTenant, shop, staffID string) isoCase {
+	return isoCase{route: "put /api/v1/web/shops/{shop_id}/staff/{id}", method: "PUT", path: "/api/v1/web/shops/" + shop + "/staff/" + staffID,
+		body: map[string]any{"full_name": "Omborchi " + v.marker, "role": "omborchi"}, web: true, want: http.StatusOK, own: true}
+}
+
 func isoCurrentSession(t *testing.T, h http.Handler, tok string) string {
 	t.Helper()
 	for _, s := range listSessions(t, h, tok).Sessions {
@@ -497,8 +623,15 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 				}
 			}
 		}
-		if c.own && (rec.Code != http.StatusOK || !strings.Contains(body, v.marker)) {
-			t.Errorf("%s: want 200 with own data (%q): %d %s", what, v.marker, rec.Code, body)
+		okCode := http.StatusOK
+		if c.want != 0 {
+			okCode = c.want
+			if rec.Code != c.want {
+				t.Errorf("%s: want %d, got %d %s", what, c.want, rec.Code, body)
+			}
+		}
+		if c.own && (rec.Code != okCode || !strings.Contains(body, v.marker)) {
+			t.Errorf("%s: want %d with own data (%q): %d %s", what, okCode, v.marker, rec.Code, body)
 		}
 		if c.check != nil && rec.Code == http.StatusOK {
 			c.check(t, v, rec.Body.Bytes())
@@ -662,6 +795,63 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 		}
 	}
 	readPass("read after writes")
+
+	// Web back-office (/api/v1/web/shops/{shop_id}/...): each website owner reads and changes its own shop, then
+	// calls every route on the other owner's shop (404 each time: nothing read, nothing written), and every shop is
+	// read again (a write that crossed over would show the other shop's marker there).
+	web := []*isoTenant{A, B}
+	ids := map[*isoTenant]map[string]string{}
+	for _, v := range web {
+		ids[v] = map[string]string{"supplier": isoListID(t, e, v, "suppliers"), "customer": isoListID(t, e, v, "customers")}
+	}
+	for _, v := range web {
+		for _, c := range isoBackofficeReads(v.shop, ids[v]) {
+			run("backoffice read", v, c)
+		}
+		for _, c := range isoBackofficeWrites(v, v.shop, ids[v]) {
+			rec := run("backoffice write", v, c)
+			if c.method == "POST" && strings.HasSuffix(c.path, "/staff") {
+				var out struct {
+					Staff struct {
+						ID string `json:"id"`
+					} `json:"staff"`
+				}
+				_ = json.Unmarshal(rec.Body.Bytes(), &out)
+				ids[v]["staff"] = out.Staff.ID
+			}
+		}
+		if ids[v]["staff"] == "" {
+			t.Fatalf("%s: web staff create gave no id", v.name)
+		}
+		run("backoffice write", v, isoStaffEdit(v, v.shop, ids[v]["staff"]))
+	}
+	for _, v := range web {
+		for _, o := range web {
+			if o == v {
+				continue
+			}
+			cross := append(isoBackofficeReads(o.shop, ids[o]), isoBackofficeWrites(v, o.shop, ids[o])...)
+			cross = append(cross, isoStaffEdit(v, o.shop, ids[o]["staff"]))
+			for _, c := range cross {
+				c.want, c.own, c.check = http.StatusNotFound, false, nil
+				run("backoffice cross-tenant", v, c)
+			}
+			// the other shop's record ids mean nothing inside the caller's own shop either
+			for _, p := range []string{"/suppliers/" + ids[o]["supplier"], "/customers/" + ids[o]["customer"], "/staff/" + ids[o]["staff"]} {
+				method, body := "GET", any(nil)
+				if strings.HasPrefix(p, "/staff/") {
+					method, body = "PUT", map[string]any{"full_name": "Hijack " + v.marker, "role": "kassir"}
+				}
+				expect(isoDo(e, v, isoCase{method: method, path: "/api/v1/web/shops/" + v.shop + p, body: body, web: true}), http.StatusNotFound,
+					v.name+" uses "+o.name+"'s "+p+" inside its own shop")
+			}
+		}
+	}
+	for _, v := range web {
+		for _, c := range isoBackofficeReads(v.shop, ids[v]) {
+			run("backoffice read after writes", v, c)
+		}
+	}
 
 	var missing []string
 	for _, k := range isoShopRoutes {

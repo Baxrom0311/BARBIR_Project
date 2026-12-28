@@ -3730,6 +3730,893 @@ paths:
           description: "`click_disabled`."
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/web/shops/{shop_id}/dashboard:
+    get:
+      tags: [Web]
+      summary: Owner dashboard for a period (default today)
+      description: |
+        Gross revenue, refunds, net revenue, receipts, average check, gross profit (net of refunds, from the cost
+        snapshot of every sale line), payment split, a day series (Tashkent days), top 10 products, low-stock count and
+        debts. 400 `invalid_period`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: period, in: query, schema: {type: string, enum: [today, yesterday, 7d, 30d, 90d, month]}}
+        - {name: from, in: query, schema: {type: string, format: date}, description: "Tashkent day (YYYY-MM-DD); overrides period"}
+        - {name: to, in: query, schema: {type: string, format: date}, description: "Inclusive end day (default today); at most 366 days"}
+      responses:
+        "200":
+          description: Summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebDashboard"
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/sales:
+    get:
+      tags: [Web]
+      summary: Receipts (sales and refunds), newest first
+      description: |
+        Without period / from / to: all receipts.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: period, in: query, schema: {type: string, enum: [today, yesterday, 7d, 30d, 90d, month]}}
+        - {name: from, in: query, schema: {type: string, format: date}, description: "Tashkent day (YYYY-MM-DD); overrides period"}
+        - {name: to, in: query, schema: {type: string, format: date}, description: "Inclusive end day (default today); at most 366 days"}
+        - {name: kassa_no, in: query, schema: {type: integer}}
+        - {name: cashier, in: query, schema: {type: string}}
+        - {name: payment, in: query, schema: {type: string}, description: "payment_method as stored (cash, card, debt, mixed ...)"}
+        - {name: refund, in: query, schema: {type: string, enum: [only, none]}}
+        - {name: receipt, in: query, schema: {type: integer}}
+        - {name: limit, in: query, schema: {type: integer}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        "200":
+          description: List.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sales: {type: array, items: {$ref: "#/components/schemas/WebSale"}}
+                  next_offset: {type: [integer, "null"], description: "Offset of the next page; null on the last page"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/sales/{id}:
+    get:
+      tags: [Web]
+      summary: One receipt with its lines and the refunds that reverse it
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Receipt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebSale"
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/products:
+    get:
+      tags: [Web]
+      summary: Catalog with stock and prices
+      description: |
+        filter: all (active, default), low (at or below min_stock_qty), out (nothing left), archived.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: q, in: query, schema: {type: string}, description: "Name, barcode, pack barcode, SKU or category"}
+        - {name: filter, in: query, schema: {type: string, enum: [all, low, out, archived]}}
+        - {name: limit, in: query, schema: {type: integer}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        "200":
+          description: List.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  products: {type: array, items: {$ref: "#/components/schemas/Product"}}
+                  next_offset: {type: [integer, "null"], description: "Offset of the next page; null on the last page"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+    post:
+      tags: [Web]
+      summary: Create a product (product_upsert event)
+      description: |
+        Empty barcode: the server assigns an in-store EAN-13 (prefix 200). 409 `barcode_taken` / `pack_barcode_taken`
+        (also an archived product's code: the server merges products by barcode). Stock starts at 0 and only moves
+        through intake / stock-adjust / sales.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/WebProductInput"
+      responses:
+        "201":
+          description: Saved; the event is in the sync log and the kassas pull it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  product: {$ref: "#/components/schemas/Product"}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/products/{id}:
+    get:
+      tags: [Web]
+      summary: One product (active or archived)
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Product.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+    put:
+      tags: [Web]
+      summary: Edit a product (product_upsert with a newer updated_at)
+      description: |
+        `expected_updated_at` (the value the form was opened with) gives 409 `stale` with the current product when
+        someone changed it meanwhile. The unit (dona/kg/litr/metr) of a product with stock or history cannot change:
+        409 `unit_locked`. `is_active: false` archives. `cost_price` 0 keeps the stored purchase price. stock_qty is
+        never written.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/WebProductInput"
+      responses:
+        "200":
+          description: Saved; the event is in the sync log and the kassas pull it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  product: {$ref: "#/components/schemas/Product"}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/products/{id}/price:
+    patch:
+      tags: [Web]
+      summary: Change prices only (product_upsert)
+      description: |
+        pack_sale_price 0 removes the pack price; cost_price 0 keeps it.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                type: object
+                properties:
+                  sale_price: {type: integer, format: int64}
+                  pack_sale_price: {type: integer, format: int64}
+                  cost_price: {type: integer, format: int64}
+                  expected_updated_at: {type: string}
+      responses:
+        "200":
+          description: Saved; the event is in the sync log and the kassas pull it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  product: {$ref: "#/components/schemas/Product"}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/products/{id}/levels:
+    patch:
+      tags: [Web]
+      summary: Change the low-stock / reorder levels (product_upsert)
+      description: |
+        Base units (dona, or thousandths for weighed goods). max_qty 0 = unset, otherwise >= min_qty.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                type: object
+                properties:
+                  min_stock_qty: {type: integer, format: int64}
+                  min_qty: {type: integer, format: int64}
+                  max_qty: {type: integer, format: int64}
+                  expected_updated_at: {type: string}
+      responses:
+        "200":
+          description: Saved; the event is in the sync log and the kassas pull it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  product: {$ref: "#/components/schemas/Product"}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/products/{id}/stock-adjust:
+    post:
+      tags: [Web]
+      summary: Correct stock by a delta (stock_adjust event)
+      description: |
+        A signed correction in base units (+N found, -N lost) with a reason. There is deliberately no "set stock to X":
+        an offline kassa may have sold meanwhile, a delta stays right. 409 `product_archived`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                type: object
+                required: [delta, reason]
+                properties:
+                  delta: {type: integer, format: int64, description: "Non-zero, |delta| <= 100000000"}
+                  reason: {type: string}
+      responses:
+        "200":
+          description: Saved; the event is in the sync log and the kassas pull it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  product: {$ref: "#/components/schemas/Product"}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/movements:
+    get:
+      tags: [Web]
+      summary: Warehouse movements (intakes, write-offs, stocktakes, corrections)
+      description: |
+        Same rows as `GET /movements`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, maximum: 200}}
+      responses:
+        "200":
+          description: Movements.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/WarehouseMovement"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/intakes:
+    get:
+      tags: [Web]
+      summary: Deliveries (kirim), newest first
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: period, in: query, schema: {type: string, enum: [today, yesterday, 7d, 30d, 90d, month]}}
+        - {name: from, in: query, schema: {type: string, format: date}, description: "Tashkent day (YYYY-MM-DD); overrides period"}
+        - {name: to, in: query, schema: {type: string, format: date}, description: "Inclusive end day (default today); at most 366 days"}
+        - {name: limit, in: query, schema: {type: integer, maximum: 1000}}
+      responses:
+        "200":
+          description: List.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  intakes: {type: array, items: {$ref: "#/components/schemas/WebIntake"}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+    post:
+      tags: [Web]
+      summary: Record a delivery (stock_intake event)
+      description: |
+        total = packs * pack_qty + units (weighed goods: units are thousandths, no packs). pack_cost (per pack) wins over
+        unit_cost; the product's purchase price becomes the unit cost. paid_uzs absent = fully paid; an unpaid part books
+        on the supplier ledger and needs supplier_id or supplier_name (400 `supplier_required`).
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                type: object
+                required: [product_id]
+                properties:
+                  product_id: {type: string}
+                  packs: {type: integer, format: int64}
+                  units: {type: integer, format: int64}
+                  unit_cost: {type: integer, format: int64}
+                  pack_cost: {type: integer, format: int64}
+                  paid_uzs: {type: integer, format: int64}
+                  supplier_id: {type: string}
+                  supplier_name: {type: string}
+                  expiry_date: {type: string, format: date}
+                  notes: {type: string}
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  id: {type: string}
+                  event_id: {type: string}
+                  total_base_qty: {type: integer}
+                  total_cost: {type: integer}
+                  debt_uzs: {type: integer}
+                  product: {$ref: "#/components/schemas/Product"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/writeoffs:
+    get:
+      tags: [Web]
+      summary: Write-offs (hisobdan chiqarish), newest first
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: period, in: query, schema: {type: string, enum: [today, yesterday, 7d, 30d, 90d, month]}}
+        - {name: from, in: query, schema: {type: string, format: date}, description: "Tashkent day (YYYY-MM-DD); overrides period"}
+        - {name: to, in: query, schema: {type: string, format: date}, description: "Inclusive end day (default today); at most 366 days"}
+        - {name: limit, in: query, schema: {type: integer, maximum: 1000}}
+      responses:
+        "200":
+          description: List.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  writeoffs: {type: array, items: {$ref: "#/components/schemas/WebWriteoff"}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+    post:
+      tags: [Web]
+      summary: Write stock off (writeoff event)
+      description: |
+        Valued at the product's purchase price.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                type: object
+                required: [product_id, qty_base, reason]
+                properties:
+                  product_id: {type: string}
+                  qty_base: {type: integer, format: int64, minimum: 1}
+                  reason: {type: string}
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  id: {type: string}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/suppliers:
+    get:
+      tags: [Web]
+      summary: Suppliers with their balance (positive = the shop owes)
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: List.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suppliers: {type: array, items: {$ref: "#/components/schemas/WebParty"}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/suppliers/{id}:
+    get:
+      tags: [Web]
+      summary: One supplier with its ledger
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Party with its newest 500 ledger lines.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  party: {$ref: "#/components/schemas/WebParty"}
+                  ledger: {type: array, items: {$ref: "#/components/schemas/WebLedgerLine"}}
+                  event_id: {type: string, description: "Only on writes"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/suppliers/{id}/payments:
+    post:
+      tags: [Web]
+      summary: Record a payment to a supplier (supplier_tx event)
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                type: object
+                required: [amount_uzs]
+                properties:
+                  amount_uzs: {type: integer, format: int64, minimum: 1}
+                  payment_method: {type: string, enum: [cash, card], description: "Customers only; default cash"}
+                  note: {type: string}
+      responses:
+        "200":
+          description: Party with its newest 500 ledger lines.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  party: {$ref: "#/components/schemas/WebParty"}
+                  ledger: {type: array, items: {$ref: "#/components/schemas/WebLedgerLine"}}
+                  event_id: {type: string, description: "Only on writes"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/customers:
+    get:
+      tags: [Web]
+      summary: Nasiya customers with their debt
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: List.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  customers: {type: array, items: {$ref: "#/components/schemas/WebParty"}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/customers/{id}:
+    get:
+      tags: [Web]
+      summary: One customer with the nasiya ledger
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Party with its newest 500 ledger lines.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  party: {$ref: "#/components/schemas/WebParty"}
+                  ledger: {type: array, items: {$ref: "#/components/schemas/WebLedgerLine"}}
+                  event_id: {type: string, description: "Only on writes"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/customers/{id}/payments:
+    post:
+      tags: [Web]
+      summary: Record a customer's debt payment (customer_debt_tx event)
+      description: |
+        409 `no_debt`; 400 `amount_exceeds_debt` (the kassas never let a balance go below zero).
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                type: object
+                required: [amount_uzs]
+                properties:
+                  amount_uzs: {type: integer, format: int64, minimum: 1}
+                  payment_method: {type: string, enum: [cash, card], description: "Customers only; default cash"}
+                  note: {type: string}
+      responses:
+        "200":
+          description: Party with its newest 500 ledger lines.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  party: {$ref: "#/components/schemas/WebParty"}
+                  ledger: {type: array, items: {$ref: "#/components/schemas/WebLedgerLine"}}
+                  event_id: {type: string, description: "Only on writes"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/shifts:
+    get:
+      tags: [Web]
+      summary: Shifts (same as `GET /shifts`)
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string, enum: [open, closed, pending, forgotten, attention]}}
+        - {name: cashier, in: query, schema: {type: string}}
+        - {name: kassa_no, in: query, schema: {type: integer}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: limit, in: query, schema: {type: integer}}
+        - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        "200":
+          description: Shifts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shifts: {type: array, items: {$ref: "#/components/schemas/ShiftView"}}
+                  next_cursor: {type: [string, "null"]}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/shifts/{id}:
+    get:
+      tags: [Web]
+      summary: One shift with Z data, cash difference, cash operations and cart removals
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Shift.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/ShiftView"}
+                  - type: object
+                    properties:
+                      cash_ops: {type: array, items: {$ref: "#/components/schemas/CashOp"}}
+                      cart_removals: {type: array, items: {$ref: "#/components/schemas/WebCartRemoval"}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/shifts/{id}/accept:
+    post:
+      tags: [Web]
+      summary: Take over a closed shift's cash (handover_accept)
+      description: |
+        Same as `POST /shifts/{id}/accept`: 409 `shift_not_pending`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                type: object
+                required: [received_cash]
+                properties:
+                  received_cash: {type: integer, format: int64}
+                  accepted_by: {type: string}
+      responses:
+        "200":
+          description: Shift.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShiftView"
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/staff:
+    get:
+      tags: [Web]
+      summary: Staff (never the PIN hash)
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: List.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  staff: {type: array, items: {$ref: "#/components/schemas/WebStaff"}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+    post:
+      tags: [Web]
+      summary: Add a cashier / storekeeper (staff_upsert event)
+      description: |
+        The PIN (4 digits) is hashed on the server in the kassa's format (PBKDF2-SHA256, 100 000 iterations) and never
+        stored or shown. 409 `pin_taken` when another active person uses it.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/WebStaffInput"
+      responses:
+        "201":
+          description: Saved; the event is in the sync log and the kassas pull it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  staff: {$ref: "#/components/schemas/WebStaff"}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/staff/{id}:
+    put:
+      tags: [Web]
+      summary: Edit a person (staff_upsert with a newer updated_at)
+      description: |
+        Empty pin keeps the current one. The owner (`owner`, role `egasi`) is never changed from the web: 403
+        `owner_protected`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/WebStaffInput"
+      responses:
+        "200":
+          description: Saved; the event is in the sync log and the kassas pull it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  staff: {$ref: "#/components/schemas/WebStaff"}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/devices:
+    get:
+      tags: [Web]
+      summary: Kassas / phones with their latest heartbeat telemetry
+      description: |
+        Same as `GET /devices`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Devices.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  devices: {type: array, items: {$ref: "#/components/schemas/Device"}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/modules:
+    get:
+      tags: [Web]
+      summary: Business type and modules
+      description: |
+        Same as `GET /shop/modules`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Modules.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShopModules"
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+    put:
+      tags: [Web]
+      summary: Change business type / modules (business_modules event)
+      description: |
+        Same rules as `PUT /shop/modules`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/BusinessModulesInput"
+      responses:
+        "200":
+          description: Modules.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShopModules"
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/export/sales.csv:
+    get:
+      tags: [Web]
+      summary: Receipts as CSV (default is the last 30 days)
+      description: |
+        At most 50 000 rows.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: period, in: query, schema: {type: string, enum: [today, yesterday, 7d, 30d, 90d, month]}}
+        - {name: from, in: query, schema: {type: string, format: date}, description: "Tashkent day (YYYY-MM-DD); overrides period"}
+        - {name: to, in: query, schema: {type: string, format: date}, description: "Inclusive end day (default today); at most 366 days"}
+        - {name: kassa_no, in: query, schema: {type: integer}}
+        - {name: cashier, in: query, schema: {type: string}}
+        - {name: payment, in: query, schema: {type: string}, description: "payment_method as stored (cash, card, debt, mixed ...)"}
+        - {name: refund, in: query, schema: {type: string, enum: [only, none]}}
+        - {name: receipt, in: query, schema: {type: integer}}
+      responses:
+        "200":
+          description: "CSV (UTF-8 with BOM, `;` separated, CRLF): opens directly in Excel."
+          content:
+            text/csv:
+              schema: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/export/products.csv:
+    get:
+      tags: [Web]
+      summary: Catalog as CSV
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: "CSV (UTF-8 with BOM, `;` separated, CRLF): opens directly in Excel."
+          content:
+            text/csv:
+              schema: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/export/stock.csv:
+    get:
+      tags: [Web]
+      summary: Stock with purchase / sale value as CSV
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: "CSV (UTF-8 with BOM, `;` separated, CRLF): opens directly in Excel."
+          content:
+            text/csv:
+              schema: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
 components:
   securitySchemes:
     cookieAuth:
@@ -3997,6 +4884,16 @@ components:
       description: "`license_not_configured` or `license_admin_disabled` (LICENSE_ADMIN_TOKEN shorter than 16 chars)."
       content:
         application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    WebShopError:
+      description: |
+        Error code. 404 `not_found` (also a shop not linked to the account: never 403); 400 `bad_request` /
+        `invalid_*` / `supplier_required` / `pin_required` / `amount_exceeds_debt`; 403 `bad_origin` /
+        `owner_protected`; 409 `stale` / `barcode_taken` / `pack_barcode_taken` / `unit_locked` / `pin_taken` /
+        `no_debt` / `product_archived` / `shift_not_pending`; 415; 422 `event_rejected`; 501
+        `backoffice_requires_postgresql`; 503 `busy`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
   schemas:
     BillingSubscription:
       type: object
@@ -5059,3 +5956,158 @@ components:
           type: array
           items: {$ref: "#/components/schemas/Activation"}
         profile: {$ref: "#/components/schemas/Profile"}
+
+    WebDashboard:
+      type: object
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        timezone: {type: string}
+        revenue: {type: integer, format: int64}
+        refunds: {type: integer, format: int64}
+        net_revenue: {type: integer, format: int64}
+        receipts: {type: integer, format: int64}
+        refund_count: {type: integer, format: int64}
+        avg_check: {type: integer, format: int64}
+        gross_profit: {type: integer, format: int64}
+        discounts: {type: integer, format: int64}
+        cash: {type: integer, format: int64}
+        card: {type: integer, format: int64}
+        nasiya: {type: integer, format: int64}
+        days:
+          type: array
+          items:
+            type: object
+            properties:
+              date: {type: string, format: date}
+              revenue: {type: integer, format: int64}
+              receipts: {type: integer, format: int64}
+              profit: {type: integer, format: int64}
+        top_products:
+          type: array
+          items:
+            type: object
+            properties:
+              product_id: {type: string}
+              name: {type: string}
+              qty: {type: integer, format: int64}
+              revenue: {type: integer, format: int64}
+              profit: {type: integer, format: int64}
+              is_weighed: {type: boolean}
+        low_stock_count: {type: integer, format: int64}
+        customer_debt_uzs: {type: integer, format: int64}
+        supplier_debt_uzs: {type: integer, format: int64}
+    WebSale:
+      type: object
+      properties:
+        id: {type: string}
+        receipt_number: {type: integer, format: int64}
+        kassa_no: {type: integer}
+        shift_id: {type: string}
+        cashier_name: {type: string}
+        payment_method: {type: string}
+        customer_name: {type: string}
+        subtotal_uzs: {type: integer, format: int64}
+        discount_uzs: {type: integer, format: int64}
+        total_uzs: {type: integer, format: int64}
+        paid_uzs: {type: integer, format: int64}
+        change_uzs: {type: integer, format: int64}
+        cash_uzs: {type: integer, format: int64}
+        card_uzs: {type: integer, format: int64}
+        debt_uzs: {type: integer, format: int64}
+        total_cost_uzs: {type: integer, format: int64}
+        net_profit_uzs: {type: integer, format: int64}
+        is_refund: {type: boolean}
+        refund_of_sale_id: {type: string}
+        created_at: {type: string}
+        items_count: {type: integer, format: int64}
+        items: {type: array, items: {$ref: "#/components/schemas/SaleItemRecord"}, description: "Detail only"}
+        refunds: {type: array, items: {$ref: "#/components/schemas/WebSale"}, description: "Detail only"}
+    WebIntake:
+      allOf:
+        - {$ref: "#/components/schemas/StockIntakeRecord"}
+        - type: object
+          properties:
+            is_weighed: {type: boolean}
+    WebWriteoff:
+      allOf:
+        - {$ref: "#/components/schemas/WriteoffRecord"}
+        - type: object
+          properties:
+            is_weighed: {type: boolean}
+    WebParty:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        phone: {type: string}
+        balance_uzs: {type: integer, format: int64, description: "Positive = owed (customer to shop / shop to supplier)"}
+        created_at: {type: string}
+        updated_at: {type: string}
+        last_tx_at: {type: string}
+    WebLedgerLine:
+      type: object
+      properties:
+        id: {type: string}
+        tx_type: {type: string}
+        amount_uzs: {type: integer, format: int64}
+        delta_uzs: {type: integer, format: int64}
+        payment_method: {type: string}
+        note: {type: string}
+        created_by: {type: string}
+        created_at: {type: string}
+        kassa_no: {type: integer}
+    WebCartRemoval:
+      type: object
+      properties:
+        id: {type: string}
+        staff_id: {type: string}
+        cashier_name: {type: string}
+        product_id: {type: string}
+        product_name: {type: string}
+        qty_base: {type: integer, format: int64}
+        unit: {type: string}
+        amount: {type: integer, format: int64}
+        action: {type: string}
+        created_at: {type: string}
+    WebStaff:
+      type: object
+      properties:
+        id: {type: string}
+        full_name: {type: string}
+        role: {type: string, enum: [egasi, kassir, omborchi]}
+        active: {type: boolean}
+        phone: {type: string}
+        max_discount_pct: {type: integer}
+        updated_at: {type: string}
+        has_pin: {type: boolean}
+    WebStaffInput:
+      type: object
+      required: [full_name, role]
+      properties:
+        full_name: {type: string}
+        role: {type: string, enum: [kassir, omborchi]}
+        pin: {type: string, description: "4 digits; required on create, empty keeps the current PIN on edit"}
+        phone: {type: string, example: "+998901234567"}
+        max_discount_pct: {type: integer, minimum: 0, maximum: 100}
+        active: {type: boolean}
+    WebProductInput:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        barcode: {type: string, description: "Empty on create: the server assigns one"}
+        pack_barcode: {type: string}
+        category: {type: string}
+        sku: {type: string}
+        unit: {type: string, enum: [dona, kg, litr, metr]}
+        pack_qty: {type: integer, format: int64, minimum: 1}
+        sale_price: {type: integer, format: int64}
+        pack_sale_price: {type: integer, format: int64, description: "0 = no pack price"}
+        cost_price: {type: integer, format: int64, description: "0 keeps the stored purchase price"}
+        min_stock_qty: {type: integer, format: int64}
+        min_qty: {type: integer, format: int64}
+        max_qty: {type: integer, format: int64}
+        is_marked: {type: boolean}
+        is_active: {type: boolean}
+        expected_updated_at: {type: string}

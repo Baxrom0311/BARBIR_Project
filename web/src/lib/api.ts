@@ -22,7 +22,7 @@ export class ApiError extends Error {
 
 const BASE = '/api/v1/web'
 
-async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+export async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method, credentials: 'same-origin' }
   if (method !== 'GET') {
     init.headers = { 'Content-Type': 'application/json' }
