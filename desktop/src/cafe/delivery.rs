@@ -366,7 +366,8 @@ pub fn migrate_delivery(conn: &Connection) -> rusqlite::Result<()> {
             status TEXT NOT NULL DEFAULT 'cooking',
             courier TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            kassa_no INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_cafe_remote_deliveries_status ON cafe_remote_deliveries(status, created_at);
 
@@ -390,6 +391,16 @@ pub fn migrate_delivery(conn: &Connection) -> rusqlite::Result<()> {
             "ALTER TABLE cafe_deliveries ADD COLUMN settled_at TEXT NOT NULL DEFAULT '';
              UPDATE cafe_deliveries SET settled_at = updated_at WHERE status IN ('delivered', 'cancelled');",
         )?;
+    }
+    // `cafe_remote_deliveries.kassa_no`: the selling kassa's number (from its sale payload; 0 = unknown), so marking
+    // its cash-on-delivery order delivered here can say where the cash goes.
+    let has_kassa_no: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('cafe_remote_deliveries') WHERE name = 'kassa_no')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_kassa_no {
+        conn.execute("ALTER TABLE cafe_remote_deliveries ADD COLUMN kassa_no INTEGER NOT NULL DEFAULT 0", [])?;
     }
     Ok(())
 }
@@ -625,8 +636,8 @@ pub(crate) fn mirror_remote_sale_tx(conn: &Connection, sale: &serde_json::Value)
     let payment = if s(d, "payment") == PAY_COD { PAY_COD } else { PAY_PAID };
     conn.execute(
         "INSERT OR IGNORE INTO cafe_remote_deliveries (sale_id, order_id, order_no, order_day, phone, address, landmark,
-             note, fee_uzs, payment, total_uzs, status, courier, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'cooking', '', ?12, ?12)",
+             note, fee_uzs, payment, total_uzs, status, courier, created_at, updated_at, kassa_no)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'cooking', '', ?12, ?12, ?13)",
         params![
             sale_id,
             s(cafe, "id"),
@@ -639,7 +650,8 @@ pub(crate) fn mirror_remote_sale_tx(conn: &Connection, sale: &serde_json::Value)
             i(d, "fee_uzs").max(0),
             payment,
             i(sale, "total_uzs"),
-            created_at
+            created_at,
+            i(sale, "kassa_no").max(0)
         ],
     )?;
     let cutoff = (chrono::Utc::now() - chrono::Duration::days(REMOTE_KEEP_DAYS)).to_rfc3339();
@@ -708,6 +720,21 @@ pub struct DeliveryRow {
     pub total_uzs: i64,
     /// Sold on another kassa of the shop (mirror row): courier / delivered work here, "Bekor" (refund) does not.
     pub remote: bool,
+    /// The selling kassa's number for a mirror row (0 = this kassa / unknown).
+    pub kassa_no: i64,
+}
+
+/// Confirm note before marking ANOTHER kassa's cash-on-delivery order delivered here: the courier's cash belongs to
+/// the selling kassa's shift (its expected cash already has it). `None` for own or prepaid orders.
+pub fn remote_cod_note(r: &DeliveryRow) -> Option<String> {
+    if !r.remote || !r.info.is_cod() {
+        return None;
+    }
+    let kassa = if r.kassa_no > 0 { format!("Kassa {}", r.kassa_no) } else { "boshqa kassa".to_string() };
+    Some(format!(
+        "Naqd pul ({} so'm) sotgan kassaga topshirilsin ({kassa})",
+        crate::db::format_uzs(r.total_uzs)
+    ))
 }
 
 /// Per-courier money of one shift (X / Z report). `courier` "" = not assigned yet.
@@ -821,14 +848,14 @@ impl Database {
                 "SELECT * FROM (
                     SELECT d.sale_id, COALESCE(o.order_no, 0), COALESCE(o.order_day, ''), d.created_at AS created_at,
                            d.phone, d.address, d.landmark, d.note, d.fee_uzs, d.payment, d.status AS status, d.courier,
-                           COALESCE(s.total_uzs, 0), 0 AS remote
+                           COALESCE(s.total_uzs, 0), 0 AS remote, 0 AS kassa_no
                     FROM cafe_deliveries d
                     LEFT JOIN cafe_orders o ON o.sale_id = d.sale_id
                     LEFT JOIN sales s ON s.id = d.sale_id
                     WHERE d.status IN ('cooking', 'on_way') OR o.order_day = ?1
                     UNION ALL
                     SELECT r.sale_id, r.order_no, r.order_day, r.created_at, r.phone, r.address, r.landmark, r.note,
-                           r.fee_uzs, r.payment, r.status, r.courier, r.total_uzs, 1 AS remote
+                           r.fee_uzs, r.payment, r.status, r.courier, r.total_uzs, 1 AS remote, r.kassa_no
                     FROM cafe_remote_deliveries r
                     WHERE (r.status IN ('cooking', 'on_way') OR r.order_day = ?1)
                           AND r.sale_id NOT IN (SELECT sale_id FROM cafe_deliveries)
@@ -857,6 +884,7 @@ impl Database {
                         courier: r.get(11)?,
                         total_uzs: r.get(12)?,
                         remote: r.get::<_, i64>(13)? != 0,
+                        kassa_no: r.get(14)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

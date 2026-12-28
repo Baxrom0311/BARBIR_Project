@@ -708,6 +708,29 @@ fn status_syncs_to_the_other_kassa_and_back() {
 }
 
 #[test]
+fn remote_cod_delivery_names_the_selling_kassa() {
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    enable(&a, true);
+    enable(&b, true);
+    a.set_setting(crate::db::remote::SETTING_KASSA_NO, "2").unwrap();
+    let pid = product(&a, 25_000);
+    let cod = sell(&a, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    let paid = sell(&a, &pid, None, meta("delivery", Some(info(5_000, "paid")))).unwrap();
+    replay(&a, &b, 1);
+    let rows = b.delivery_rows(50).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r.sale_id == id).cloned().unwrap();
+    assert_eq!(row(&cod.id).kassa_no, 2);
+    assert_eq!(remote_cod_note(&row(&cod.id)).as_deref(), Some("Naqd pul (60 000 so'm) sotgan kassaga topshirilsin (Kassa 2)"));
+    assert_eq!(remote_cod_note(&row(&paid.id)), None, "prepaid: no cash to hand over");
+    let own = a.delivery_rows(50).unwrap();
+    assert!(own.iter().all(|r| r.kassa_no == 0 && remote_cod_note(r).is_none()), "own orders: no note");
+    let mut unknown = row(&cod.id);
+    unknown.kassa_no = 0;
+    assert_eq!(remote_cod_note(&unknown).as_deref(), Some("Naqd pul (60 000 so'm) sotgan kassaga topshirilsin (boshqa kassa)"));
+}
+
+#[test]
 fn shop_sales_are_not_mirrored() {
     let a = Database::open_in_memory().unwrap();
     let b = Database::open_in_memory().unwrap();
