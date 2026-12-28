@@ -102,3 +102,14 @@ yozuvi (`CafeOrderRecord`) ga kirmaydi. Backend / mobil o'zgarmaydi.
 - `equal_parts` qoldig'i, `group_take` yaxlitlash va jami saqlanishi, xizmat haqi proporsiyasi;
 - birlashtirish kalit qoidalari (oddiy qator qo'shiladi, izohli / kodli / variantli alohida), yuborilgan miqdor
   saqlanishi, `merged` holat, manba stol bo'shashi; qatorni band / bo'sh stolga ko'chirish.
+
+## Cheklovlar va xavflar
+- Bir vaqtda bitta "Alohida chek" (ikkinchisi oldingisi to'lanmaguncha rad etiladi). Ajratilgan chek faol bo'lganda
+  xaritadan stol tanlash rad etiladi (taomlar boshqa stolga yangi buyurtma bo'lib tushmasin).
+- Ajratilgan chek ochiq turganda kassir stol chekini o'zgartirsa (taomni o'chirsa) — to'lov tranzaksiyasi rad etadi
+  ("Stol buyurtmasi o'zgargan"), kassir ajratilgan chekni tozalab qayta bo'ladi.
+- Oshxona ekrani: qisman to'lovda oldingi bosqich kartochkalari ochiq buyurtmada qoladi; qatorni ko'chirishda
+  (manba bo'shamasa) kartochka eski stol nomi bilan qoladi.
+- "Teng bo'lish" holati xotirada; dastur qayta ishga tushsa ulushlar qaytadan belgilanadi.
+- Bog'langan stol savati to'lovdan keyin keyingi taymer tikida (≤250 ms) bazadan qayta quriladi; shu orada saqlash
+  urinishi yozmaydi (`save_cart`: buyurtma yopilgan -> hech narsa yozilmaydi, qayta quriladi).
