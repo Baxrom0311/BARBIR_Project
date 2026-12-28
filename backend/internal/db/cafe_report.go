@@ -149,10 +149,13 @@ func (s *Store) CafeDishReport(ctx context.Context, query, from, to, today strin
 	}
 	prods := map[string]prod{}
 	names := map[string]string{}
+	// The exact name first, then names starting with the query, so the cap of 50 never drops the dish the owner
+	// typed in full when many other names merely contain it (models.RankDishMatches orders the final list).
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, sale_price, unit FROM products
 		WHERE shop_id = $1 AND is_active = TRUE AND name ILIKE $2
-		ORDER BY name, id LIMIT 50`, shop, "%"+likeEscape(query)+"%")
+		ORDER BY (lower(name) = lower($3)) DESC, (name ILIKE $4) DESC, name, id LIMIT 50`,
+		shop, "%"+likeEscape(query)+"%", query, likeEscape(query)+"%")
 	if err != nil {
 		return nil, err
 	}

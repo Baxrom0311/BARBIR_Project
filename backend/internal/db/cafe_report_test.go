@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -155,5 +156,27 @@ func TestPostgresCafeReport(t *testing.T) {
 	}
 	if d, err := st.CafeDishReport(WithShop(ctx, "shop-b"), "lavash", "2025-01-09", "2025-01-15", "2025-01-15"); err != nil || len(d) != 0 {
 		t.Fatalf("shop-b dish = %+v %v", d, err)
+	}
+
+	// /taom: more than 50 names contain the query and sort before the exact one; the exact name still comes back
+	if _, err := st.pool.Exec(ctx, `DELETE FROM products WHERE shop_id = 'shop-taom'`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 55; i++ {
+		if _, err := st.pool.Exec(ctx, `INSERT INTO products (shop_id, id, name, barcode, cost_price, sale_price, stock_qty, created_at, updated_at)
+			VALUES ('shop-taom', $1, $2, $1, 1000, 2000, 10, now(), now())`, fmt.Sprintf("taom-%02d", i), fmt.Sprintf("A somsa %02d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.pool.Exec(ctx, `INSERT INTO products (shop_id, id, name, barcode, cost_price, sale_price, stock_qty, created_at, updated_at)
+		VALUES ('shop-taom', 'taom-exact', 'Somsa', 'taom-exact', 3000, 7000, 10, now(), now())`); err != nil {
+		t.Fatal(err)
+	}
+	taom, err := st.CafeDishReport(WithShop(ctx, "shop-taom"), "somsa", "2025-01-09", "2025-01-15", "2025-01-15")
+	if err != nil || len(taom) == 0 || taom[0].ProductID != "taom-exact" {
+		t.Fatalf("exact name must come first: %+v %v", taom, err)
+	}
+	if _, err := st.pool.Exec(ctx, `DELETE FROM products WHERE shop_id = 'shop-taom'`); err != nil {
+		t.Fatal(err)
 	}
 }
