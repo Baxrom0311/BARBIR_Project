@@ -61,6 +61,8 @@ func openFor(t *testing.T, e *Engine, ctx context.Context) map[string]Alert {
 
 func TestPostgresAlertLifecycle(t *testing.T) {
 	e, ctx, sent := pgEngine(t)
+	// The test shop is a known tenant, so orphan_shop stays quiet here.
+	pgExec(t, e, ctx, `INSERT INTO tenants (id, status) VALUES ($1, 'active') ON CONFLICT (id) DO NOTHING`, pgShop)
 	pgExec(t, e, ctx, `
 		INSERT INTO devices (shop_id, device_id, kassa_no, first_seen, last_seen) VALUES
 			($1, 'k-silent', 1, NOW() - INTERVAL '40 days', NOW() - INTERVAL '30 hours'),
