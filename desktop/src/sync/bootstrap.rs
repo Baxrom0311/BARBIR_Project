@@ -317,10 +317,14 @@ mod tests {
             ),
             "products" => page(
                 json!([
-                    {"id": "p-cola", "name": "Cola", "barcode": "4780001", "pack_qty": 12, "sale_price": 8000, "stock_qty": 999,
-                     "is_active": true, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
-                    {"id": "p-shirt", "name": "Ko'ylak", "barcode": "4780002", "pack_qty": 1, "sale_price": 100000, "stock_qty": 999,
-                     "is_active": true, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"}
+                    {"id": "p-cola", "name": "Cola", "barcode": "4780001", "pack_barcode": null, "category": "Ichimliklar",
+                     "pack_qty": 12, "min_stock_qty": 0, "cost_price": 6000, "sale_price": 8000, "pack_sale_price": null,
+                     "is_marked": false, "stock_qty": 999, "is_active": true,
+                     "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+                    {"id": "p-shirt", "name": "Ko'ylak", "barcode": "4780002", "pack_barcode": null, "category": "Kiyim",
+                     "pack_qty": 1, "min_stock_qty": 0, "cost_price": 50000, "sale_price": 100000, "pack_sale_price": null,
+                     "is_marked": false, "stock_qty": 999, "is_active": true,
+                     "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"}
                 ]),
                 41,
             ),
