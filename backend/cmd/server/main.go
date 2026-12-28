@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log"
 	"net/http"
 	"os"
@@ -23,6 +24,9 @@ import (
 )
 
 func main() {
+	importLicensesOnly := flag.Bool("import-licenses", false, "copy licenses.json (LICENSE_STORE_PATH) into the PostgreSQL control tables once, then exit")
+	flag.Parse()
+
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("Server sozlamasi xato: %v", err)
@@ -50,6 +54,11 @@ func main() {
 		}
 		store = localStore
 		log.Printf("Lokal avtonom server bazasi ishga tushdi: %s", cfg.LocalStorePath)
+	}
+	if *importLicensesOnly {
+		code := runLicenseImportOnly(ctx, cfg, store)
+		store.Close()
+		os.Exit(code)
 	}
 	defer store.Close()
 
@@ -85,6 +94,8 @@ func main() {
 		bot.SetLicense(svc)
 		log.Printf("Litsenziya tizimi faol: %s", cfg.LicenseStorePath)
 	}
+
+	startLicenseControlPlane(ctx, store, licSvc)
 
 	if t := strings.TrimSpace(cfg.LicenseAdminToken); t != "" && len(t) < handlers.MinAdminTokenLen {
 		log.Printf("LICENSE_ADMIN_TOKEN juda qisqa (%d belgi, kamida %d kerak): admin API O'CHIQ", len(t), handlers.MinAdminTokenLen)
@@ -176,6 +187,80 @@ func poolOptions(cfg config.Config) db.PoolOptions {
 		opts.StatementTimeout = -1
 	}
 	return opts
+}
+
+func envTrue(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(name)), "true")
+}
+
+// startLicenseControlPlane copies the JSON license registry into the PostgreSQL control tables when asked to
+// (LICENSE_DB_IMPORT=true: once at start-up; LICENSE_DB_MIRROR=true: after every registry change). Both are off
+// by default and neither changes any license decision: licenses.json stays the source of truth. A failure is
+// logged and the server keeps running.
+func startLicenseControlPlane(ctx context.Context, store db.Repository, licSvc *license.Service) {
+	doImport, doMirror := envTrue("LICENSE_DB_IMPORT"), envTrue("LICENSE_DB_MIRROR")
+	if !doImport && !doMirror {
+		return
+	}
+	pg, ok := store.(*db.Store)
+	if !ok || licSvc == nil {
+		log.Printf("LICENSE_DB_IMPORT / LICENSE_DB_MIRROR e'tiborsiz qoldirildi: DATABASE_URL va LICENSE_SIGNING_KEY kerak")
+		return
+	}
+	if doImport {
+		if err := importLicenses(ctx, pg, licSvc); err != nil {
+			log.Printf("Litsenziya reyestri PostgreSQL ga ko'chirilmadi (JSON reyestr ishlashda davom etadi): %v", err)
+		}
+	}
+	if doMirror {
+		licSvc.StartMirror(ctx, func(mctx context.Context, snap license.Snapshot) error {
+			_, err := pg.ImportLicenseRegistry(mctx, snap, "")
+			return err
+		})
+		log.Printf("Litsenziya reyestri PostgreSQL ga nusxalanmoqda (LICENSE_DB_MIRROR=true; manba hali ham JSON)")
+	}
+}
+
+// importLicenses copies the whole registry once (idempotent; the JSON file is only read).
+func importLicenses(ctx context.Context, pg *db.Store, licSvc *license.Service) error {
+	snap, err := licSvc.Snapshot()
+	if err != nil {
+		return err
+	}
+	ictx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	st, err := pg.ImportLicenseRegistry(ictx, snap, "system:license-import")
+	if err != nil {
+		return err
+	}
+	log.Printf("Litsenziya reyestri PostgreSQL ga ko'chirildi: %d litsenziya, %d sinov; o'zgargan: %d tenant, %d litsenziya, %d qurilma; o'tkazib yuborildi: %d",
+		len(snap.Licenses), len(snap.Trials), st.Tenants, st.Licenses, st.Devices, st.Skipped)
+	return nil
+}
+
+// runLicenseImportOnly implements -import-licenses: open the registry read-only (no alerts, no saves), import
+// it, and report an exit code.
+func runLicenseImportOnly(ctx context.Context, cfg config.Config, store db.Repository) int {
+	pg, ok := store.(*db.Store)
+	if !ok {
+		log.Printf("-import-licenses: DATABASE_URL kerak")
+		return 2
+	}
+	signer, err := license.NewSigner(cfg.LicenseSigningKey)
+	if err != nil {
+		log.Printf("-import-licenses: LICENSE_SIGNING_KEY: %v", err)
+		return 2
+	}
+	svc, err := license.NewService(cfg.LicenseStorePath, signer, nil)
+	if err != nil {
+		log.Printf("-import-licenses: %s ochilmadi: %v", cfg.LicenseStorePath, err)
+		return 1
+	}
+	if err := importLicenses(ctx, pg, svc); err != nil {
+		log.Printf("-import-licenses: %v", err)
+		return 1
+	}
+	return 0
 }
 
 // connectWithRetry tries to reach PostgreSQL with exponential backoff (1s, 2s, 4s, ... capped at 15s).

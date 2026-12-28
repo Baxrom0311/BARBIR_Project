@@ -31,6 +31,9 @@ type Service struct {
 	pending []string
 	wg      sync.WaitGroup
 	dmu     sync.Mutex // serializes deliveries so the Alert sink is never called concurrently
+
+	// mirrorDebounce overrides the Postgres mirror's coalescing delay (tests); zero means the default.
+	mirrorDebounce time.Duration
 }
 
 // NewService opens the registry at path ("" = in memory). signer may be nil: public endpoints then
