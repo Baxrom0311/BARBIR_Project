@@ -1,6 +1,9 @@
 mod checkout;
+mod exchange;
 mod queries;
 mod refund;
+
+pub use exchange::{exchange_difference, prorated_refund, ExchangeInput, ExchangeResult};
 
 use crate::db::{enqueue_outbox, new_id, now_iso, Database, DbError, DbResult};
 use rusqlite::{params, OptionalExtension};
@@ -131,6 +134,31 @@ pub struct CheckoutItemInput {
     pub sold_as_pack: bool,
     pub input_qty: i64,
     pub marking_code: Option<String>,
+    /// O'lcham / rang varianti (`product_variants.id`): the line sells that variant (its price, stock, barcode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
+}
+
+/// Clothing extras of a sale line. Every field is omitted from the sync payload when empty, so grocery sale
+/// payloads are unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaleItemExtra {
+    /// The variant sold (`product_variants.id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
+    /// `M · Qora` (the product name of the line already carries the full label).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub variant_label: String,
+    /// Mavsumiy chegirma of this line in so'm, ALREADY subtracted from `line_total`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub discount_uzs: i64,
+    /// Name of the discount rule (printed on the receipt).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub discount_name: String,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 /// Split payment entered at the till: `cash_tendered` is the cash handed over (may exceed what is owed in cash;
@@ -274,6 +302,9 @@ pub struct SaleItemRecord {
     /// Empty for dona lines (and for a weighed line of an old payload: kg).
     #[serde(default, skip_serializing)]
     pub unit: String,
+    /// Variant / seasonal discount of the line (flattened into the payload, all keys optional).
+    #[serde(flatten)]
+    pub extra: SaleItemExtra,
 }
 
 impl SaleItemRecord {
@@ -296,6 +327,21 @@ impl SaleItemRecord {
     /// `1,250 kg x 12 000` style line used by the on-screen preview and the printer.
     pub fn qty_price_label(&self) -> String {
         format!("{} x {}", self.qty_label(), crate::db::format_uzs(self.unit_price))
+    }
+
+    /// `Chegirma (Yozgi): -24 000` for a line with a seasonal discount (refund lines show it positive).
+    pub fn discount_label(&self) -> Option<String> {
+        let d = self.extra.discount_uzs;
+        if d == 0 {
+            return None;
+        }
+        let name = self.extra.discount_name.trim();
+        let sign = if d > 0 { "-" } else { "+" };
+        Some(if name.is_empty() {
+            format!("Chegirma: {sign}{}", crate::db::format_uzs(d.abs()))
+        } else {
+            format!("Chegirma ({name}): {sign}{}", crate::db::format_uzs(d.abs()))
+        })
     }
 }
 
@@ -331,6 +377,9 @@ pub struct SaleRecord {
     /// Cafe order of this sale. Only cafe sales carry it, so shop sale payloads are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cafe: Option<crate::cafe::CafeOrderRecord>,
+    /// Almashtirish: the refund and the new sale of one exchange carry the same id. Absent for other receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange_id: Option<String>,
 }
 
 impl SaleRecord {

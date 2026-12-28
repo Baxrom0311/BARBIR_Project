@@ -3396,9 +3396,11 @@ components:
         - `loyalty_entry`: LoyaltyEntry. One append-only cafe loyalty (cashback) ledger line; `delta` > 0 for `earn`, < 0 for `spend`, != 0 for `refund_reversal`; the phone is normalized to `+998 90 123 45 67`. Idempotent by `id` and by (`sale_id`, `kind`, `phone`): a replay is accepted but not relayed again.
         - `cafe_prep_time`: {ticket_id (1..100 chars), order_ref, sale_id ("" for an unpaid table round), order_no, order_type, station ("" = no kitchen stations / mixed ticket), items, sent_at, ready_at: RFC 3339, prep_sec (clamped 0..86400), late_after_sec (<= 0 = 900)}. Kitchen preparation time of one kitchen-screen ticket marked ready (KDS module only). The newest `ready_at` per ticket wins; read by the Telegram /kafe report, never relayed. Servers older than this event accept it as an unknown type (stored, relayed, no projection).
         - `cart_removal`: CartRemoval `{id, shift_id, staff_id, cashier_name, product_id, product_name, qty_base (> 0), unit, amount, action (remove|decrease|clear|cancel), created_at}`, a receipt line taken off before payment. Stored once per `id` (table `cart_removals`), no stock effect.
+        - `product_variant_upsert`: ProductVariant (clothing). Missing `id`/`product_id` = rejected. Newer `updated_at` wins; `stock_qty` is ignored. A barcode already used by another variant of the shop is dropped (stored and relayed as `""` with `barcode_conflict: true`, `barcode_requested`).
+        - `discount_rule_upsert`: `{id, name (1..80 chars), percent (1..90), starts_on, ends_on (YYYY-MM-DD, starts_on <= ends_on), scope: all|category|products, categories (<= 50), product_ids (<= 500), is_active, created_at, updated_at}` (clothing seasonal discount). Invalid = rejected; newer `updated_at` wins; deleting is `is_active: false`.
 
         Stock only moves through events and is never clamped (may go negative).
-      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config, cafe_kitchen_status, cafe_delivery_status, loyalty_entry, cafe_prep_time, cart_removal]
+      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config, cafe_kitchen_status, cafe_delivery_status, loyalty_entry, cafe_prep_time, cart_removal, product_variant_upsert, discount_rule_upsert]
     OutboxEvent:
       type: object
       required: [id, event_type, payload]
@@ -3617,6 +3619,25 @@ components:
         track_stock: {type: boolean, description: "False = a dish sold without stock, but only while the shop profile is business_type fastfood|cafe with sell_without_stock = true: then sales never move its stock and it is never low stock (otherwise it has no effect). Optional on a push: absent = true for a new product, keep the stored value on an update. Always present in responses."}
         created_at: {type: string}
         updated_at: {type: string}
+        variants:
+          type: array
+          description: "Read only (GET /products, clothing module `variants`): the product's ACTIVE size / colour variants, sorted by size then color. Omitted when the product has none. Ignored in a product_upsert (variants travel as `product_variant_upsert`)."
+          items: {$ref: "#/components/schemas/ProductVariant"}
+    ProductVariant:
+      type: object
+      description: "One size / colour of a product (event `product_variant_upsert`). Its stock is the variant's share of the product stock (the product keeps the aggregate) and only moves through sale / stock_intake events carrying its `variant_id`."
+      properties:
+        id: {type: string, description: UUID v7 from the kassa}
+        product_id: {type: string}
+        size: {type: string, example: "M"}
+        color: {type: string, example: "Qora"}
+        sku: {type: string}
+        barcode: {type: string, description: "Unique within the shop; empty = none."}
+        sale_price: {type: [integer, "null"], format: int64, description: "UZS per unit; null = the product's sale_price."}
+        stock_qty: {type: integer, format: int64, description: Server owned; ignored in upserts.}
+        is_active: {type: boolean}
+        created_at: {type: string}
+        updated_at: {type: string}
     SaleItemRecord:
       type: object
       properties:
@@ -3634,6 +3655,10 @@ components:
         line_total: {type: integer, format: int64}
         line_profit: {type: integer, format: int64}
         marking_code: {type: [string, "null"]}
+        variant_id: {type: string, description: "Clothing, optional: the ProductVariant sold. Its stock moves with the product's."}
+        variant_label: {type: string, description: "Clothing, optional: printable label, e.g. \"Ko'ylak · M · Qora\"."}
+        discount_uzs: {type: integer, format: int64, description: "Clothing, optional: seasonal discount already subtracted from line_total."}
+        discount_name: {type: string, description: "Clothing, optional: name of the discount rule applied."}
     SaleRecord:
       type: object
       properties:
@@ -3655,6 +3680,7 @@ components:
         net_profit_uzs: {type: integer, format: int64}
         is_refund: {type: boolean}
         refund_of_sale_id: {type: string, description: "Refunds only, optional: the sale this refund reverses. Ignored on a non-refund sale."}
+        exchange_id: {type: string, description: "Clothing module `exchange`, optional: the same value on the refund record and on the new sale of one exchange. The refund may cover only some lines of the original sale."}
         created_at: {type: string}
         items:
           type: array
@@ -3794,6 +3820,7 @@ components:
         created_by: {type: string}
         created_at: {type: string}
         expiry_date: {type: string, description: "Optional expiry of this delivery, YYYY-MM-DD. Absent or empty = none."}
+        variant_id: {type: string, description: "Clothing, optional: the ProductVariant delivered; total_base_qty is also added to that variant. Absent or empty = the product."}
     StockAdjustRecord:
       type: object
       description: |

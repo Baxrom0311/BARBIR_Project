@@ -182,6 +182,7 @@ fn cart_line_for(db: &Database, line: &OpenOrderLine, qty: i64) -> Option<CartLi
         marking_code: marking_of(&line.marking_code),
         note: line.note.clone(),
         combo,
+        variant_id: None,
     })
 }
 
@@ -745,7 +746,7 @@ mod tests {
     }
 
     fn cl(p: &crate::db::products::Product, qty: i64) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None }
+        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None, variant_id: None }
     }
 
     #[test]

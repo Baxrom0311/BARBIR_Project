@@ -110,6 +110,7 @@ pub(crate) fn persist_carts(state: &AppState) {
                     order_type: if i == 0 { order_type.clone() } else { String::new() },
                     combo: l.combo.as_ref().map(|c| c.slot_picks()).unwrap_or_default(),
                     delivery: if i == 0 { delivery.clone() } else { None },
+                    variant_id: l.variant_id.clone(),
                 })
                 .collect()
         })
@@ -134,14 +135,14 @@ pub(crate) fn restore_carts(state: &mut AppState) {
         let restored: Vec<CartLine> = lines
             .into_iter()
             .filter_map(|l| {
-                let product = state.db.get_product_by_id(&l.product_id).ok().filter(|p| p.is_active)?;
+                let product = state.db.get_line_product(&l.product_id, l.variant_id.as_deref()).ok().filter(|p| p.is_active)?;
                 // Kombo: tanlangan tarkib joriy ta'rif bo'yicha qayta yig'iladi (narx / nomlar yangilanadi).
                 let combo = if l.combo.is_empty() {
                     None
                 } else {
                     state.db.cafe_combo(&product.id).ok().flatten().map(|d| crate::cafe::combos::resolve_pick(&d, &l.combo))
                 };
-                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code, note: l.note, combo })
+                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code, note: l.note, combo, variant_id: l.variant_id })
             })
             .collect();
         if !restored.is_empty() {
@@ -588,6 +589,12 @@ pub(crate) fn refresh_products_only(ui: &MainWindow, state: &AppState, query: &s
         .filter(|p| !state.expiry_only || expiring.contains_key(&p.id))
         .filter(|p| !state.dead_only || (p.stock_qty > 0 && sold_30d.get(&p.id).copied().unwrap_or(0) == 0))
         .collect::<Vec<_>>();
+    // O'lcham / rang: products with variants say how many (the per-variant stock is in the Variantlar window).
+    let variant_counts = if ui.global::<Modules>().get_variants() {
+        state.db.variant_counts().unwrap_or_default()
+    } else {
+        std::collections::HashMap::new()
+    };
 
     let rows: Vec<ProductRow> = list
         .into_iter()
@@ -688,7 +695,12 @@ pub(crate) fn refresh_products_only(ui: &MainWindow, state: &AppState, query: &s
                 cost_plain: if show_cost && !p.is_weighed { format_uzs(p.cost_price) } else if show_cost { format_uzs(p.cost_price) } else { String::new() }.into(),
                 sale_plain: format_uzs(p.sale_price).into(),
                 // second line "jami N dona" only when the first line is in blocks (otherwise it would repeat itself)
-                total_plain: if p.is_weighed || p.pack_qty <= 1 || p.stock_qty < p.pack_qty { String::new() } else { format!("jami {} dona", p.stock_qty) }.into(),
+                total_plain: match variant_counts.get(&p.id) {
+                    Some(n) => format!("{n} variant (o'lcham / rang)"),
+                    None if p.is_weighed || p.pack_qty <= 1 || p.stock_qty < p.pack_qty => String::new(),
+                    None => format!("jami {} dona", p.stock_qty),
+                }
+                .into(),
                 stock_plain: if p.is_weighed {
                     crate::weight::format_qty_stock(p.stock_qty, unit_name)
                 } else if let Some(minus) = crate::db::negative_stock_text(p.stock_qty) {
@@ -787,6 +799,7 @@ pub(crate) fn refresh_shift_and_receipts(ui: &MainWindow, state: &AppState) {
             .into_iter()
             // Kafe yetkazish: kuryerlar bo'yicha qatorlar (do'konda / yetkazmasiz bo'sh).
             .chain(crate::cafe::delivery::screen_rows(&state.db, &shift.id))
+            .chain(state.db.shift_exchange_rows(&shift.id))
             .map(|(label, value, red)| KvRow { label: label.into(), value: value.into(), kind: i32::from(red) })
             .collect(),
         None => Vec::new(),

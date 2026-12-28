@@ -318,6 +318,7 @@ mod tests {
 
     fn sale(id: &str) -> SaleRecord {
         SaleRecord {
+            exchange_id: None,
             id: id.into(), receipt_number: 7, shift_id: String::new(), cashier_name: "k".into(),
             payment_method: crate::db::sales::PaymentMethod::Cash, customer_name: String::new(),
             subtotal_uzs: 1000, discount_uzs: 0, total_uzs: 1000, paid_uzs: 1000, change_uzs: 0,
@@ -375,6 +376,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let mut s = sale("0190cccc");
         let item = |pid: &str, total: i64| crate::db::sales::SaleItemRecord {
+            extra: Default::default(),
             id: "i".into(), sale_id: s.id.clone(), product_id: pid.into(), product_name: "T".into(), barcode: "1".into(),
             sold_as_pack: false, pack_qty: 1, input_qty: 1, base_qty: 1, unit_price: total, unit_cost: 0,
             line_total: total, line_profit: 0, marking_code: None, is_weighed: false, unit: String::new(),
@@ -409,7 +411,7 @@ mod tests {
             discount_uzs: 0,
             paid_uzs: 1000,
             items: vec![crate::db::sales::CheckoutItemInput {
-                product_id: product_id.into(), sold_as_pack: false, input_qty: 1, marking_code: None,
+                product_id: product_id.into(), sold_as_pack: false, input_qty: 1, marking_code: None, variant_id: None,
             }],
         })
         .unwrap()
@@ -505,7 +507,7 @@ mod tests {
             discount_uzs: 0,
             paid_uzs: 0,
             items: vec![crate::db::sales::CheckoutItemInput {
-                product_id: product_id.into(), sold_as_pack: false, input_qty: qty, marking_code: None,
+                product_id: product_id.into(), sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None,
             }],
         })
         .unwrap()
@@ -524,6 +526,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let mut s = sale("0190ffff");
         let item = |pid: &str, total: i64| crate::db::sales::SaleItemRecord {
+            extra: Default::default(),
             id: "i".into(), sale_id: "0190ffff".into(), product_id: pid.into(), product_name: "Lavash".into(), barcode: String::new(),
             sold_as_pack: false, pack_qty: 1, input_qty: 1, base_qty: 1, unit_price: total, unit_cost: 0,
             line_total: total, line_profit: 0, marking_code: None, is_weighed: false, unit: String::new(),
@@ -560,6 +563,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let mut s = sale("0190fffe");
         s.items = vec![crate::db::sales::SaleItemRecord {
+            extra: Default::default(),
             id: "i".into(), sale_id: "0190fffe".into(), product_id: "p1".into(), product_name: "Lavash".into(), barcode: String::new(),
             sold_as_pack: false, pack_qty: 1, input_qty: 1, base_qty: 1, unit_price: 30_000, unit_cost: 0,
             line_total: 30_000, line_profit: 0, marking_code: None, is_weighed: false, unit: String::new(),

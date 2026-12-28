@@ -248,6 +248,7 @@ func parseProductUpsert(raw []byte) (models.Product, productUpsertFlags, error) 
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return p, productUpsertFlags{}, err
 	}
+	p.Variants = nil // read-only (GET /products): variants travel as product_variant_upsert events
 	var probe struct {
 		CostPrice *int64  `json:"cost_price"`
 		IsActive  *bool   `json:"is_active"`

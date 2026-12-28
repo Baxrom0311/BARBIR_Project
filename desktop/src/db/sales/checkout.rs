@@ -70,6 +70,36 @@ impl Database {
         allow_oversell: bool,
         approved_by: Option<&str>,
     ) -> DbResult<SaleRecord> {
+        let enforce_marking = self.marking_enforced();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let record = sale_in_tx(&tx, input, allow_oversell, approved_by, enforce_marking, None)?;
+            tx.commit()?;
+            Ok(record)
+        })
+    }
+
+    /// Asl Belgisi: marked drinks must carry a scanned DataMatrix code (disable only via settings).
+    pub(crate) fn marking_enforced(&self) -> bool {
+        self.get_setting("enforce_marking")
+            .ok()
+            .flatten()
+            .map(|v| v.trim() != "false")
+            .unwrap_or(true)
+    }
+}
+
+/// The whole sale inside a transaction owned by the caller (checkout commits it alone; an exchange commits it
+/// together with the refund). `exchange_id` links the sale to its exchange (sent in the payload, shown on X/Z).
+pub(super) fn sale_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    input: CheckoutInput,
+    allow_oversell: bool,
+    approved_by: Option<&str>,
+    enforce_marking: bool,
+    exchange_id: Option<&str>,
+) -> DbResult<SaleRecord> {
+    {
         // The owner who allowed a sale below zero stock (stored with the sale and sent in its sync payload).
         let approver = approved_by.map(str::trim).filter(|n| !n.is_empty()).unwrap_or("").to_string();
         if input.items.is_empty() {
@@ -104,17 +134,9 @@ impl Database {
 
         let sale_id = new_id();
         let now = now_iso();
-        // Asl Belgisi: marked drinks must carry a scanned DataMatrix code (disable only via settings).
-        let enforce_marking = self
-            .get_setting("enforce_marking")
-            .ok()
-            .flatten()
-            .map(|v| v.trim() != "false")
-            .unwrap_or(true);
+        let exchange_id = exchange_id.map(str::trim).filter(|e| !e.is_empty()).map(str::to_string);
 
-        self.with_conn(|conn| {
-            let tx = conn.transaction()?;
-
+        {
             let receipt_number: i64 = tx.query_row(
                 "SELECT COALESCE(MAX(receipt_number), 0) + 1 FROM sales",
                 [],
@@ -138,6 +160,13 @@ impl Database {
             let combos = crate::cafe::combos::ComboBook::load_tx(&tx, cafe_stockless);
             let mut combo_sold: Vec<(crate::cafe::combos::ResolvedCombo, i64)> = Vec::new();
             let mut combo_components: Vec<Vec<crate::cafe::combos::ComboComponentLine>> = Vec::with_capacity(input.items.len());
+            // Mavsumiy chegirma rules of today (empty unless the `seasonal_discounts` module is on).
+            let discount_day = crate::db::discounts::today_tashkent();
+            let discount_rules = if crate::modules::module_on_conn(tx, "seasonal_discounts") {
+                crate::db::discounts::active_rules_conn(tx, &discount_day)?
+            } else {
+                Vec::new()
+            };
 
             for (item_idx, item) in input.items.iter().enumerate() {
                 if item.input_qty <= 0 {
@@ -145,7 +174,7 @@ impl Database {
                 }
 
                 // Fetch current active product state & live stock inside transaction
-                let (name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit_raw, track_stock): (
+                let (name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit_raw, track_stock, category): (
                     String,
                     String,
                     i64,
@@ -157,9 +186,10 @@ impl Database {
                     bool,
                     String,
                     bool,
+                    String,
                 ) = tx
                     .query_row(
-                        "SELECT name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit, track_stock
+                        "SELECT name, barcode, pack_qty, stock_qty, cost_price, sale_price, pack_sale_price, is_marked, is_weighed, unit, track_stock, category
                          FROM products WHERE id = ?1 AND is_active = 1",
                         params![item.product_id],
                         |r| {
@@ -175,15 +205,43 @@ impl Database {
                                 r.get::<_, i64>(8)? != 0,
                                 r.get(9)?,
                                 r.get::<_, i64>(10)? != 0,
+                                r.get(11)?,
                             ))
                         },
                     )
                     .optional()?
                     .ok_or_else(|| DbError::NotFound(format!("Tovar faol emas yoki topilmadi: {}", item.product_id)))?;
 
+                // O'lcham / rang varianti: o'z narxi, qoldig'i va shtrix-kodi bilan, doim dona bo'lib sotiladi.
+                let variant = match item.variant_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                    Some(vid) => Some(
+                        crate::db::variants::load_for_sale(tx, vid, &item.product_id)?
+                            .ok_or_else(|| DbError::NotFound(format!("Variant faol emas yoki topilmadi: {name}")))?,
+                    ),
+                    None => None,
+                };
+                if variant.is_some() && is_weighed {
+                    return Err(DbError::Validation(format!("Tarozi tovarining varianti bo'lmaydi: {name}")));
+                }
+                let (name, barcode, stock_qty, sale_price, pack_sale_price) = match &variant {
+                    Some(v) => (
+                        crate::db::variants::variant_label(&name, &v.size, &v.color),
+                        if v.barcode.is_empty() { barcode } else { v.barcode.clone() },
+                        v.stock_qty,
+                        v.sale_price.unwrap_or(sale_price),
+                        None,
+                    ),
+                    None => (name, barcode, stock_qty, sale_price, pack_sale_price),
+                };
+                // Stock is checked per variant (the product row keeps the total of its variants).
+                let demand_key = match &variant {
+                    Some(v) => format!("variant:{}", v.id),
+                    None => item.product_id.clone(),
+                };
+
                 // Measured goods (kg / litr / metr): thousandths, never packs; prices are per whole unit.
                 let unit_code = crate::weight::unit_of(is_weighed, &unit_raw);
-                let sold_as_pack = item.sold_as_pack && !is_weighed;
+                let sold_as_pack = item.sold_as_pack && !is_weighed && variant.is_none();
                 if is_weighed && item.input_qty > crate::weight::MAX_WEIGHT_G {
                     return Err(DbError::Validation(format!("Vazn juda katta: {name}")));
                 }
@@ -196,7 +254,7 @@ impl Database {
 
                 // Aggregate total base units requested per product across the entire cart
                 let entry = stock_demand
-                    .entry(item.product_id.clone())
+                    .entry(demand_key)
                     .or_insert_with(|| (name.clone(), stock_qty, 0));
                 entry.2 = entry.2.saturating_add(base_qty);
                 // Stockless cafe dishes are sold without stock: no check here, no decrement below.
@@ -269,6 +327,13 @@ impl Database {
                         "Summa 0 so'm bo'lib qoldi: {name} — vazn juda kichik yoki narx noto'g'ri"
                     )));
                 }
+                // Mavsumiy chegirma: the best active rule for this product, as a line discount (receipt shows it).
+                let (line_discount, discount_name) =
+                    match crate::db::discounts::best_rule(&discount_rules, &item.product_id, &category, &discount_day) {
+                        Some(rule) => (crate::db::discounts::line_discount(line_total, rule.percent), rule.name.clone()),
+                        None => (0, String::new()),
+                    };
+                let line_total = line_total - line_discount;
                 // A stock-tracked dish is not made from its recipe here (its own stock moves), so its own cost applies.
                 let cost_price = if moves_stock {
                     cost_price
@@ -340,6 +405,15 @@ impl Database {
                         .map(str::to_string),
                     is_weighed,
                     unit: if is_weighed { unit_code.to_string() } else { String::new() },
+                    extra: SaleItemExtra {
+                        variant_id: variant.as_ref().map(|v| v.id.clone()),
+                        variant_label: variant
+                            .as_ref()
+                            .map(|v| crate::db::variants::short_label(&v.size, &v.color))
+                            .unwrap_or_default(),
+                        discount_uzs: if line_discount > 0 { line_discount } else { 0 },
+                        discount_name: if line_discount > 0 { discount_name } else { String::new() },
+                    },
                 });
                 combo_components.push(combo.as_ref().map(|c| c.component_lines()).unwrap_or_default());
                 if let Some(c) = combo {
@@ -410,8 +484,8 @@ impl Database {
                     id, receipt_number, shift_id, cashier_name, payment_method,
                     customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
                     change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, kassa_no,
-                    cash_uzs, card_uzs, debt_uzs, approved_by
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16, ?17, ?18, ?19)",
+                    cash_uzs, card_uzs, debt_uzs, approved_by, exchange_id
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     sale_id,
                     receipt_number,
@@ -432,6 +506,7 @@ impl Database {
                     pay.card,
                     pay.debt,
                     approver,
+                    exchange_id.clone().unwrap_or_default(),
                 ],
             )?;
 
@@ -440,8 +515,9 @@ impl Database {
                     "INSERT INTO sale_items (
                         id, sale_id, product_id, product_name, barcode, sold_as_pack,
                         pack_qty, input_qty, base_qty, unit_price, unit_cost,
-                        line_total, line_profit, marking_code, is_weighed, stock_moved
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        line_total, line_profit, marking_code, is_weighed, stock_moved,
+                        variant_id, variant_label, discount_uzs, discount_name
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                     params![
                         si.id,
                         si.sale_id,
@@ -459,6 +535,10 @@ impl Database {
                         si.marking_code,
                         i64::from(si.is_weighed),
                         i64::from(moved),
+                        si.extra.variant_id.clone().unwrap_or_default(),
+                        si.extra.variant_label,
+                        si.extra.discount_uzs,
+                        si.extra.discount_name,
                     ],
                 )?;
 
@@ -467,6 +547,9 @@ impl Database {
                         "UPDATE products SET stock_qty = stock_qty - ?1 WHERE id = ?2",
                         params![si.base_qty, si.product_id],
                     )?;
+                    if let Some(vid) = &si.extra.variant_id {
+                        crate::db::variants::add_variant_stock(tx, vid, -si.base_qty)?;
+                    }
                 }
 
                 if let Some(code) = &si.marking_code {
@@ -618,6 +701,7 @@ impl Database {
                 items: sale_items,
                 kassa_no,
                 cafe: None,
+                exchange_id,
             };
             if let Some(meta) = &input.cafe {
                 record.cafe = Some(crate::cafe::orders::insert_order_tx_with_components(
@@ -636,9 +720,8 @@ impl Database {
                     Some(crate::cafe::loyalty::record_sale_tx(&tx, plan, &sale_id, earn_base, &record.created_at)?);
             }
 
-            crate::db::remote::enqueue_sale_approved(&tx, &record, Some(approver.as_str()))?;
-            tx.commit()?;
+            crate::db::remote::enqueue_sale_approved(tx, &record, Some(approver.as_str()))?;
             Ok(record)
-        })
+        }
     }
 }

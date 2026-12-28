@@ -61,7 +61,7 @@ fn pay_part(db: &Database, open_order_id: &str, items: &[(&str, i64, &str)]) -> 
         paid_uzs: 0,
         items: items
             .iter()
-            .map(|(pid, q, _)| CheckoutItemInput { product_id: (*pid).into(), sold_as_pack: false, input_qty: *q, marking_code: None })
+            .map(|(pid, q, _)| CheckoutItemInput { product_id: (*pid).into(), sold_as_pack: false, input_qty: *q, marking_code: None, variant_id: None })
             .collect(),
         cafe: Some(CafeOrderMeta {
             order_type: "dine_in".into(),
@@ -241,7 +241,7 @@ fn a_stale_take_rolls_the_whole_sale_back() {
         customer_phone: String::new(),
         discount_uzs: 0,
         paid_uzs: 0,
-        items: vec![CheckoutItemInput { product_id: tea.clone(), sold_as_pack: false, input_qty: 1, marking_code: None }],
+        items: vec![CheckoutItemInput { product_id: tea.clone(), sold_as_pack: false, input_qty: 1, marking_code: None, variant_id: None }],
         cafe: Some(CafeOrderMeta {
             order_type: "dine_in".into(),
             open_order_id: o.id.clone(),

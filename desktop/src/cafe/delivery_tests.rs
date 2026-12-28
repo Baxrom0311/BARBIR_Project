@@ -62,7 +62,7 @@ fn sell(db: &Database, pid: &str, split: Option<PaymentSplit>, cafe: Option<Cafe
         customer_phone: String::new(),
         discount_uzs: 0,
         paid_uzs: 0,
-        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: 2, marking_code: None }],
+        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: 2, marking_code: None, variant_id: None }],
         cafe,
     })
 }

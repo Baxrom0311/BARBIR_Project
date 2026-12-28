@@ -145,7 +145,11 @@ pub(crate) fn populate_receipt_preview(ui: &MainWindow, store_name: &str, store_
                 .unwrap_or_default();
             ReceiptLineRow {
                 name: item.product_name.clone().into(),
-                qty_price_text: item.qty_price_label().into(),
+                qty_price_text: match item.discount_label() {
+                    Some(d) => format!("{} · {d}", item.qty_price_label()),
+                    None => item.qty_price_label(),
+                }
+                .into(),
                 total_text: format_uzs(item.line_total).into(),
                 marking_text: marking.into(),
                 components: component_rows(sale, idx, &item.product_id),
@@ -438,7 +442,9 @@ pub(crate) fn start_synchronized_shift_report_print(
 
     let receipt_cfg = crate::hardware::receipt_config::ReceiptConfig::load(&state.db);
     // Kafe yetkazish: kuryerlar bo'yicha blok (do'konda / yetkazmasiz bo'sh -> hisobot o'zgarmaydi).
-    let delivery_lines = crate::cafe::delivery::print_lines(&state.db, &shift.id);
+    let mut delivery_lines = crate::cafe::delivery::print_lines(&state.db, &shift.id);
+    // Almashtirishlar (bo'lmasa bo'sh).
+    delivery_lines.extend(state.db.shift_exchange_print_lines(&shift.id));
     let escpos_bytes = build_shift_report_escpos_with_extra(
         &store_name,
         &shift,

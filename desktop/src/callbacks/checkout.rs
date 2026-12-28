@@ -156,6 +156,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         sold_as_pack: l.sold_as_pack,
                         input_qty: l.qty,
                         marking_code: l.marking_code.clone(),
+                        variant_id: l.variant_id.clone(),
                     })
                     .collect();
 

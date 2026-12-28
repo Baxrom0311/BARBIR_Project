@@ -116,6 +116,9 @@ pub struct StockIntakeRecord {
     /// Optional best-before date of this batch (`YYYY-MM-DD`). Old clients/servers ignore it; absent = no date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expiry_date: Option<String>,
+    /// O'lcham / rang varianti that received the stock (module `variants`). Absent for every other intake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,8 +166,8 @@ pub(crate) fn insert_intake_row(conn: &rusqlite::Connection, rec: &StockIntakeRe
         "INSERT INTO stock_intakes (
             id, supplier_id, supplier_name, product_id, product_name,
             packs_qty, units_qty, pack_qty, total_base_qty, unit_cost,
-            pack_cost, total_cost, paid_uzs, debt_uzs, notes, created_by, created_at, expiry_date
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            pack_cost, total_cost, paid_uzs, debt_uzs, notes, created_by, created_at, expiry_date, variant_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             rec.id,
             rec.supplier_id,
@@ -184,6 +187,7 @@ pub(crate) fn insert_intake_row(conn: &rusqlite::Connection, rec: &StockIntakeRe
             rec.created_by,
             rec.created_at,
             rec.expiry_date,
+            rec.variant_id.clone().unwrap_or_default(),
         ],
     )?;
     Ok(())
@@ -702,6 +706,25 @@ impl Database {
         outbox_id: Option<&str>,
         expiry_date: Option<String>,
     ) -> DbResult<StockIntakeRecord> {
+        Self::record_intake_variant_in(tx, input, outbox_id, expiry_date, None)
+    }
+
+    /// [`Self::record_intake_in_exp`] for one O'lcham / rang varianti of the product (`variant_id`): the variant's
+    /// stock grows together with the product's total, always in dona (no packs).
+    pub(crate) fn record_intake_variant_in(
+        tx: &rusqlite::Connection,
+        input: IntakeInput,
+        outbox_id: Option<&str>,
+        expiry_date: Option<String>,
+        variant_id: Option<&str>,
+    ) -> DbResult<StockIntakeRecord> {
+        let variant = match variant_id.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(vid) => Some(
+                crate::db::variants::load_for_sale(tx, vid, &input.product_id)?
+                    .ok_or_else(|| DbError::NotFound(format!("Faol variant topilmadi: {vid}")))?,
+            ),
+            None => None,
+        };
         if input.packs_qty < 0 || input.units_qty < 0 {
             return Err(DbError::Validation("Kirim miqdori manfiy bo'lishi mumkin emas!".into()));
         }
@@ -735,10 +758,21 @@ impl Database {
             )
             .optional()?
             .ok_or_else(|| DbError::NotFound(format!("Faol tovar topilmadi: {}", input.product_id)))?;
+        if variant.is_some() && (is_weighed || packs > 0) {
+            return Err(DbError::Validation("Variant kirimi faqat donada bo'ladi".into()));
+        }
+        let product_name = match &variant {
+            Some(v) => crate::db::variants::variant_label(&product_name, &v.size, &v.color),
+            None => product_name,
+        };
+        let product_barcode = match &variant {
+            Some(v) if !v.barcode.is_empty() => v.barcode.clone(),
+            _ => product_barcode,
+        };
 
         // Weighed goods: quantity in grams (units_qty), pack_qty = 1, the price is always so'm per kg.
         let pq = if is_weighed { 1 } else { pack_qty.max(1) };
-        let entered_as_pack_cost = input.entered_as_pack_cost && !is_weighed;
+        let entered_as_pack_cost = input.entered_as_pack_cost && !is_weighed && variant.is_none();
         let (total_base_qty, unit_cost, pack_cost, total_cost) =
             intake_line_costs(is_weighed, pq, packs, units, entered_as_pack_cost, input.entered_price)?;
         if input.paid_uzs > total_cost {
@@ -811,9 +845,13 @@ impl Database {
             // Receivers must not book the debt again from this event: the supplier_tx below carries it.
             supplier_tx_emitted: resolved_supplier_id.is_some() && total_cost > 0,
             expiry_date,
+            variant_id: variant.as_ref().map(|v| v.id.clone()),
         };
         insert_intake_row(tx, &record)?;
         apply_intake_stock(tx, &record.product_id, total_base_qty, unit_cost)?;
+        if let Some(v) = &variant {
+            crate::db::variants::add_variant_stock(tx, &v.id, total_base_qty)?;
+        }
 
         if let Some(sup_id) = &resolved_supplier_id {
             if total_cost > 0 {
@@ -1011,6 +1049,7 @@ impl Database {
                         unit: r.get(20)?,
                         supplier_tx_emitted: false,
                         expiry_date: r.get::<_, Option<String>>(19)?.filter(|d| !d.is_empty()),
+                        variant_id: None,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

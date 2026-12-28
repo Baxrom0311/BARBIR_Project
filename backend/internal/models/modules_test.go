@@ -36,9 +36,14 @@ func TestModuleRegistryIsComplete(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("registry = %v\nwant %v", got, want)
 	}
-	for _, code := range []string{"variants", "exchange", "seasonal_discounts", "wholesale", "serials"} {
+	for _, code := range []string{"wholesale", "serials"} {
 		if m, _ := ModuleByCode(code); m.Kind != ModuleSoon {
 			t.Errorf("%s must be 'soon' (not built yet)", code)
+		}
+	}
+	for _, code := range []string{"variants", "exchange", "seasonal_discounts"} {
+		if m, _ := ModuleByCode(code); m.Kind != ModuleGeneral {
+			t.Errorf("%s must be 'general' (clothing modules are built)", code)
 		}
 	}
 }
@@ -78,7 +83,7 @@ func TestEffectiveModules(t *testing.T) {
 		want     string
 		bt       string
 	}{
-		// never configured: every built general module stays on (existing shops lose nothing)
+		// never configured: the grocery set stays on (existing shops lose nothing, clothing modules stay off)
 		{"legacy shop", nil, nil, "expiry marking nasiya pack_units price_tags reorder suppliers_debt weighed", "grocery"},
 		{"legacy shop profile", nil, shopFeatures, "expiry marking nasiya pack_units price_tags reorder suppliers_debt weighed", "grocery"},
 		// legacy cafe: general on + cafe aliases from cafe_features (delivery needs order_types)
@@ -86,8 +91,13 @@ func TestEffectiveModules(t *testing.T) {
 		{"grocery defaults", &BusinessModules{BusinessType: "grocery"}, nil, "expiry marking nasiya pack_units price_tags reorder suppliers_debt weighed", "grocery"},
 		{"grocery override", &BusinessModules{BusinessType: "grocery", Modules: map[string]bool{"nasiya": false, "expiry": false}}, nil,
 			"marking pack_units price_tags reorder suppliers_debt weighed", "grocery"},
-		// clothing: variants/exchange/seasonal are not built yet -> never effective, even when forced on
-		{"clothing", &BusinessModules{BusinessType: "clothing", Modules: map[string]bool{"variants": true}}, nil, "nasiya price_tags", "clothing"},
+		// clothing: the type's defaults (variants, exchange, seasonal_discounts are built)
+		{"clothing", &BusinessModules{BusinessType: "clothing"}, nil, "exchange nasiya price_tags seasonal_discounts variants", "clothing"},
+		{"clothing override", &BusinessModules{BusinessType: "clothing", Modules: map[string]bool{"exchange": false}}, nil,
+			"nasiya price_tags seasonal_discounts variants", "clothing"},
+		// a grocery shop may switch a clothing module on explicitly
+		{"grocery plus variants", &BusinessModules{BusinessType: "grocery", Modules: map[string]bool{"variants": true}}, nil,
+			"expiry marking nasiya pack_units price_tags reorder suppliers_debt variants weighed", "grocery"},
 		// building: wholesale soon, delivery is cafe-only today
 		{"building", &BusinessModules{BusinessType: "building"}, shopFeatures, "nasiya reorder suppliers_debt weighed", "building"},
 		// cafe profile: no general defaults besides overrides; cafe modules from cafe_features

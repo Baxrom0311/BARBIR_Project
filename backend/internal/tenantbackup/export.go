@@ -36,6 +36,8 @@ type Table struct {
 // account_shops (global, one account can own many shops), licenses (separate JSON registry).
 var Tables = []Table{
 	{"products", "id"},
+	{"product_variants", "id"},
+	{"discount_rules", "id"},
 	{"customers", "id"},
 	{"customer_debt_txs", "id"},
 	{"suppliers", "id"},

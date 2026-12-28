@@ -29,7 +29,7 @@ func TestShopModulesGetPut(t *testing.T) {
 		`[]`: 400, `not json`: 400, `{"business_type":"bar"}`: 400,
 		`{"business_type":"grocery","modules":{"teleport":true}}`: 400,
 		// not built yet: cannot be switched on (switching it off is harmless)
-		`{"business_type":"clothing","modules":{"variants":true}}`: 400,
+		`{"business_type":"building","modules":{"wholesale":true}}`: 400,
 	} {
 		if rec := devReq(h, http.MethodPut, "/api/v1/shop/modules", tok, "phone-1", []byte(body), nil); rec.Code != code {
 			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
@@ -43,7 +43,7 @@ func TestShopModulesGetPut(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &v) != nil {
 		t.Fatalf("put: %d %s", rec.Code, rec.Body)
 	}
-	if !v.Configured || v.BusinessType != "clothing" || strings.Join(v.Effective, " ") != "price_tags" || v.UpdatedAt == "" {
+	if !v.Configured || v.BusinessType != "clothing" || strings.Join(v.Effective, " ") != "exchange price_tags seasonal_discounts" || v.UpdatedAt == "" {
 		t.Fatalf("put reply: %s", rec.Body)
 	}
 	// the kassas receive it through pull

@@ -82,9 +82,9 @@ var Modules = []ModuleDef{
 	{Code: ModReorder, Kind: ModuleGeneral},
 	{Code: ModPriceTags, Kind: ModuleGeneral},
 	{Code: ModExpiry, Kind: ModuleGeneral},
-	{Code: ModVariants, Kind: ModuleSoon},
-	{Code: ModExchange, Kind: ModuleSoon},
-	{Code: ModSeasonalDiscounts, Kind: ModuleSoon},
+	{Code: ModVariants, Kind: ModuleGeneral},
+	{Code: ModExchange, Kind: ModuleGeneral},
+	{Code: ModSeasonalDiscounts, Kind: ModuleGeneral},
 	{Code: ModWholesale, Kind: ModuleSoon},
 	{Code: ModDelivery, Kind: ModuleCafe, CafeAlias: []string{"delivery"}},
 	{Code: ModTables, Kind: ModuleCafe, CafeAlias: []string{"tables"}},
@@ -237,8 +237,10 @@ func ResolveBusinessType(p *BusinessModules, features json.RawMessage) string {
 //   - soon modules: never on;
 //   - cafe modules: on when the cafe profile is in cafe mode and any aliased switch is on (delivery also needs
 //     order_types, like the kassa);
-//   - general modules: p == nil (never configured, every shop before this feature) = ON, so nothing disappears
-//     for existing shops; otherwise the owner's override, else the business type's default.
+//   - general modules: p == nil (never configured, every shop before this feature) = ON only when the module is
+//     in the grocery default set (exactly the 8 modules built before the profile existed), so nothing disappears
+//     for existing shops and later modules (variants, exchange, seasonal_discounts) never appear uninvited;
+//     otherwise the owner's override, else the business type's default.
 func EffectiveModules(p *BusinessModules, features json.RawMessage) []string {
 	cafe, sw := cafeSwitches(features)
 	t := ResolveBusinessType(p, features)
@@ -257,7 +259,7 @@ func EffectiveModules(p *BusinessModules, features json.RawMessage) []string {
 			}
 		case ModuleGeneral:
 			if p == nil {
-				on = true
+				on = DefaultOn(BizGrocery, m.Code)
 			} else if v, ok := p.Modules[m.Code]; ok {
 				on = v
 			} else {
@@ -276,7 +278,7 @@ func EffectiveModules(p *BusinessModules, features json.RawMessage) []string {
 type ShopModulesView struct {
 	// BusinessType is the resolved type (see ResolveBusinessType).
 	BusinessType string `json:"business_type"`
-	// Configured is false until the owner (or a kassa) saved a module profile: then every built module is on.
+	// Configured is false until the owner (or a kassa) saved a module profile: until then the grocery set is on.
 	Configured bool            `json:"configured"`
 	Modules    map[string]bool `json:"modules"`
 	Effective  []string        `json:"effective"`

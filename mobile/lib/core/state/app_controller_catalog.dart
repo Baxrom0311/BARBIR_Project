@@ -293,11 +293,13 @@ extension AppControllerCatalog on AppController {
 
   /// `product_upsert` payload: the expiry fields are derived by the server from deliveries, never sent.
   /// `track_stock` is added only by [_withTrackStock] (absent = keep / true on the servers).
+  /// Variants are managed on the kassa, never sent from the phone.
   Map<String, dynamic> _upsertPayload(Product p) =>
       p.toJson()
         ..remove('expiry_date')
         ..remove('expiry_days')
-        ..remove('track_stock');
+        ..remove('track_stock')
+        ..remove('variants');
 
   Map<String, dynamic> _withTrackStock(
     Map<String, dynamic> payload,

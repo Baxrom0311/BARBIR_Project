@@ -105,8 +105,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final total = item == null
         ? ''
         : ' (jami ${formatStockPacks(item.countedQty, item.packQty)})';
+    final variantLabel = found.variant?.label ?? '';
+    final name = variantLabel.isEmpty ? p.name : '${p.name} ($variantLabel)';
     return ScanFeedback(
-      '${p.name}  ${isPack ? '+1 blok' : '+1 dona'}$total',
+      '$name  ${isPack ? '+1 blok' : '+1 dona'}$total',
       onUndo: () => _c.undoStocktakeAdd(
         productId: p.id,
         addedUnits: addedUnits,

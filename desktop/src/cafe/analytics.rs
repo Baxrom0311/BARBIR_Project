@@ -255,7 +255,7 @@ mod tests {
     }
 
     fn item(pid: &str, qty: i64) -> CheckoutItemInput {
-        CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None }
+        CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None }
     }
 
     fn sell(db: &Database, items: Vec<CheckoutItemInput>, cafe: Option<CafeOrderMeta>) -> SaleRecord {

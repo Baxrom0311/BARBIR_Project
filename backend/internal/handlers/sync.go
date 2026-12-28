@@ -736,6 +736,21 @@ func (a *API) handleSearchProducts(w http.ResponseWriter, r *http.Request) {
 	if len(items) == 0 {
 		items = []models.Product{}
 	}
+	// Clothing module: each product carries its active size / colour variants (one query for the whole page).
+	if vl, ok := a.Store.(db.VariantLister); ok && len(items) > 0 {
+		ids := make([]string, len(items))
+		for i := range items {
+			ids[i] = items[i].ID
+		}
+		byProduct, verr := vl.ListProductVariants(r.Context(), ids)
+		if verr != nil {
+			writeStoreError(w, verr, "internal server error")
+			return
+		}
+		for i := range items {
+			items[i].Variants = byProduct[items[i].ID]
+		}
+	}
 	if r.URL.Query().Get("envelope") == "1" {
 		writeJSON(w, http.StatusOK, map[string]any{"items": items, "next": next})
 		return
@@ -875,6 +890,7 @@ func marshalProductPayload(p models.Product, hasCost, hasActive, hasWeighed, has
 	}
 	delete(m, "expiry_date")
 	delete(m, "expiry_days")
+	delete(m, "variants") // read-only: variants travel as product_variant_upsert events
 	if !hasCost {
 		delete(m, "cost_price")
 	}

@@ -9,7 +9,7 @@ pub(crate) fn sync_carts_with_live_db(state: &mut AppState) -> bool {
             std::collections::HashMap::new();
         let mut next_cart: Vec<CartLine> = Vec::with_capacity(cart.len());
         for mut line in cart.drain(..) {
-            let Ok(live_prod) = state.db.get_product_by_id(&line.product.id) else {
+            let Ok(live_prod) = state.db.get_line_product(&line.product.id, line.variant_id.as_deref()) else {
                 adjusted = true;
                 continue;
             };
@@ -35,7 +35,7 @@ pub(crate) fn sync_carts_with_live_db(state: &mut AppState) -> bool {
             if refresh_combo_line(&state.db, &mut line) {
                 adjusted = true;
             }
-            let used = *used_per_product.get(&line.product.id).unwrap_or(&0);
+            let used = *used_per_product.get(&line.stock_key()).unwrap_or(&0);
             // Kafe: qoldiqsiz taom (track_stock = 0) qoldiqqa qisqartirilmaydi. Do'konda doim false.
             let avail = if crate::callbacks::cafe::stockless(&state.db, &line.product.id) {
                 i64::MAX
@@ -60,7 +60,7 @@ pub(crate) fn sync_carts_with_live_db(state: &mut AppState) -> bool {
                     line.qty = avail;
                 }
             }
-            *used_per_product.entry(line.product.id.clone()).or_insert(0) += line.base_qty();
+            *used_per_product.entry(line.stock_key()).or_insert(0) += line.base_qty();
             next_cart.push(line);
         }
         *cart = next_cart;
@@ -104,7 +104,7 @@ pub(crate) fn cart_drift(db: &Database, cart: &[CartLine]) -> usize {
     let mut used: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut drifted = 0usize;
     for line in cart {
-        let Ok(live) = db.get_product_by_id(&line.product.id) else {
+        let Ok(live) = db.get_line_product(&line.product.id, line.variant_id.as_deref()) else {
             drifted += 1;
             continue;
         };
@@ -121,7 +121,7 @@ pub(crate) fn cart_drift(db: &Database, cart: &[CartLine]) -> usize {
         } else {
             line.qty
         };
-        let already = *used.get(&live.id).unwrap_or(&0);
+        let already = *used.get(&line.stock_key()).unwrap_or(&0);
         // Kafe: qoldiqsiz taom (track_stock = 0) qoldiq bo'yicha hech qachon "o'zgargan" hisoblanmaydi (do'konda doim false),
         // aks holda checkout har bosishda savatni "yangilab" sotuvni to'xtatib qo'yardi.
         let avail = if crate::callbacks::cafe::stockless(db, &live.id) {
@@ -137,7 +137,7 @@ pub(crate) fn cart_drift(db: &Database, cart: &[CartLine]) -> usize {
         if as_pack != line.sold_as_pack || (live.is_weighed && base > avail) || price_changed {
             drifted += 1;
         }
-        *used.entry(live.id.clone()).or_insert(0) += base;
+        *used.entry(line.stock_key()).or_insert(0) += base;
     }
     drifted
 }
@@ -171,8 +171,11 @@ pub(crate) fn cart_oversold(db: &Database, cart: &[CartLine]) -> Vec<String> {
     for l in cart {
         // Kafe: qoldiqsiz taom hech qachon "qoldiqdan oshgan" emas (do'konda filtr hech narsani olib tashlamaydi).
         if !crate::callbacks::cafe::stockless(db, &l.product.id) {
-            let stock = db.get_product_by_id(&l.product.id).map(|p| p.stock_qty).unwrap_or(l.product.stock_qty);
-            lines.push((l.product.id.clone(), l.product.name.clone(), stock, l.base_qty()));
+            let stock = db
+                .get_line_product(&l.product.id, l.variant_id.as_deref())
+                .map(|p| p.stock_qty)
+                .unwrap_or(l.product.stock_qty);
+            lines.push((l.stock_key(), l.product.name.clone(), stock, l.base_qty()));
         }
         if combos_on {
             lines.extend(combo_component_demand(db, l));
@@ -204,7 +207,7 @@ fn combo_component_demand(db: &Database, l: &CartLine) -> Vec<(String, String, i
 
 pub(crate) fn cart_base_qty_for_product(cart: &[CartLine], product_id: &str) -> i64 {
     cart.iter()
-        .filter(|l| l.product.id == product_id)
+        .filter(|l| l.product.id == product_id && l.variant_id.is_none())
         .map(CartLine::base_qty)
         .sum()
 }
@@ -237,6 +240,18 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
     } else {
         None
     };
+
+    // O'lcham / rang varianti: its own barcode sells that variant (module `variants`).
+    if ui.global::<Modules>().get_variants() {
+        match state.db.variant_by_barcode(&parsed.barcode) {
+            Ok(Some((product, variant))) => {
+                add_variant_to_cart(ui, state, &product, &variant);
+                return;
+            }
+            Ok(None) => {}
+            Err(err) => tracing::warn!(error = %err, "variant shtrix-kodini qidirib bo'lmadi"),
+        }
+    }
 
     // Real barcode first; only then an exact SKU (short code typed for weighed / loose goods).
     let found = match state.db.resolve_scanned_code(&parsed.barcode) {
@@ -276,6 +291,47 @@ pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, ra
         return;
     };
     add_matched_product_to_cart(ui, state, scan_match, parsed.marking_code);
+}
+
+/// Adds one piece of a variant (scanned by its own barcode) to the active cart: merges into the line of the same
+/// variant, warns when its stock is short (checkout then asks the owner's PIN, like products).
+pub(crate) fn add_variant_to_cart(
+    ui: &MainWindow,
+    state: &mut AppState,
+    product: &Product,
+    variant: &crate::db::variants::ProductVariant,
+) {
+    let view = crate::db::variants::overlay(product, variant);
+    let in_cart: i64 =
+        state.active_cart().iter().filter(|l| l.variant_id.as_deref() == Some(variant.id.as_str())).map(CartLine::base_qty).sum();
+    if in_cart.saturating_add(1) > view.stock_qty {
+        set_toast(ui, state, "Qoldiq yetarli emas: egasi PIN kerak", true);
+    }
+    ui.set_last_scanned_name(view.name.clone().into());
+    ui.set_last_scanned_price(format!("{} so'm", format_uzs(view.sale_price)).into());
+    let cart = state.active_cart_mut();
+    if let Some(pos) = variant_merge_target(cart.as_slice(), &variant.id) {
+        cart[pos].product.stock_qty = view.stock_qty;
+        cart[pos].qty += 1;
+        state.last_scanned_idx = Some(pos);
+    } else {
+        cart.push(CartLine {
+            product: view,
+            sold_as_pack: false,
+            qty: 1,
+            marking_code: None,
+            note: String::new(),
+            combo: None,
+            variant_id: Some(variant.id.clone()),
+        });
+        state.last_scanned_idx = Some(cart.len().saturating_sub(1));
+    }
+    refresh_cart_ui(ui, state);
+}
+
+/// The cart line a scanned variant joins (`None` = a new line).
+pub(crate) fn variant_merge_target(cart: &[CartLine], variant_id: &str) -> Option<usize> {
+    cart.iter().position(|l| l.variant_id.as_deref() == Some(variant_id) && l.marking_code.is_none() && l.note.is_empty())
 }
 
 /// Adds a found product to the active cart (scanner / search / kafe menu tile): weight dialog, stock checks, merge.
@@ -351,7 +407,7 @@ pub(crate) fn add_matched_product_to_cart(
         qty: 1,
         marking_code,
         note: String::new(),
-        combo: None,
+        combo: None, variant_id: None,
     });
     state.last_scanned_idx = Some(cart.len().saturating_sub(1));
     refresh_cart_ui(ui, state);
@@ -368,7 +424,9 @@ pub(crate) fn plain_merge_target(
     sold_as_pack: bool,
     cafe_mods: Option<&std::collections::HashSet<String>>,
 ) -> Option<usize> {
-    let same = |l: &CartLine| l.product.id == product_id && l.sold_as_pack == sold_as_pack && l.marking_code.is_none();
+    let same = |l: &CartLine| {
+        l.product.id == product_id && l.sold_as_pack == sold_as_pack && l.marking_code.is_none() && l.variant_id.is_none()
+    };
     let Some(mods) = cafe_mods else {
         return cart.iter().position(same);
     };
@@ -457,9 +515,9 @@ pub(crate) fn push_dish_group(cart: &mut Vec<CartLine>, dish: Product, options: 
         }
     }
     let idx = cart.len();
-    cart.push(CartLine { product: dish, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None });
+    cart.push(CartLine { product: dish, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None });
     for product in options {
-        cart.push(CartLine { product, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None });
+        cart.push(CartLine { product, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None });
     }
     idx
 }
@@ -529,7 +587,7 @@ pub(crate) fn apply_weight_checked(
             Ok(i)
         }
         None => {
-            cart.push(CartLine { product: live.clone(), sold_as_pack: false, qty: grams, marking_code: None, note: String::new(), combo: None });
+            cart.push(CartLine { product: live.clone(), sold_as_pack: false, qty: grams, marking_code: None, note: String::new(), combo: None, variant_id: None });
             Ok(cart.len() - 1)
         }
     }
@@ -748,7 +806,7 @@ mod tests {
     }
 
     fn piece(p: &Product) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None }
+        CartLine { product: p.clone(), sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None }
     }
 
     #[test]
@@ -836,7 +894,7 @@ mod tests {
         apply_weight(&mut cart, &new_line("a"), &apple, 1_250).expect("add");
         assert_eq!((cart[0].qty, cart[0].base_qty(), cart[0].unit_price(), cart[0].line_total()), (1_250, 1_250, 12_000, 15_000));
         let water = product("w", false, 10, 3_000);
-        cart.push(CartLine { product: water, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None });
+        cart.push(CartLine { product: water, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None, variant_id: None });
         assert_eq!(cart[1].line_total(), 9_000);
         let subtotal: i64 = cart.iter().map(CartLine::line_total).sum();
         assert_eq!(subtotal, 24_000);
@@ -925,7 +983,7 @@ mod drift_tests {
     }
 
     fn line(p: &Product, qty: i64) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None }
+        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None, variant_id: None }
     }
 
     fn set(db: &Database, sql: &str, id: &str, v: i64) {

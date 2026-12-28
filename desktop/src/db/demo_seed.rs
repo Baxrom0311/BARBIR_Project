@@ -242,7 +242,7 @@ impl Database {
                     let idx = sellable[rng.next(sellable.len() as u64) as usize];
                     let qty = 1 + rng.next(3) as i64;
                     total += ITEMS[idx].sale * qty;
-                    items.push(CheckoutItemInput { product_id: ids[idx].clone(), sold_as_pack: false, input_qty: qty, marking_code: None });
+                    items.push(CheckoutItemInput { product_id: ids[idx].clone(), sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None });
                 }
                 let roll = rng.next(100);
                 let (split, customer) = if roll < 68 {

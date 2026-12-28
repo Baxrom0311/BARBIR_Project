@@ -270,6 +270,10 @@ pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
     for (label, value, red) in crate::cafe::delivery::screen_rows(&st.db, &shift.id) {
         push(label, value, red);
     }
+    // Almashtirishlar (kiyim do'koni; boshqa do'konda bo'sh).
+    for (label, value, red) in st.db.shift_exchange_rows(&shift.id) {
+        push(label, value, red);
+    }
     if hidden {
         // The cash lines add up to the expected amount: none of them reaches the screen during a blind count.
         lines.clear();

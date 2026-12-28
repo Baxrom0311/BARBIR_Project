@@ -90,7 +90,7 @@ func TestLocalShopModules(t *testing.T) {
 	if bm, _, _ := reopened.GetShopModules(ctx); bm == nil || bm.BusinessType != "clothing" {
 		t.Fatalf("after reopen = %+v", bm)
 	}
-	if got := strings.Join(models.EffectiveModules(bm, nil), " "); got != "price_tags" {
+	if got := strings.Join(models.EffectiveModules(bm, nil), " "); got != "exchange price_tags seasonal_discounts variants" {
 		t.Fatalf("clothing effective = %s", got)
 	}
 }

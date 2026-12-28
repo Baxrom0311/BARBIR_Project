@@ -607,6 +607,8 @@ fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Va
         "handover_accept" => super::staff::apply_handover_event(conn, &ev.payload),
         "cafe_features" => crate::cafe::features::apply_remote(conn, &ev.payload),
         "business_modules" => crate::modules::apply_remote(conn, &ev.payload),
+        "product_variant_upsert" => crate::db::variants::apply_remote(conn, &ev.payload),
+        "discount_rule_upsert" => crate::db::discounts::apply_remote(conn, &ev.payload),
         "cafe_config" => crate::cafe::config_sync::apply_remote(conn, &ev.payload, defer),
         "loyalty_entry" => crate::cafe::loyalty::apply_remote(conn, &ev.payload),
         "cafe_delivery_status" => crate::cafe::delivery::apply_remote_status(conn, &ev.payload),
@@ -955,9 +957,14 @@ fn apply_intake(conn: &Connection, ev: &RemoteEvent, defer: &mut Vec<Value>) -> 
         unit: if weighed { crate::weight::unit_of(true, &unit_raw).to_string() } else { String::new() },
         supplier_tx_emitted: ledger_separate,
         expiry_date: Some(str_of(v, "expiry_date").to_string()).filter(|d| !d.is_empty()),
+        variant_id: Some(str_of(v, "variant_id").to_string()).filter(|d| !d.is_empty()),
     };
     crate::db::intake::insert_intake_row(conn, &record)?;
     crate::db::intake::apply_intake_stock(conn, &pid, total, unit_cost)?;
+    // Variant intake of the other kassa: the variant grows too (unknown variant: only the product total moves).
+    if let Some(vid) = &record.variant_id {
+        crate::db::variants::add_variant_stock(conn, vid, total)?;
+    }
     if let (Some(sid), false) = (&supplier_id, ledger_separate) {
         if total_cost > 0 {
             // Deterministic ledger id, never re-emitted to the outbox.
@@ -1019,7 +1026,13 @@ fn apply_sale(conn: &Connection, v: &Value, defer: &mut Vec<Value>) -> DbResult<
         // Refund payloads carry the original (positive) quantities; the stock goes back.
         // Stockless cafe dishes (track_stock = 0 + "Qoldiqsiz taomlar" on) never move stock, same as checkout.
         if !crate::cafe::menu::stockless_with(conn, &pid, cafe_stockless)? {
-            add_stock(conn, &pid, if is_refund { qty.abs() } else { -qty.abs() })?;
+            let delta = if is_refund { qty.abs() } else { -qty.abs() };
+            add_stock(conn, &pid, delta)?;
+            // A variant line moves the variant too (unknown variant: only the product total moves).
+            let vid = str_of(item, "variant_id");
+            if !vid.is_empty() {
+                crate::db::variants::add_variant_stock(conn, vid, delta)?;
+            }
         }
         changed = true;
     }
@@ -1389,7 +1402,7 @@ mod tests {
                 product_id: p.id.clone(),
                 sold_as_pack: false,
                 input_qty: 1,
-                marking_code: Some("CODE-X".into()),
+                marking_code: Some("CODE-X".into()), variant_id: None,
             }],
             cafe: None,
         });
@@ -1582,6 +1595,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.set_setting(SETTING_KASSA_NO, "3").unwrap();
         let rec = crate::db::sales::SaleRecord {
+            exchange_id: None,
             id: "s".into(), receipt_number: 9, shift_id: "sh".into(), cashier_name: "k".into(),
             payment_method: crate::db::sales::PaymentMethod::Cash, customer_name: String::new(),
             subtotal_uzs: 1, discount_uzs: 0, total_uzs: 1, paid_uzs: 1, change_uzs: 0, total_cost_uzs: 0,
@@ -1708,7 +1722,7 @@ mod tests {
             customer_phone: "+998901112233".into(),
             discount_uzs: 0,
             paid_uzs: 0,
-            items: vec![CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 2, marking_code: None }],
+            items: vec![CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 2, marking_code: None, variant_id: None }],
         })
         .unwrap();
         let aziz = parties(&a).remove(0);
@@ -1914,7 +1928,7 @@ mod tests {
                     product_id: meat.id.clone(),
                     sold_as_pack: false,
                     input_qty: 1,
-                    marking_code: None,
+                    marking_code: None, variant_id: None,
                 }],
                 cafe: None,
             })

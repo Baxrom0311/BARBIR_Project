@@ -491,22 +491,23 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 			}
 		}
 		sale.NormalizeRefundLink()
+		sale.NormalizeClothing()
 		saleCash, saleCard, saleDebt := sale.Split()
 		saleTag, err := tx.Exec(ctx, `
 			INSERT INTO sales (
 				id, device_id, receipt_number, shift_id, cashier_name, payment_method,
 				customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
 				change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, shop_id, kassa_no,
-				cash_uzs, card_uzs, debt_uzs, refund_of_sale_id
+				cash_uzs, card_uzs, debt_uzs, refund_of_sale_id, exchange_id
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
 	COALESCE(NULLIF($18::int, 0), (SELECT kassa_no FROM devices WHERE shop_id = $17 AND device_id = $2), 0),
-	$19, $20, $21, $22)
+	$19, $20, $21, $22, $23)
 ON CONFLICT (shop_id, id) DO NOTHING
 		`, sale.ID, deviceID, sale.ReceiptNumber, sale.ShiftID, sale.CashierName,
 			sale.PaymentMethod, sale.CustomerName, sale.SubtotalUZS, sale.DiscountUZS,
 			sale.TotalUZS, sale.PaidUZS, sale.ChangeUZS, sale.TotalCostUZS,
 			sale.NetProfitUZS, sale.IsRefund, sale.CreatedAt, shop, sale.KassaNo,
-			saleCash, saleCard, saleDebt, sale.RefundOfSaleID)
+			saleCash, saleCard, saleDebt, sale.RefundOfSaleID, sale.ExchangeID)
 		if err != nil {
 			return err
 		}
@@ -531,15 +532,18 @@ ON CONFLICT (shop_id, id) DO NOTHING
 				INSERT INTO sale_items (
 					id, sale_id, product_id, product_name, barcode, sold_as_pack,
 					pack_qty, input_qty, base_qty, unit_price, unit_cost,
-					line_total, line_profit, marking_code, shop_id
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+					line_total, line_profit, marking_code, shop_id,
+					variant_id, variant_label, discount_uzs, discount_name
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 ON CONFLICT (shop_id, id) DO NOTHING
 			`, item.ID, sale.ID, item.ProductID, item.ProductName, item.Barcode,
 				item.SoldAsPack, item.PackQty, item.InputQty, item.BaseQty,
-				item.UnitPrice, item.UnitCost, item.LineTotal, item.LineProfit, item.MarkingCode, shop); err != nil {
+				item.UnitPrice, item.UnitCost, item.LineTotal, item.LineProfit, item.MarkingCode, shop,
+				item.VariantID, item.VariantLabel, item.DiscountUZS, item.DiscountName); err != nil {
 				return err
 			}
 
+			// A refund only reverses the lines it carries (an exchange may return part of a receipt).
 			delta := -item.BaseQty
 			if sale.IsRefund {
 				delta = item.BaseQty
@@ -550,6 +554,10 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			}
 			if pid == "" {
 				if err := recordPendingStockMove(ctx, tx, shop, item.ProductID, item.Barcode, delta, "sale", ev.ID); err != nil {
+					return err
+				}
+				// The variant (if this server knows it) still moves: the product's share is parked above.
+				if err := moveVariantStock(ctx, tx, shop, item.VariantID, delta); err != nil {
 					return err
 				}
 				continue
@@ -569,6 +577,12 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			if err == nil && updated.StockQty <= updated.MinStockQty {
 				effects.LowStock = append(effects.LowStock, updated)
 			}
+			// The variant moves with its product (ErrNoRows = a stockless dish: nothing moves).
+			if err == nil {
+				if verr := moveVariantStock(ctx, tx, shop, item.VariantID, delta); verr != nil {
+					return verr
+				}
+			}
 		}
 
 	case "stock_intake":
@@ -579,17 +593,18 @@ ON CONFLICT (shop_id, id) DO NOTHING
 		if strings.TrimSpace(rec.ID) == "" {
 			return reject("intake without id")
 		}
+		rec.NormalizeVariant()
 		intakeTag, err := tx.Exec(ctx, `
 			INSERT INTO stock_intakes (
 				id, device_id, supplier_id, supplier_name, product_id, product_name,
 				packs_qty, units_qty, pack_qty, total_base_qty, unit_cost,
-				pack_cost, total_cost, paid_uzs, debt_uzs, notes, created_by, created_at, shop_id, expiry_date
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NULLIF($20, ''))
+				pack_cost, total_cost, paid_uzs, debt_uzs, notes, created_by, created_at, shop_id, expiry_date, variant_id
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NULLIF($20, ''),$21)
 ON CONFLICT (shop_id, id) DO NOTHING
 		`, rec.ID, deviceID, rec.SupplierID, rec.SupplierName, rec.ProductID, rec.ProductName,
 			rec.PacksQty, rec.UnitsQty, rec.PackQty, rec.TotalBaseQty, rec.UnitCost,
 			rec.PackCost, rec.TotalCost, rec.PaidUZS, rec.DebtUZS, rec.Notes, rec.CreatedBy, rec.CreatedAt, shop,
-			strings.TrimSpace(rec.ExpiryDate))
+			strings.TrimSpace(rec.ExpiryDate), rec.VariantID)
 		if err != nil {
 			return err
 		}
@@ -614,6 +629,10 @@ ON CONFLICT (shop_id, id) DO NOTHING
 				return fmt.Errorf("intake weighed lookup %s: %w", ev.ID, err)
 			}
 		} else if err := recordPendingStockMove(ctx, tx, shop, rec.ProductID, rec.Barcode, rec.TotalBaseQty, "stock_intake", ev.ID); err != nil {
+			return err
+		}
+		// A delivery of one variant also fills that variant (an unknown variant id changes nothing).
+		if err := moveVariantStock(ctx, tx, shop, rec.VariantID, rec.TotalBaseQty); err != nil {
 			return err
 		}
 		if err := projectIntakeLedger(ctx, tx, shop, deviceID, ev.Payload); err != nil {
@@ -920,6 +939,43 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			return reject("malformed payload: %v", err)
 		}
 		won, err := putShopModules(ctx, tx, shop, bm, deviceID, ev.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
+	case "product_variant_upsert":
+		// Size / colour variant (clothing module "variants"): last writer wins by updated_at like product_upsert,
+		// stock_qty in the payload is ignored. A barcode taken by another variant is dropped (stored and relayed
+		// as ""), the rest of the edit still applies.
+		v, err := models.ParseProductVariant(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, conflict, err := putProductVariant(ctx, tx, shop, v)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+			return nil
+		}
+		if conflict {
+			if out, ok := withVariantBarcodeConflict(ev.Payload, v.Barcode); ok {
+				effects.logPayload = out
+			}
+		}
+
+	case "discount_rule_upsert":
+		// Seasonal discount rule (clothing module "seasonal_discounts"): last writer wins by updated_at; deleting
+		// a rule is is_active = false. Invalid rules are rejected.
+		r, err := models.ParseDiscountRule(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, err := putDiscountRule(ctx, tx, shop, r)
 		if err != nil {
 			return err
 		}

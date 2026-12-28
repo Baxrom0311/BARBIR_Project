@@ -81,6 +81,9 @@ pub struct HeldLine {
     /// `order_type`. Absent everywhere else, so older files and shop receipts are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::cafe::delivery::DeliveryInfo>,
+    /// O'lcham / rang varianti of the line (absent for every other line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

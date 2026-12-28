@@ -270,7 +270,7 @@ fn days_since_last_sale_counts_whole_days_and_skips_never_sold() {
         customer_phone: String::new(),
         discount_uzs: 0,
         paid_uzs: 0,
-        items: vec![CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 1, marking_code: None }],
+        items: vec![CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 1, marking_code: None, variant_id: None }],
     })
     .expect("sale");
     let now = chrono::Utc::now();

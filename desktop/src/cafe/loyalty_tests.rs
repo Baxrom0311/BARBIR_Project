@@ -66,7 +66,7 @@ fn sell_split(
         customer_phone: String::new(),
         discount_uzs: discount,
         paid_uzs: 0,
-        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None }],
+        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None }],
         cafe,
     })
 }

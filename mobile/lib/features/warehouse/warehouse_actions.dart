@@ -171,13 +171,17 @@ extension WarehouseActions on WarehouseScreenState {
   }
 
   Future<void> _openProductActions(Product product) async {
+    final variants = widget.controller.hasModule('variants')
+        ? product.activeVariants
+        : const <ProductVariant>[];
     await showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      builder: (ctx) => Padding(
+      // Scrolls when a product has many sizes / colors.
+      builder: (ctx) => SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -208,6 +212,7 @@ extension WarehouseActions on WarehouseScreenState {
                 color: Theme.of(ctx).colorScheme.onSurfaceVariant,
               ),
             ),
+            if (variants.isNotEmpty) _variantsSection(ctx, product, variants),
             const SizedBox(height: 14),
             if (!product.isDish)
             ListTile(
@@ -306,6 +311,74 @@ extension WarehouseActions on WarehouseScreenState {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Read-only `Variantlar` list of the product sheet: label, barcode, effective price and stock per row.
+  Widget _variantsSection(
+    BuildContext ctx,
+    Product product,
+    List<ProductVariant> variants,
+  ) {
+    final muted = Theme.of(ctx).colorScheme.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        key: const Key('product-variants'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Variantlar (${variants.length})',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          for (final v in variants)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          v.label.isEmpty ? product.name : v.label,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        if (v.barcode.isNotEmpty)
+                          Text(
+                            v.barcode,
+                            style: TextStyle(fontSize: 11.5, color: muted),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        "${formatUzs(v.effectivePrice(product.salePrice))} so'm",
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Text(
+                        '${v.stockQty} dona',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: v.stockQty <= 0 ? BariBizColors.danger : muted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }
