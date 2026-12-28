@@ -78,8 +78,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     set_toast(&ui, &mut st, "Chek shiori 40 belgidan oshmasligi kerak", true);
                     return;
                 }
-                let _ = st.db.set_setting("store_name", &store_clean);
-                let _ = st.db.set_setting("receipt_tagline", &tagline);
+                // Shop name and receipt header are shop-wide: saved together and queued for the other kassas / web.
+                if let Err(err) = st.db.save_shop_settings(&[("store_name", store_clean.clone()), ("receipt_tagline", tagline.clone())]) {
+                    tracing::warn!(error = %err, "do'kon sozlamalarini saqlab bo'lmadi");
+                }
                 let _ = st.db.set_setting("owner_name", &owner_clean);
                 let _ = st.db.set_setting("owner_phone", &phone_clean);
                 let _ = st.db.set_setting("printer_name", printer.trim());

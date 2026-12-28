@@ -3,6 +3,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { bo, failMessage, SAVED_NOTE, shell, type Modules } from '../../lib/backoffice'
 import StateBox from '../../components/bo/StateBox.vue'
 import Notice from '../../components/bo/Notice.vue'
+import ShopInfoForm from '../../components/bo/ShopInfoForm.vue'
+import QuickProductsEditor from '../../components/bo/QuickProductsEditor.vue'
 
 // Business type and modules (same profile the kassas apply through the business_modules event).
 const TYPES: Record<string, string> = { grocery: 'Oziq-ovqat va ichimlik', cafe: 'Kafe / restoran', fastfood: 'Fast-food', clothing: 'Kiyim / poyabzal', building: 'Qurilish / xo‘jalik' }
@@ -87,6 +89,11 @@ async function save() {
 <template>
   <div>
     <h1 class="text-2xl font-extrabold tracking-tight sm:text-3xl">Sozlamalar</h1>
+    <div class="mt-4 space-y-4">
+      <ShopInfoForm />
+      <QuickProductsEditor />
+    </div>
+    <h2 class="mt-8 text-xl font-extrabold">Biznes turi va modullar</h2>
     <p class="mt-1 text-sm text-mute">Biznes turi va modullar kassa, telefon va vebdagi ekranlarni belgilaydi. Modul o‘chirilsa, ma’lumot o‘chmaydi — faqat yashiriladi.</p>
     <div class="mt-4">
       <StateBox :loading="loading" :error="error" @retry="load">

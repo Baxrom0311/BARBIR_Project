@@ -136,11 +136,14 @@ pub(crate) fn enqueue_product_upsert(
 ) -> DbResult<()> {
     let mut wire = product.clone();
     wire.stock_qty = 0;
+    // Tax codes (MXIK, package code, VAT %) travel with the product when this kassa has them.
+    let mut payload = serde_json::to_value(&wire)?;
+    crate::db::profile_sync::add_tax_fields(conn, &mut payload, &wire.id)?;
     match event_id {
         Some(id) => {
-            crate::db::enqueue_outbox_as(conn, id, "product_upsert", &wire.id, &wire)?;
+            crate::db::enqueue_outbox_as(conn, id, "product_upsert", &wire.id, &payload)?;
         }
-        None => enqueue_outbox(conn, "product_upsert", &wire.id, &wire)?,
+        None => enqueue_outbox(conn, "product_upsert", &wire.id, &payload)?,
     }
     Ok(())
 }

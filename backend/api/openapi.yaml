@@ -4398,6 +4398,38 @@ paths:
                   suppliers: {type: array, items: {$ref: "#/components/schemas/WebParty"}}
         "401": {$ref: "#/components/responses/WebNotLoggedIn"}
         "404": {$ref: "#/components/responses/WebShopError"}
+    post:
+      tags: [Web]
+      summary: Create a supplier (supplier_upsert event)
+      description: |
+        Name is required (2..80 characters). 409 `phone_taken` / `name_taken` when another supplier already uses them.
+        The balance never changes here (it moves only through ledger lines).
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WebPartyInput"}
+      responses:
+        "201":
+          description: The new party.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  party: {$ref: "#/components/schemas/WebParty"}
+                  ledger: {type: array, items: {$ref: "#/components/schemas/WebLedgerLine"}}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
   /api/v1/web/shops/{shop_id}/suppliers/{id}:
     get:
       tags: [Web]
@@ -4419,6 +4451,39 @@ paths:
                   event_id: {type: string, description: "Only on writes"}
         "401": {$ref: "#/components/responses/WebNotLoggedIn"}
         "404": {$ref: "#/components/responses/WebShopError"}
+    put:
+      tags: [Web]
+      summary: Edit a supplier's profile (supplier_upsert event)
+      description: |
+        Only the fields sent change (absent = keep). `deadline_at` = YYYY-MM-DD or "" (none). `expected_updated_at` (the party's `profile_updated_at` when the
+        form was opened) gives 409 `stale` when a kassa changed it meanwhile. 409 `phone_taken`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WebPartyInput"}
+      responses:
+        "200":
+          description: The saved party.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  party: {$ref: "#/components/schemas/WebParty"}
+                  ledger: {type: array, items: {$ref: "#/components/schemas/WebLedgerLine"}}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
   /api/v1/web/shops/{shop_id}/suppliers/{id}/payments:
     post:
       tags: [Web]
@@ -4474,6 +4539,38 @@ paths:
                   customers: {type: array, items: {$ref: "#/components/schemas/WebParty"}}
         "401": {$ref: "#/components/responses/WebNotLoggedIn"}
         "404": {$ref: "#/components/responses/WebShopError"}
+    post:
+      tags: [Web]
+      summary: Create a customer (customer_upsert event)
+      description: |
+        Name is required (2..80 characters). 409 `phone_taken` / `name_taken` when another customer already uses them.
+        The balance never changes here (it moves only through ledger lines).
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WebPartyInput"}
+      responses:
+        "201":
+          description: The new party.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  party: {$ref: "#/components/schemas/WebParty"}
+                  ledger: {type: array, items: {$ref: "#/components/schemas/WebLedgerLine"}}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
   /api/v1/web/shops/{shop_id}/customers/{id}:
     get:
       tags: [Web]
@@ -4495,6 +4592,39 @@ paths:
                   event_id: {type: string, description: "Only on writes"}
         "401": {$ref: "#/components/responses/WebNotLoggedIn"}
         "404": {$ref: "#/components/responses/WebShopError"}
+    put:
+      tags: [Web]
+      summary: Edit a customer's profile (customer_upsert event)
+      description: |
+        Only the fields sent change (absent = keep). `expected_updated_at` (the party's `profile_updated_at` when the
+        form was opened) gives 409 `stale` when a kassa changed it meanwhile. 409 `phone_taken`.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WebPartyInput"}
+      responses:
+        "200":
+          description: The saved party.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  party: {$ref: "#/components/schemas/WebParty"}
+                  ledger: {type: array, items: {$ref: "#/components/schemas/WebLedgerLine"}}
+                  event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
   /api/v1/web/shops/{shop_id}/customers/{id}/payments:
     post:
       tags: [Web]
@@ -4759,6 +4889,130 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ShopModules"
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/settings:
+    get:
+      tags: [Web]
+      summary: Shop and receipt settings (shop_settings)
+      description: |
+        Only the shop-wide keys: `store_name`, `store_phone`, `receipt_address`, `receipt_tagline` (header line under the
+        shop name), `receipt_footer`. Printer, paper width, copies, kassa number and secrets stay on each kassa. Every key is
+        present ("" = never set). `stamps` holds the updated_at that set each key.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Settings.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopSettings"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+    put:
+      tags: [Web]
+      summary: Change shop / receipt settings (shop_settings event)
+      description: |
+        Only the keys sent change (last writer wins per key). 400 `unknown_setting` for any other key (device-local settings
+        never sync), `invalid_<key>` / `invalid_phone` / `invalid_store_name` for a bad value.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [settings]
+              properties:
+                settings:
+                  type: object
+                  properties:
+                    store_name: {type: string, maxLength: 80}
+                    store_phone: {type: string}
+                    receipt_address: {type: string, maxLength: 60}
+                    receipt_tagline: {type: string, maxLength: 40}
+                    receipt_footer: {type: string, maxLength: 60}
+      responses:
+        "200":
+          description: Settings after the save.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/ShopSettings"}
+                  - type: object
+                    properties:
+                      event_id: {type: string}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+        "400": {$ref: "#/components/responses/WebShopError"}
+        "403": {$ref: "#/components/responses/WebShopError"}
+        "409": {$ref: "#/components/responses/WebShopError"}
+        "415": {$ref: "#/components/responses/WebShopError"}
+        "422": {$ref: "#/components/responses/WebShopError"}
+  /api/v1/web/shops/{shop_id}/quick-products:
+    get:
+      tags: [Web]
+      summary: Quick product buttons of the sales screen (quick_products)
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Layout (empty groups when never saved).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/QuickProducts"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/WebShopError"}
+    put:
+      tags: [Web]
+      summary: Replace the quick product layout (quick_products event)
+      description: |
+        The whole layout in display order: at most 12 groups (name 2..40 characters, unique) of 60 products. A group without
+        `id` is new. `expected_updated_at` (the layout's `updated_at` when the form was opened) gives 409 `stale` when a kassa
+        changed it meanwhile.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [groups]
+              properties:
+                groups:
+                  type: array
+                  maxItems: 12
+                  items:
+                    type: object
+                    required: [name, items]
+                    properties:
+                      id: {type: string}
+                      name: {type: string}
+                      items: {type: array, maxItems: 60, items: {type: string, description: product id}}
+                expected_updated_at: {type: string}
+      responses:
+        "200":
+          description: Layout after the save.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/QuickProducts"}
+                  - type: object
+                    properties:
+                      event_id: {type: string}
         "401": {$ref: "#/components/responses/WebNotLoggedIn"}
         "404": {$ref: "#/components/responses/WebShopError"}
         "400": {$ref: "#/components/responses/WebShopError"}
@@ -5742,6 +5996,9 @@ components:
           type: array
           description: "Read only (GET /products, clothing module `variants`): the product's ACTIVE size / colour variants, sorted by size then color. Omitted when the product has none. Ignored in a product_upsert (variants travel as `product_variant_upsert`)."
           items: {$ref: "#/components/schemas/ProductVariant"}
+        mxik: {type: string, description: "Optional tax code (17 digits, empty = none). Absent on push keeps the stored value; an invalid value is dropped. Omitted when never set."}
+        package_code: {type: string, description: "Optional package code (up to 10 digits). Same rules as mxik."}
+        vat_percent: {type: integer, minimum: 0, maximum: 100, description: "Optional VAT %. Same rules as mxik."}
     ProductVariant:
       type: object
       description: "One size / colour of a product (event `product_variant_upsert`). Its stock is the variant's share of the product stock (the product keeps the aggregate) and only moves through sale / stock_intake events carrying its `variant_id`."
@@ -6350,6 +6607,55 @@ components:
         created_at: {type: string}
         updated_at: {type: string}
         last_tx_at: {type: string}
+        notes: {type: string}
+        deadline_at: {type: string, description: "Suppliers only: payment deadline YYYY-MM-DD, empty = none"}
+        profile_updated_at: {type: string, description: "Stamp of the last profile edit (optimistic lock of the edit form)"}
+    WebPartyInput:
+      type: object
+      properties:
+        name: {type: string, minLength: 2, maxLength: 80, description: "Required on create"}
+        phone: {type: string, description: "+998 and 9 digits (any spacing); empty = none"}
+        notes: {type: string, maxLength: 300}
+        deadline_at: {type: string, description: "Suppliers only: YYYY-MM-DD or empty"}
+        expected_updated_at: {type: string, description: "Edit only"}
+    ShopSettings:
+      type: object
+      properties:
+        settings:
+          type: object
+          properties:
+            store_name: {type: string}
+            store_phone: {type: string}
+            receipt_address: {type: string}
+            receipt_tagline: {type: string}
+            receipt_footer: {type: string}
+        stamps: {type: object, additionalProperties: {type: string}}
+        updated_at: {type: string}
+        updated_by: {type: string}
+    QuickProducts:
+      type: object
+      properties:
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              name: {type: string}
+              position: {type: integer}
+              items:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    product_id: {type: string}
+                    name: {type: string}
+                    barcode: {type: string}
+                    sale_price: {type: integer, format: int64}
+                    active: {type: boolean}
+                    missing: {type: boolean, description: "The product is not in the catalog (yet)"}
+        updated_at: {type: string}
+        updated_by: {type: string}
     WebLedgerLine:
       type: object
       properties:
@@ -6416,3 +6722,6 @@ components:
         is_marked: {type: boolean}
         is_active: {type: boolean}
         expected_updated_at: {type: string}
+        mxik: {type: string, description: "MXIK code: 17 digits or empty; absent keeps the stored value"}
+        package_code: {type: string, description: "Package code: up to 10 digits or empty"}
+        vat_percent: {type: integer, minimum: 0, maximum: 100}

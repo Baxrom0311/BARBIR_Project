@@ -164,7 +164,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 }
             };
             let store_name = st.db.get_setting("store_name").ok().flatten().unwrap_or_else(|| "Bari Biz!".into());
-            let store_phone = st.db.get_setting("owner_phone").ok().flatten().unwrap_or_default();
+            let store_phone = st.db.receipt_phone();
             let bytes = repeat_copies(build_test_receipt_escpos(&store_name, &store_phone, &cfg), cfg.copies);
             let ui_weak2 = ui.as_weak();
             g.set_status_error(false);

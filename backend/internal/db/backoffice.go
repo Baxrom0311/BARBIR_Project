@@ -141,6 +141,19 @@ type WebParty struct {
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
 	LastTxAt   string `json:"last_tx_at"`
+	// Notes, DeadlineAt (suppliers only, YYYY-MM-DD or "") and ProfileUpdatedAt (the stamp of the last
+	// customer_upsert / supplier_upsert, the optimistic lock of the web edit form; migration 041).
+	Notes            string `json:"notes"`
+	DeadlineAt       string `json:"deadline_at"`
+	ProfileUpdatedAt string `json:"profile_updated_at"`
+}
+
+// partyProfileCols are the profile columns of a party table (customers have no deadline).
+func partyProfileCols(supplier bool) string {
+	if supplier {
+		return "p.notes, p.deadline_at, p.profile_updated_at"
+	}
+	return "p.notes, '', p.profile_updated_at"
 }
 
 // WebLedgerLine is one line of a party ledger. DeltaUZS is the signed balance change.
@@ -415,6 +428,7 @@ func (s *Store) WebGetSale(ctx context.Context, id string) (*WebSale, error) {
 const webProductCols = `id, name, barcode, pack_barcode, category, pack_qty, stock_qty,
 	min_stock_qty, cost_price, sale_price, pack_sale_price,
 	is_marked, is_active, created_at, updated_at, sku, is_weighed, unit, track_stock, min_qty, max_qty,
+	mxik, package_code, vat_percent,
 	COALESCE((SELECT i.expiry_date FROM stock_intakes i
 	          WHERE i.shop_id = products.shop_id AND i.product_id = products.id
 	            AND i.expiry_date IS NOT NULL AND i.expiry_date <> ''
@@ -426,7 +440,7 @@ func scanWebProduct(row pgx.Row, now time.Time) (models.Product, error) {
 	var track bool
 	err := row.Scan(&p.ID, &p.Name, &p.Barcode, &p.PackBarcode, &p.Category, &p.PackQty, &p.StockQty, &p.MinStockQty,
 		&p.CostPrice, &p.SalePrice, &p.PackSalePrice, &p.IsMarked, &p.IsActive, &p.CreatedAt, &p.UpdatedAt, &p.SKU,
-		&p.IsWeighed, &p.Unit, &track, &p.MinQty, &p.MaxQty, &expiry)
+		&p.IsWeighed, &p.Unit, &track, &p.MinQty, &p.MaxQty, &p.MXIK, &p.PackageCode, &p.VatPercent, &expiry)
 	if err != nil {
 		return p, err
 	}
@@ -630,9 +644,9 @@ func (s *Store) WebListParties(ctx context.Context, supplier bool) ([]WebParty, 
 	t := tablesFor(partyKind(supplier))
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT p.id, p.name, p.phone, p.balance_uzs, p.created_at, p.updated_at,
-		       COALESCE((SELECT MAX(x.created_at) FROM %s x WHERE x.shop_id = p.shop_id AND x.%s = p.id), '')
+		       COALESCE((SELECT MAX(x.created_at) FROM %s x WHERE x.shop_id = p.shop_id AND x.%s = p.id), ''), %s
 		FROM %s p WHERE p.shop_id = $1
-		ORDER BY p.balance_uzs DESC, lower(p.name), p.id LIMIT 2000`, t.tx, t.fk, t.party), ShopFrom(ctx))
+		ORDER BY p.balance_uzs DESC, lower(p.name), p.id LIMIT 2000`, t.tx, t.fk, partyProfileCols(supplier), t.party), ShopFrom(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +654,8 @@ func (s *Store) WebListParties(ctx context.Context, supplier bool) ([]WebParty, 
 	out := []WebParty{}
 	for rows.Next() {
 		var v WebParty
-		if err := rows.Scan(&v.ID, &v.Name, &v.Phone, &v.BalanceUZS, &v.CreatedAt, &v.UpdatedAt, &v.LastTxAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.Phone, &v.BalanceUZS, &v.CreatedAt, &v.UpdatedAt, &v.LastTxAt,
+			&v.Notes, &v.DeadlineAt, &v.ProfileUpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -656,8 +671,9 @@ func (s *Store) WebGetParty(ctx context.Context, supplier bool, id string) (*Web
 	shop := ShopFrom(ctx)
 	t := tablesFor(partyKind(supplier))
 	var v WebParty
-	err := s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT id, name, phone, balance_uzs, created_at, updated_at FROM %s
-		WHERE shop_id = $1 AND id = $2`, t.party), shop, id).Scan(&v.ID, &v.Name, &v.Phone, &v.BalanceUZS, &v.CreatedAt, &v.UpdatedAt)
+	err := s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT p.id, p.name, p.phone, p.balance_uzs, p.created_at, p.updated_at, %s FROM %s p
+		WHERE p.shop_id = $1 AND p.id = $2`, partyProfileCols(supplier), t.party), shop, id).Scan(&v.ID, &v.Name, &v.Phone, &v.BalanceUZS,
+		&v.CreatedAt, &v.UpdatedAt, &v.Notes, &v.DeadlineAt, &v.ProfileUpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, ErrWebNotFound
 	}

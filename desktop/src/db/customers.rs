@@ -111,6 +111,14 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                 params![id, trimmed_name, trimmed_phone, initial_debt, notes.trim(), now],
             )?;
+            // The profile reaches the cloud and the other kassas even without a ledger line.
+            crate::db::profile_sync::enqueue_party_upsert(
+                &tx,
+                crate::db::profile_sync::Party::Customer,
+                &id,
+                crate::db::profile_sync::PARTY_ALL,
+                true,
+            )?;
 
             let mut last_date = None;
             let mut last_type = None;

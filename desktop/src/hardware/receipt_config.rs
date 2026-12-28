@@ -117,13 +117,9 @@ impl ReceiptConfig {
         }
         db.with_conn(|conn| {
             let tx = conn.transaction()?;
-            for (k, v) in &rows {
-                tx.execute(
-                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    rusqlite::params![k, v],
-                )?;
-            }
+            // The shop-wide keys (footer, address) also queue a shop_settings event; paper, copies, printer and the
+            // kassa number stay on this kassa.
+            crate::db::profile_sync::save_settings_tx(&tx, &rows)?;
             tx.commit()?;
             Ok(())
         })

@@ -4,6 +4,8 @@ use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+const SUPPLIER: crate::db::profile_sync::Party = crate::db::profile_sync::Party::Supplier;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Supplier {
     pub id: String,
@@ -368,6 +370,7 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
                 params![id, trimmed, clean_phone, notes.trim(), initial_debt_uzs, deadline, now],
             )?;
+            crate::db::profile_sync::enqueue_party_upsert(&tx, SUPPLIER, &id, crate::db::profile_sync::PARTY_ALL, true)?;
             let mut last_date = None;
             let mut last_type = None;
             let mut last_amount = None;
@@ -447,11 +450,14 @@ impl Database {
                 return Ok(Some(sid));
             }
             let new_sup_id = new_id();
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "INSERT INTO suppliers (id, name, phone, notes, debt_uzs, created_at, updated_at)
                  VALUES (?1, ?2, '', 'Mahsulot qo''shish orqali yaratilgan', 0, ?3, ?3)",
                 params![new_sup_id, trimmed, now],
             )?;
+            crate::db::profile_sync::enqueue_party_upsert(&tx, SUPPLIER, &new_sup_id, crate::db::profile_sync::PARTY_ALL, true)?;
+            tx.commit()?;
             Ok(Some(new_sup_id))
         })
     }
@@ -544,13 +550,16 @@ impl Database {
                 // Debt fully cleared or advance balance -> clear stale deadline automatically
                 String::new()
             } else {
-                old_deadline
+                old_deadline.clone()
             };
 
             tx.execute(
                 "UPDATE suppliers SET debt_uzs = ?1, deadline_at = ?2, updated_at = ?3 WHERE id = ?4",
                 params![new_balance, next_deadline, now, supplier_id],
             )?;
+            if next_deadline != old_deadline {
+                crate::db::profile_sync::enqueue_party_upsert(&tx, SUPPLIER, supplier_id, &["deadline_at"], false)?;
+            }
 
             let clean_note = if note.trim().is_empty() {
                 match kind {
@@ -600,13 +609,21 @@ impl Database {
         let normalized = normalize_deadline_date(deadline_raw)?;
         let now = now_iso();
         self.with_conn(|conn| {
-            let rows = conn.execute(
+            let tx = conn.transaction()?;
+            let old: Option<String> = tx
+                .query_row("SELECT deadline_at FROM suppliers WHERE id = ?1", params![supplier_id], |r| r.get(0))
+                .optional()?;
+            let Some(old) = old else {
+                return Err(DbError::NotFound(format!("Ta'minotchi topilmadi: {supplier_id}")));
+            };
+            tx.execute(
                 "UPDATE suppliers SET deadline_at = ?1, updated_at = ?2 WHERE id = ?3",
                 params![normalized, now, supplier_id],
             )?;
-            if rows == 0 {
-                return Err(DbError::NotFound(format!("Ta'minotchi topilmadi: {supplier_id}")));
+            if old != normalized {
+                crate::db::profile_sync::enqueue_party_upsert(&tx, SUPPLIER, supplier_id, &["deadline_at"], false)?;
             }
+            tx.commit()?;
             Ok(normalized)
         })
     }
@@ -815,6 +832,7 @@ impl Database {
                      VALUES (?1, ?2, '', 'Kirim orqali yaratilgan', 0, ?3, ?3)",
                     params![new_sup_id, supplier_name, now],
                 )?;
+                crate::db::profile_sync::enqueue_party_upsert(&tx, SUPPLIER, &new_sup_id, crate::db::profile_sync::PARTY_ALL, true)?;
                 Some(new_sup_id)
             } else {
                 None

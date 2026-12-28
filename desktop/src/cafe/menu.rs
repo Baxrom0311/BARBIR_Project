@@ -222,6 +222,7 @@ pub(crate) fn set_track_stock_tx(tx: &Connection, product_id: &str, track: bool,
         obj.insert("stock_qty".into(), serde_json::Value::from(0));
         obj.insert("track_stock".into(), serde_json::Value::from(track));
     }
+    crate::db::profile_sync::add_tax_fields(tx, &mut wire, product_id)?;
     enqueue_outbox(tx, "product_upsert", product_id, &wire)?;
     Ok(())
 }

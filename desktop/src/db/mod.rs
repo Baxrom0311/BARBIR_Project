@@ -4,6 +4,7 @@ pub mod customers;
 pub mod discounts;
 pub mod intake;
 pub mod product_tax;
+pub mod profile_sync;
 pub mod products;
 pub mod reorder;
 pub mod sales;
@@ -118,6 +119,11 @@ impl Database {
         };
         db.ensure_default_settings()?;
         let _ = db.sync_owner_staff();
+        // Profile sync: queue (once, unstamped) the customers, suppliers, shop settings and quick buttons that existed
+        // before this version, so the cloud and the other kassas learn them without anything being overwritten.
+        if let Err(e) = db.with_conn(profile_sync::seed_once) {
+            tracing::warn!(error = %e, "profil sinxron boshlang'ich navbati yozilmadi");
+        }
         let _ = db.ensure_fts5_healthy();
         let _ = db.prune_synced_queues();
         Ok(db)
@@ -152,6 +158,7 @@ impl Database {
         // Clothing modules: product variants, seasonal discount rules, exchange links.
         variants::migrate(conn)?;
         crate::wholesale::migrate(conn)?;
+        profile_sync::migrate(conn)?;
         Ok(())
     }
 

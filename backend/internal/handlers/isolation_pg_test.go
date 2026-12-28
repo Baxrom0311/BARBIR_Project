@@ -92,9 +92,17 @@ var isoShopRoutes = []string{
 	"get /api/v1/web/shops/{shop_id}/suppliers",
 	"get /api/v1/web/shops/{shop_id}/suppliers/{id}",
 	"post /api/v1/web/shops/{shop_id}/suppliers/{id}/payments",
+	"post /api/v1/web/shops/{shop_id}/suppliers",
+	"put /api/v1/web/shops/{shop_id}/suppliers/{id}",
 	"get /api/v1/web/shops/{shop_id}/customers",
 	"get /api/v1/web/shops/{shop_id}/customers/{id}",
 	"post /api/v1/web/shops/{shop_id}/customers/{id}/payments",
+	"post /api/v1/web/shops/{shop_id}/customers",
+	"put /api/v1/web/shops/{shop_id}/customers/{id}",
+	"get /api/v1/web/shops/{shop_id}/settings",
+	"put /api/v1/web/shops/{shop_id}/settings",
+	"get /api/v1/web/shops/{shop_id}/quick-products",
+	"put /api/v1/web/shops/{shop_id}/quick-products",
 	"get /api/v1/web/shops/{shop_id}/shifts",
 	"get /api/v1/web/shops/{shop_id}/shifts/{id}",
 	"post /api/v1/web/shops/{shop_id}/shifts/{id}/accept",
@@ -323,6 +331,11 @@ func isoSeed(v *isoTenant, extra int) []models.OutboxEvent {
 		isoEv("e-cd", "customer_debt_tx", fmt.Sprintf(`{"id":"cd-1","customer_name":"Mijoz %s","tx_type":"debt","amount_uzs":%d,"payment_method":"cash","created_at":"2026-12-02T00:00:00Z"}`, m, v.debt)),
 		// clothing: same variant id AND barcode in every shop (the barcode is unique per shop only)
 		isoEv("e-var", "product_variant_upsert", `{"id":"var-1","product_id":"p-1","size":"M","color":"Rang `+m+`","barcode":"2000000000017","sale_price":null,"is_active":true,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}`),
+		// profile sync: the same customer / supplier ids in every shop, a shop-wide setting and a quick layout
+		isoEv("e-cu", "customer_upsert", `{"id":"cu-1","full_name":"Doimiy `+m+`","phone":"+998 90 111 22 33","notes":"Izoh `+m+`","updated_at":"2026-12-01T00:00:00Z"}`),
+		isoEv("e-su", "supplier_upsert", `{"id":"su-1","name":"Yetkazuvchi `+m+`","deadline_at":"2027-01-15","updated_at":"2026-12-01T00:00:00Z"}`),
+		isoEv("e-set", "shop_settings", `{"settings":{"store_name":"Dokon `+m+`","receipt_footer":"Rahmat `+m+`"},"updated_at":"2026-12-01T00:00:00Z"}`),
+		isoEv("e-qp", "quick_products", `{"groups":[{"id":"qg-1","name":"Bolim `+m+`","position":0,"items":["p-1"]}],"updated_at":"2026-12-01T00:00:00Z"}`),
 		isoEv("e-disc", "discount_rule_upsert", `{"id":"disc-1","name":"Chegirma `+m+`","percent":10,"starts_on":"2026-06-01","ends_on":"2026-08-31","scope":"all","is_active":true,"updated_at":"2026-12-01T00:00:00Z"}`),
 	}
 	for i := 1; i <= extra; i++ {
@@ -501,6 +514,8 @@ func isoBackofficeReads(shop string, ids map[string]string) []isoCase {
 		r("/suppliers/{id}", "/suppliers/"+ids["supplier"], true, nil),
 		r("/customers", "/customers", true, nil),
 		r("/customers/{id}", "/customers/"+ids["customer"], true, nil),
+		r("/settings", "/settings", true, nil),
+		r("/quick-products", "/quick-products", true, nil),
 		r("/shifts", "/shifts", true, nil),
 		r("/shifts/{id}", "/shifts/iso-sh1", true, nil),
 		r("/staff", "/staff", false, nil),
@@ -536,6 +551,12 @@ func isoBackofficeWrites(v *isoTenant, shop string, ids map[string]string) []iso
 		w("/suppliers/{id}/payments", "POST", "/suppliers/"+ids["supplier"]+"/payments", map[string]any{"amount_uzs": 1000}, http.StatusOK, true),
 		w("/customers/{id}/payments", "POST", "/customers/"+ids["customer"]+"/payments", map[string]any{"amount_uzs": 100, "payment_method": "cash"},
 			http.StatusOK, true),
+		w("/customers", "POST", "/customers", map[string]any{"name": "Yangi mijoz " + m, "phone": "90 555 66 77", "notes": "veb"}, http.StatusCreated, true),
+		w("/customers/{id}", "PUT", "/customers/"+ids["customer"], map[string]any{"name": "Mijoz " + m + " v2", "notes": "tahrir"}, http.StatusOK, true),
+		w("/suppliers", "POST", "/suppliers", map[string]any{"name": "Yangi taminotchi " + m, "deadline_at": "2027-02-01"}, http.StatusCreated, true),
+		w("/suppliers/{id}", "PUT", "/suppliers/"+ids["supplier"], map[string]any{"notes": "Izoh " + m, "deadline_at": ""}, http.StatusOK, true),
+		w("/settings", "PUT", "/settings", map[string]any{"settings": map[string]string{"receipt_address": "Manzil " + m, "store_phone": "+998 71 200 00 00"}}, http.StatusOK, true),
+		w("/quick-products", "PUT", "/quick-products", map[string]any{"groups": []map[string]any{{"name": "Veb " + m, "items": []string{"p-1"}}}}, http.StatusOK, true),
 		w("/staff", "POST", "/staff", map[string]any{"full_name": "Kassir2 " + m, "role": "kassir", "pin": "4821"}, http.StatusCreated, true),
 		// the shift was already taken over in the write phase above
 		w("/shifts/{id}/accept", "POST", "/shifts/iso-sh1/accept", map[string]any{"received_cash": 100, "accepted_by": "Egasi (veb)"},
@@ -688,7 +709,7 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 			body: models.SyncPushRequest{DeviceID: "kassa1-" + v.marker, Events: isoSeed(v, i)}})
 		var pr models.SyncPushResponse
 		_ = json.Unmarshal(rec.Body.Bytes(), &pr)
-		if rec.Code != http.StatusOK || len(pr.RejectedIDs) != 0 || len(pr.AcceptedIDs) != 15+i {
+		if rec.Code != http.StatusOK || len(pr.RejectedIDs) != 0 || len(pr.AcceptedIDs) != 19+i {
 			t.Fatalf("seed %s: %d %s", v.name, rec.Code, rec.Body)
 		}
 		expect(run("seed", v, isoCase{route: "post /api/v1/heartbeat", method: "POST", path: "/api/v1/heartbeat", hdr: kassa,

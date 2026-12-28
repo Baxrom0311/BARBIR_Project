@@ -65,6 +65,16 @@ type Product struct {
 	// Variants is read-only (GET /products, clothing module): the product's active size / colour variants, sorted
 	// by size then colour. Never read from a product_upsert payload (variants travel as product_variant_upsert).
 	Variants []ProductVariant `json:"variants,omitempty"`
+	// MXIK / PackageCode / VatPercent: optional tax codes for fiscal receipts (kassa table product_tax). On sync an
+	// absent key keeps the stored value; an invalid one is dropped (models.SanitizeProductTax). nil = never set.
+	MXIK        *string `json:"mxik,omitempty"`
+	PackageCode *string `json:"package_code,omitempty"`
+	VatPercent  *int64  `json:"vat_percent,omitempty"`
+}
+
+// Tax returns the product's tax fields.
+func (p Product) Tax() ProductTax {
+	return ProductTax{MXIK: p.MXIK, PackageCode: p.PackageCode, VatPercent: p.VatPercent}
 }
 
 // TracksStock reports whether sales move this product's stock (nil = true).

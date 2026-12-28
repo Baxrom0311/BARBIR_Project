@@ -652,6 +652,7 @@ pub(super) fn sale_in_tx(
 
                 let (cust_id, new_cust_debt) = if let Some((cid, old_phone, old_debt)) = existing_cust {
                     let next_debt = old_debt.saturating_add(pay.debt);
+                    let phone_learned = !clean_cust_phone.is_empty() && clean_cust_phone != old_phone;
                     let next_phone = if !clean_cust_phone.is_empty() {
                         clean_cust_phone.clone()
                     } else {
@@ -661,6 +662,15 @@ pub(super) fn sale_in_tx(
                         "UPDATE customers SET debt_uzs = ?1, phone = ?2, updated_at = ?3 WHERE id = ?4",
                         params![next_debt, next_phone, now, cid],
                     )?;
+                    if phone_learned {
+                        crate::db::profile_sync::enqueue_party_upsert(
+                            &tx,
+                            crate::db::profile_sync::Party::Customer,
+                            &cid,
+                            &["phone"],
+                            false,
+                        )?;
+                    }
                     (cid, next_debt)
                 } else {
                     let cid = new_id();
@@ -668,6 +678,13 @@ pub(super) fn sale_in_tx(
                         "INSERT INTO customers (id, full_name, phone, debt_uzs, notes, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, '', ?5, ?5)",
                         params![cid, clean_cust_name, clean_cust_phone, pay.debt, now],
+                    )?;
+                    crate::db::profile_sync::enqueue_party_upsert(
+                        &tx,
+                        crate::db::profile_sync::Party::Customer,
+                        &cid,
+                        crate::db::profile_sync::PARTY_ALL,
+                        true,
                     )?;
                     (cid, pay.debt)
                 };

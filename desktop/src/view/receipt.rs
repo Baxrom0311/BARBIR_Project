@@ -243,7 +243,7 @@ pub(crate) fn finish_sale_receipt(ui: &MainWindow, state: &mut AppState, sale: S
         .flatten()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "BARI BIZ!".to_string());
-    let store_phone = state.db.get_setting("owner_phone").ok().flatten().unwrap_or_default();
+    let store_phone = state.db.receipt_phone();
     populate_receipt_preview(ui, &store_name, &store_phone, &sale, state.db.kassa_no());
     state.last_printed_sale = Some(sale);
     state.last_printed_shift = None;
@@ -263,12 +263,7 @@ pub(crate) fn start_synchronized_receipt_print(
         .flatten()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "BARI BIZ!".to_string());
-    let store_phone = state
-        .db
-        .get_setting("owner_phone")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let store_phone = state.db.receipt_phone();
     let printer_name = state
         .db
         .get_setting("printer_name")
@@ -424,12 +419,7 @@ pub(crate) fn start_synchronized_shift_report_print(
         .flatten()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "BARI BIZ!".to_string());
-    let store_phone = state
-        .db
-        .get_setting("owner_phone")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let store_phone = state.db.receipt_phone();
     let printer_name = state
         .db
         .get_setting("printer_name")

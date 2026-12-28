@@ -61,6 +61,8 @@ var Tables = []Table{
 	{"price_lists", "id"},
 	{"product_prices", "product_id, price_list_id"},
 	{"customer_price_lists", "customer_id"},
+	{"shop_settings", "shop_id"},
+	{"quick_products", "shop_id"},
 	{"devices", "device_id"},
 	{"sync_events", "id"},
 	{"sync_log", "seq"},

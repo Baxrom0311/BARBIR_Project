@@ -615,6 +615,10 @@ fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Va
         "price_list_upsert" => crate::wholesale::apply_remote_list(conn, &ev.payload),
         "product_price_upsert" => crate::wholesale::apply_remote_price(conn, &ev.payload),
         "customer_price_list" => crate::wholesale::apply_remote_customer(conn, &ev.payload),
+        "customer_upsert" => super::profile_sync::apply_remote_party(conn, &ev.payload, super::profile_sync::Party::Customer),
+        "supplier_upsert" => super::profile_sync::apply_remote_party(conn, &ev.payload, super::profile_sync::Party::Supplier),
+        "shop_settings" => super::profile_sync::apply_remote_settings(conn, &ev.payload),
+        "quick_products" => super::profile_sync::apply_remote_quick(conn, &ev.payload),
         // shift_open / shift_close / cash_op are for the server and the phone; unknown types must never block the cursor.
         _ => Ok(RemoteOutcome::Ignored),
     }
@@ -762,6 +766,7 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
                     ],
                 )?;
                 crate::cafe::menu::apply_remote_track_stock(conn, payload, &id)?;
+                super::profile_sync::apply_remote_tax(conn, payload, &id, &mut warnings)?;
             }
             Ok(RemoteOutcome::Applied { catalog_changed: true, warnings })
         }
@@ -799,6 +804,7 @@ fn apply_product(conn: &Connection, payload: &Value) -> DbResult<RemoteOutcome> 
                 ],
             )?;
             crate::cafe::menu::apply_remote_track_stock(conn, payload, &id)?;
+            super::profile_sync::apply_remote_tax(conn, payload, &id, &mut warnings)?;
             Ok(RemoteOutcome::Applied { catalog_changed: true, warnings })
         }
     }
