@@ -114,6 +114,7 @@ var alertsSQL string
 
 //go:embed migrations/034_business_modules.sql
 var businessModulesSQL string
+
 //go:embed migrations/035_device_codes.sql
 var deviceCodesSQL string
 
