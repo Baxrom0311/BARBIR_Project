@@ -82,17 +82,21 @@ func (a *API) handleRoot(w http.ResponseWriter, r *http.Request) {
 
 // pairingToken is the sync token handed to a phone: the caller's per-shop token, or the legacy one for "default".
 // A non-default shop NEVER receives the global SYNC_TOKEN (that would make the phone the default shop): when the
-// per-shop token cannot be minted (licensing not configured) the result is "" and the caller answers 503.
+// per-shop token cannot be minted (licensing not configured) the result is "" and the caller answers 503. No
+// shop at all (missing context) never falls back to the global token either.
 func (a *API) pairingToken(shop string) string {
-	if shop != "" && shop != db.DefaultShop {
-		return a.License.MintSyncToken(shop)
+	switch shop {
+	case "":
+		return ""
+	case db.DefaultShop:
+		return a.SyncToken
 	}
-	return a.SyncToken
+	return a.License.MintSyncToken(shop)
 }
 
 // pairingUnavailable reports a shop that has no usable pairing token (see pairingToken).
 func (a *API) pairingUnavailable(shop string) bool {
-	return shop != "" && shop != db.DefaultShop && a.pairingToken(shop) == ""
+	return shop != db.DefaultShop && a.pairingToken(shop) == ""
 }
 
 func (a *API) buildPairingPayload(r *http.Request, shop string) PairingPayload {

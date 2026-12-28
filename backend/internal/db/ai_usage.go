@@ -24,6 +24,9 @@ func AIMonth(t time.Time) time.Time {
 }
 
 func (s *Store) AIScansUsed(ctx context.Context, m time.Time) (int, error) {
+	if err := requireShop(ctx); err != nil {
+		return 0, err
+	}
 	var n int
 	err := s.pool.QueryRow(ctx, `SELECT scans FROM ai_usage WHERE shop_id = $1 AND month = $2::date`,
 		ShopFrom(ctx), AIMonth(m).Format("2006-01-02")).Scan(&n)
@@ -34,6 +37,9 @@ func (s *Store) AIScansUsed(ctx context.Context, m time.Time) (int, error) {
 }
 
 func (s *Store) AIRecordScan(ctx context.Context, m time.Time, promptTokens, completionTokens int64) (int, error) {
+	if err := requireShop(ctx); err != nil {
+		return 0, err
+	}
 	var n int
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO ai_usage (shop_id, month, scans, prompt_tokens, completion_tokens)

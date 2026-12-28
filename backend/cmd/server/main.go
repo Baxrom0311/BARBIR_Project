@@ -37,7 +37,7 @@ func main() {
 	if cfg.DatabaseURL != "" {
 		// PostgreSQL is configured: never silently fall back to the local JSON store (that would split the
 		// data across two databases). Retry with backoff, then fail hard so the supervisor restarts us.
-		pgStore, err := connectWithRetry(ctx, cfg.DatabaseURL)
+		pgStore, err := connectWithRetry(ctx, cfg.DatabaseURL, poolOptions(cfg))
 		if err != nil {
 			log.Fatalf("PostgreSQL ulanmadi (DATABASE_URL berilgan, lokal rejimga o'tilmaydi): %v", err)
 		}
@@ -67,6 +67,7 @@ func main() {
 	if err != nil {
 		log.Printf("Telegram bot xatosi (server bot'siz davom etadi): %v", err)
 	} else {
+		bot.SetShop(cfg.TelegramShopID)
 		bot.Start()
 		defer bot.Stop()
 	}
@@ -161,13 +162,25 @@ func main() {
 	_ = srv.Shutdown(shutdownCtx)
 }
 
+// poolOptions maps DB_QUERY_TIMEOUT / DB_STATEMENT_TIMEOUT onto the pool ("0" in the env disables a bound).
+func poolOptions(cfg config.Config) db.PoolOptions {
+	opts := db.PoolOptions{QueryTimeout: cfg.DBQueryTimeout, StatementTimeout: cfg.DBStatementTimeout}
+	if opts.QueryTimeout == 0 {
+		opts.QueryTimeout = -1
+	}
+	if opts.StatementTimeout == 0 {
+		opts.StatementTimeout = -1
+	}
+	return opts
+}
+
 // connectWithRetry tries to reach PostgreSQL with exponential backoff (1s, 2s, 4s, ... capped at 15s).
-func connectWithRetry(ctx context.Context, url string) (*db.Store, error) {
+func connectWithRetry(ctx context.Context, url string, opts db.PoolOptions) (*db.Store, error) {
 	const attempts = 8
 	delay := time.Second
 	var lastErr error
 	for i := 1; i <= attempts; i++ {
-		st, err := db.Connect(ctx, url)
+		st, err := db.ConnectOpts(ctx, url, opts)
 		if err == nil {
 			return st, nil
 		}

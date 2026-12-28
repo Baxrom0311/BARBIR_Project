@@ -132,6 +132,9 @@ const cursorNoTime = "-"
 var ErrInvalidShiftCursor = errors.New("invalid_cursor")
 
 func (s *Store) ListShifts(ctx context.Context, f ShiftFilter) ([]models.ShiftView, string, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, "", err
+	}
 	if f.Limit < 1 {
 		f.Limit = 50
 	}
@@ -220,6 +223,9 @@ func (s *Store) ListShifts(ctx context.Context, f ShiftFilter) ([]models.ShiftVi
 }
 
 func (s *Store) ShiftSummary(ctx context.Context, now time.Time) (models.ShiftSummary, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.ShiftSummary{}, err
+	}
 	out := models.ShiftSummary{BigDiffThreshold: BigDiffThreshold}
 	err := s.pool.QueryRow(ctx, `
 		SELECT
@@ -233,6 +239,9 @@ func (s *Store) ShiftSummary(ctx context.Context, now time.Time) (models.ShiftSu
 }
 
 func (s *Store) GetShift(ctx context.Context, id string, now time.Time) (*models.ShiftView, []models.CashOp, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, nil, err
+	}
 	shop := ShopFrom(ctx)
 	v, err := scanShiftView(s.pool.QueryRow(ctx, `SELECT `+shiftCols+` FROM shifts WHERE shop_id = $1 AND id = $2`, shop, id), now)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -266,6 +275,9 @@ func (s *Store) AcceptShift(ctx context.Context, id string, receivedCash int64, 
 }
 
 func (s *Store) acceptShift(ctx context.Context, id string, receivedCash int64, acceptedBy string, now time.Time) (*models.ShiftView, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	if receivedCash < 0 {
 		return nil, ErrInvalidAmount
 	}

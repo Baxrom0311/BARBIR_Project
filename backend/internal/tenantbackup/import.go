@@ -32,6 +32,10 @@ func Import(ctx context.Context, pool *pgxpool.Pool, r io.Reader, targetShop str
 		return read, inserted, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// A restore is one long transaction of big batches: lift the pool's session timeouts for it only.
+	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout', '0', true), set_config('idle_in_transaction_session_timeout', '0', true)`); err != nil {
+		return read, inserted, err
+	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('sync_log:' || $1))`, targetShop); err != nil {
 		return read, inserted, err
 	}

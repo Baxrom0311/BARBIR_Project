@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"strconv"
@@ -19,7 +20,7 @@ func TestPostgresSyncSemantics(t *testing.T) {
 	if url == "" {
 		t.Skip("BARIBR_TEST_DATABASE_URL not set")
 	}
-	ctx := context.Background()
+	ctx := WithShop(context.Background(), DefaultShop)
 	st, err := Connect(ctx, url)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +82,8 @@ func pgTestStore(t *testing.T) (*Store, context.Context) {
 	if _, err := st.pool.Exec(ctx, `TRUNCATE sale_items, sales, products, sync_events, stock_intakes, shifts, stock_writeoffs, inventory_audit_items, inventory_audits, crash_reports, sync_log, devices, stock_adjustments, customers, customer_debt_txs, suppliers, supplier_txs, pending_stock_moves, pending_handover_accepts`); err != nil {
 		t.Fatal(err)
 	}
-	return st, ctx
+	// Shop-scoped Store calls fail closed without a shop: tests that do not name one act as the original shop.
+	return st, WithShop(ctx, DefaultShop)
 }
 
 func shopPush(t *testing.T, st *Store, ctx context.Context, shop, label string, stock int) {
@@ -126,7 +128,6 @@ func TestPostgresTenantIsolation(t *testing.T) {
 		if len(ps) != 1 || ps[0].Name != c.label+" Cola" || ps[0].StockQty != c.stock {
 			t.Fatalf("%s products: %+v", c.shop, ps)
 		}
-		// unscoped ctx == default shop
 		mv, err := st.ListMovements(WithShop(ctx, c.shop), 50)
 		if err != nil {
 			t.Fatal(err)
@@ -156,7 +157,11 @@ func TestPostgresTenantIsolation(t *testing.T) {
 		}
 	}
 	if db, _ := st.GetDebtSummary(ctx); db.SupplierDebtUZS != 4000 {
-		t.Fatalf("unscoped ctx must be the default shop: %+v", db)
+		t.Fatalf("explicit default shop: %+v", db)
+	}
+	// No shop in the context: fail closed, never the default shop.
+	if _, err := st.GetDebtSummary(context.Background()); !errors.Is(err, ErrShopContextMissing) {
+		t.Fatalf("unscoped ctx must fail with ErrShopContextMissing, got %v", err)
 	}
 
 	// Low stock is per shop.

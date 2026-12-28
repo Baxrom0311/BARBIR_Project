@@ -186,7 +186,8 @@ func TestPostgresAnalyticsPerformance(t *testing.T) {
 		`ANALYZE sales`, `ANALYZE sale_items`, `ANALYZE products`, `ANALYZE stock_intakes`,
 	}
 	for _, q := range stmts {
-		if _, err := st.pool.Exec(ctx, q); err != nil {
+		// bulk seeding: the raw pool, without the Store's per-query client deadline
+		if _, err := st.Pool().Exec(ctx, q); err != nil {
 			t.Fatalf("%v\n%s", err, q)
 		}
 	}

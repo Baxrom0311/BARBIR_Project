@@ -27,6 +27,9 @@ const maxKassaNo = 999
 
 // SaveHeartbeat upserts the device's heartbeat row.
 func (s *Store) SaveHeartbeat(ctx context.Context, deviceID string, hb models.DeviceHeartbeat) error {
+	if err := requireShop(ctx); err != nil {
+		return err
+	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO device_heartbeats (shop_id, device_id, last_seen, version, pending, failed, last_backup_at, quick_check_ok, kassa_no)
 		VALUES ($1, $2, NOW(), $3, $4, $5, $6, $7, $8)
@@ -39,6 +42,9 @@ func (s *Store) SaveHeartbeat(ctx context.Context, deviceID string, hb models.De
 
 // ListHeartbeats returns the shop's heartbeats keyed by device id.
 func (s *Store) ListHeartbeats(ctx context.Context) (map[string]models.DeviceHeartbeat, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT device_id, last_seen, version, pending, failed, last_backup_at, quick_check_ok, kassa_no
 		FROM device_heartbeats WHERE shop_id = $1
@@ -74,6 +80,9 @@ func (s *Store) AssignKassaNo(ctx context.Context, deviceID string, preferred in
 }
 
 func (s *Store) assignKassaNo(ctx context.Context, deviceID string, preferred int) (models.KassaAssign, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.KassaAssign{}, err
+	}
 	var out models.KassaAssign
 	if preferred < 1 || preferred > maxKassaNo {
 		preferred = 0

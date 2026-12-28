@@ -81,7 +81,7 @@ func todayRangeISO() (string, string) {
 }
 
 type Store struct {
-	pool *pgxpool.Pool
+	pool *timedPool
 }
 
 type SyncEffects struct {
@@ -102,18 +102,19 @@ type SyncEffects struct {
 	logPayload []byte
 }
 
-// Connect opens a production-tuned PostgreSQL connection pool and applies idempotent migrations.
+// Connect opens a production-tuned PostgreSQL connection pool (default PoolOptions) and applies idempotent
+// migrations.
 func Connect(ctx context.Context, databaseURL string) (*Store, error) {
+	return ConnectOpts(ctx, databaseURL, PoolOptions{})
+}
+
+// ConnectOpts is Connect with explicit pool limits and query / statement timeouts.
+func ConnectOpts(ctx context.Context, databaseURL string, opts PoolOptions) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("pgxpool.ParseConfig: %w", err)
 	}
-	cfg.MaxConns = 25
-	cfg.MinConns = 4
-	cfg.MaxConnLifetime = 30 * time.Minute
-	cfg.MaxConnIdleTime = 5 * time.Minute
-	cfg.HealthCheckPeriod = 30 * time.Second
-	cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+	applyPoolOptions(cfg, opts)
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -133,7 +134,7 @@ func Connect(ctx context.Context, databaseURL string) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("backfill tenant state: %w", err)
 	}
-	return &Store{pool: pool}, nil
+	return &Store{pool: &timedPool{Pool: pool, timeout: opts.queryTimeout()}}, nil
 }
 
 func (s *Store) Close() {
@@ -212,6 +213,9 @@ func (s *Store) ProcessSyncBatch(ctx context.Context, deviceID string, events []
 }
 
 func (s *Store) processSyncBatch(ctx context.Context, deviceID string, events []models.OutboxEvent) (*SyncEffects, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	effects := &SyncEffects{
 		AcceptedIDs: make([]string, 0, len(events)),
 	}
@@ -840,6 +844,9 @@ ON CONFLICT (shop_id, id) DO NOTHING
 
 // GetTodaySummary uses index-friendly range scan on created_at aligned to Asia/Tashkent (UTC+5).
 func (s *Store) GetTodaySummary(ctx context.Context) (models.TodaySummary, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.TodaySummary{}, err
+	}
 	startISO, endISO := todayRangeISO()
 	var out models.TodaySummary
 	err := s.pool.QueryRow(ctx, `
@@ -869,6 +876,9 @@ func (s *Store) ListProducts(ctx context.Context, query string, limit int) ([]mo
 // ListProductsPage is ListProducts with keyset paging: ordered by (name, id), only rows strictly after
 // (afterName, afterID) when afterID is not empty (the cursor of the previous page's last row).
 func (s *Store) ListProductsPage(ctx context.Context, query string, limit int, afterName, afterID string) ([]models.Product, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 500
 	}
@@ -917,6 +927,9 @@ LIMIT $2
 }
 
 func (s *Store) GetLowStockProducts(ctx context.Context) ([]models.Product, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, barcode, pack_qty, stock_qty, min_stock_qty, cost_price, sale_price, is_weighed
 		FROM products
@@ -944,6 +957,9 @@ LIMIT 25
 // GetDebtSummary reports what is still owed: the positive running balances of the supplier / customer ledgers,
 // which already net out repayments (projected from supplier_tx / customer_debt_tx, see projectLedger).
 func (s *Store) GetDebtSummary(ctx context.Context) (models.DebtSummary, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.DebtSummary{}, err
+	}
 	var out models.DebtSummary
 	err := s.pool.QueryRow(ctx, `
 		SELECT
@@ -954,6 +970,9 @@ func (s *Store) GetDebtSummary(ctx context.Context) (models.DebtSummary, error) 
 }
 
 func (s *Store) GetServerStats(ctx context.Context) (models.ServerStats, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.ServerStats{}, err
+	}
 	var st models.ServerStats
 	st.Engine = "postgresql"
 	err := s.pool.QueryRow(ctx, `
@@ -966,6 +985,9 @@ func (s *Store) GetServerStats(ctx context.Context) (models.ServerStats, error) 
 }
 
 func (s *Store) ListMovements(ctx context.Context, limit int) ([]models.WarehouseMovement, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 50
 	}
@@ -1020,6 +1042,9 @@ func (s *Store) ListMovements(ctx context.Context, limit int) ([]models.Warehous
 }
 
 func (s *Store) SaveCrashReport(ctx context.Context, report models.CrashReport) (bool, error) {
+	if err := requireShop(ctx); err != nil {
+		return false, err
+	}
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO crash_reports (
 			id, device_id, store_name, app_version, os_info, level,
@@ -1035,6 +1060,9 @@ ON CONFLICT (shop_id, id) DO NOTHING
 }
 
 func (s *Store) ListCrashReports(ctx context.Context, limit int) ([]models.CrashReport, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 50
 	}
@@ -1078,6 +1106,9 @@ func (s *Store) PullEvents(ctx context.Context, deviceID string, cursor int64, l
 
 // PullEventsOpts is PullEvents; includeSelf=true also returns the caller's own device events (restore flows).
 func (s *Store) PullEventsOpts(ctx context.Context, deviceID string, cursor int64, limit int, includeSelf bool) (*models.PullResponse, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	limit = clampPullLimit(limit)
 	rows, err := s.pool.Query(ctx, `
 		SELECT seq, event_id, device_id, event_type, entity_id, payload::text, created_at
@@ -1126,6 +1157,9 @@ func (s *Store) TouchDevice(ctx context.Context, d models.Device) error {
 }
 
 func (s *Store) touchDevice(ctx context.Context, d models.Device) error {
+	if err := requireShop(ctx); err != nil {
+		return err
+	}
 	shop := ShopFrom(ctx)
 	// Fast path (no lock): a known device only gets written when its last_seen is stale or its data changed.
 	var known bool
@@ -1195,6 +1229,9 @@ func (s *Store) touchDevice(ctx context.Context, d models.Device) error {
 }
 
 func (s *Store) ListDevices(ctx context.Context) ([]models.Device, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.device_id, d.kassa_no, COALESCE(d.app_version, ''),
 		       COALESCE(to_char(d.first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),

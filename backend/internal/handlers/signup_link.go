@@ -358,7 +358,7 @@ func (a *API) handleAuthSignup(w http.ResponseWriter, r *http.Request) {
 // handleLinkOffer (auth: shop Bearer token) creates a single-use 45 s code for the caller's shop.
 func (a *API) handleLinkOffer(w http.ResponseWriter, r *http.Request) {
 	shop := db.ShopFrom(r.Context())
-	if shop == db.DefaultShop {
+	if shop == "" || shop == db.DefaultShop { // no shop never stands in for one
 		authErr(w, http.StatusBadRequest, "shop_not_supported")
 		return
 	}

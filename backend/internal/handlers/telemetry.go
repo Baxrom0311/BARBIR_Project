@@ -104,7 +104,7 @@ func (a *API) handleTelemetryCrash(w http.ResponseWriter, r *http.Request) {
 			stored++
 			log.Printf("[TELEMETRY][%s] device=%s v=%s title=%q msg=%q",
 				strings.ToUpper(rep.Level), rep.DeviceID, rep.AppVersion, rep.Title, rep.Message)
-			if a.Bot != nil && db.ShopFrom(ctx) == db.DefaultShop && (strings.EqualFold(rep.Level, "crash") || strings.EqualFold(rep.Level, "error")) {
+			if a.Bot != nil && db.ShopFrom(ctx) == a.Bot.Shop() && (strings.EqualFold(rep.Level, "crash") || strings.EqualFold(rep.Level, "error")) {
 				go a.Bot.NotifyCrashReport(rep)
 			}
 		}

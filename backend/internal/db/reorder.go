@@ -93,6 +93,9 @@ func SortForecast(items []ForecastItem) {
 
 // ReorderCandidates lists active products with min_qty > 0 and stock_qty <= min_qty, emptiest first.
 func (s *Store) ReorderCandidates(ctx context.Context) ([]ReorderItem, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, barcode, pack_qty, stock_qty, min_qty, max_qty
 		FROM products
@@ -117,6 +120,9 @@ func (s *Store) ReorderCandidates(ctx context.Context) ([]ReorderItem, error) {
 
 // SalesVelocity returns every active product with its net quantity sold over the last days (refunds subtract).
 func (s *Store) SalesVelocity(ctx context.Context, days int, now time.Time) ([]ForecastItem, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	since := now.Add(-time.Duration(days) * 24 * time.Hour)
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.id, p.name, p.barcode, p.stock_qty, COALESCE(x.sold, 0)
@@ -153,6 +159,9 @@ func (s *Store) SalesVelocity(ctx context.Context, days int, now time.Time) ([]F
 
 // DeadStockCount counts active products with stock but no sale in the last days.
 func (s *Store) DeadStockCount(ctx context.Context, days int, now time.Time) (int, error) {
+	if err := requireShop(ctx); err != nil {
+		return 0, err
+	}
 	since := now.Add(-time.Duration(days) * 24 * time.Hour)
 	var n int
 	err := s.pool.QueryRow(ctx, `

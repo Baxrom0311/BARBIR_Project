@@ -49,7 +49,7 @@ type Restorer interface {
 }
 
 // Pool exposes the connection pool to the backup / restore tooling.
-func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+func (s *Store) Pool() *pgxpool.Pool { return s.pool.Pool }
 
 type snapCursor struct {
 	O  int    `json:"o"`
@@ -165,6 +165,9 @@ var snapshotSQL = map[string]string{
 
 // Snapshot implements Restorer.
 func (s *Store) Snapshot(ctx context.Context, section string, kassaNo int, cursor string, limit int) (*SnapshotPage, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	q, ok := snapshotSQL[section]
 	if !ok {
 		return nil, ErrInvalidSection

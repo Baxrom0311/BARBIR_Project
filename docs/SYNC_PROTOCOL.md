@@ -9,6 +9,18 @@ Each kassa keeps a local **SQLite** copy and an outbox, so selling never needs i
 - Every sync call sends `Authorization: Bearer <sync_token>` and `X-Device-ID: <device id>`.
   The token is either a per-device session token `bd1.*` (revocable, preferred) or the legacy stateless `bz1.*`; a revoked session answers `401 session_revoked`, a revoked/blocked shop `403 shop_revoked` (see `API.md`, "Sessions and tokens"). Push is limited to 120 requests/min per shop (`429`, honour `Retry-After`).
   The legacy global `SYNC_TOKEN` maps to shop `default`.
+- Shop context fails closed. The server never falls back to `default` when a request or job carries no shop:
+  every shop-scoped store call without one is refused (`ErrShopContextMissing`, nothing is read or written), a
+  token that resolves to no shop answers `401 {"error":"shop_context_missing"}`, a handler that reaches the store
+  without a shop answers `500 {"error":"shop_context_missing"}`. The original shop keeps working because the
+  global `SYNC_TOKEN` is resolved **explicitly** to `default` in `resolveToken`; the localhost-only `/pair` page also
+  names `default` explicitly. The Telegram bot (commands, alerts, digest) and heartbeat alerts run scoped to
+  `TELEGRAM_SHOP_ID` (default `default`). JSON-file mode (no `DATABASE_URL`) stays a single-shop store that ignores
+  the shop id.
+- Every PostgreSQL call made by the store has a client deadline (`DB_QUERY_TIMEOUT`, Go duration, default `10s`,
+  `0` disables) and every pooled session a server-side `statement_timeout` (`DB_STATEMENT_TIMEOUT`, default `30s`,
+  `0` disables) and `idle_in_transaction_session_timeout = 60s`. Migrations and tenant restores lift both for their
+  own session / transaction. A `statement_timeout` in `DATABASE_URL` wins over the default.
 - Phones get the shop's `sync_url` + `sync_token` by scanning the QR shown by the desktop
   (`baribiz://pair?url=&token=&store=`, see existing pairing code); the token must be the shop token, not the legacy one.
 

@@ -212,6 +212,12 @@ func (a *API) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
+		// Fail closed: a token that resolves to no shop never falls through to any shop's data (the original
+		// shop is reached only by the global SYNC_TOKEN, which resolveToken maps to db.DefaultShop explicitly).
+		if shop == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "shop_context_missing"})
+			return
+		}
 		if a.shopBlocked(shop) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "shop_revoked"})
 			return
