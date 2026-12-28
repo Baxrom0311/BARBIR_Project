@@ -33,12 +33,12 @@ func (a *API) registerBillingRoutes(handle func(string, func(http.ResponseWriter
 	handle("POST /api/v1/web/shops/{shop_id}/billing/invoices", a.webAuth(a.handleWebBillingCreateInvoice))
 	handle("GET /api/v1/web/shops/{shop_id}/billing/invoices/{id}/pay-links", a.webAuth(a.handleWebBillingPayLinks))
 
-	handle("GET /api/v1/admin/billing/subscriptions", a.requireAdminToken(a.handleAdminBillingSubscriptions))
-	handle("GET /api/v1/admin/billing/invoices", a.requireAdminToken(a.handleAdminBillingInvoices))
-	handle("POST /api/v1/admin/billing/invoices/{id}/mark-paid", a.requireAdminToken(a.handleAdminBillingMarkPaid))
-	handle("POST /api/v1/admin/billing/shops/{shop}/invoices", a.requireAdminToken(a.adminShopScope(a.handleAdminBillingCreateInvoice)))
-	handle("POST /api/v1/admin/billing/shops/{shop}/trial", a.requireAdminToken(a.adminShopScope(a.handleAdminBillingTrial)))
-	handle("POST /api/v1/admin/billing/shops/{shop}/plan", a.requireAdminToken(a.adminShopScope(a.handleAdminBillingPlan)))
+	handle("GET /api/v1/admin/billing/subscriptions", a.adminGate(db.AdminRoleReadonly, "", false, a.handleAdminBillingSubscriptions))
+	handle("GET /api/v1/admin/billing/invoices", a.adminGate(db.AdminRoleReadonly, "", false, a.handleAdminBillingInvoices))
+	handle("POST /api/v1/admin/billing/invoices/{id}/mark-paid", a.adminGate(db.AdminRoleOwner, "billing.mark_paid", false, a.handleAdminBillingMarkPaid))
+	handle("POST /api/v1/admin/billing/shops/{shop}/invoices", a.adminGate(db.AdminRoleSupport, "billing.create_invoice", false, a.adminShopScope(a.handleAdminBillingCreateInvoice)))
+	handle("POST /api/v1/admin/billing/shops/{shop}/trial", a.adminGate(db.AdminRoleSupport, "billing.extend_trial", false, a.adminShopScope(a.handleAdminBillingTrial)))
+	handle("POST /api/v1/admin/billing/shops/{shop}/plan", a.adminGate(db.AdminRoleOwner, "billing.change_plan", false, a.adminShopScope(a.handleAdminBillingPlan)))
 
 	handle("POST /api/v1/billing/payme", a.handlePaymeWebhook)
 	handle("POST /api/v1/billing/click/prepare", a.handleClickPrepare)
