@@ -14,7 +14,8 @@ import ProductEdit from '../pages/kabinet/ProductEdit.vue'
 import Staff from '../pages/kabinet/Staff.vue'
 import Subscription from '../pages/kabinet/Subscription.vue'
 
-const S = ' '
+const S = '\u00a0'
+const Root = defineComponent({ render: () => h(RouterView) })
 
 function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
