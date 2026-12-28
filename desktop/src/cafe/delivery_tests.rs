@@ -503,7 +503,9 @@ fn status_syncs_to_the_other_kassa_and_back() {
     assert_eq!(status_of(&a, &s1.id), (ST_DELIVERED.to_string(), "Ali".to_string()));
     let shift = a.get_open_shift().unwrap().unwrap();
     let sum = a.delivery_shift_summary(&shift.id).unwrap();
-    assert_eq!((sum[0].courier.as_str(), sum[0].cod_handed, sum[0].cod_pending), ("Ali", 60_000, 0));
+    // s2 has no courier yet (its row sorts first): look Ali's row up by name
+    let ali = sum.iter().find(|c| c.courier == "Ali").cloned().unwrap_or_default();
+    assert_eq!((ali.courier.as_str(), ali.cod_handed, ali.cod_pending), ("Ali", 60_000, 0));
     assert!(status_events(&a).iter().all(|e| e["status"] != ST_DELIVERED), "applied events are never queued again");
 
     // a late, older "on the way" cannot reopen a delivered order
