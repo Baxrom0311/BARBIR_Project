@@ -784,6 +784,29 @@ mod tests {
     }
 
     #[test]
+    fn a_bound_cart_whose_order_was_closed_elsewhere_is_rebuilt_not_reopened() {
+        let db = Database::open_in_memory().unwrap();
+        let t = db.cafe_table_upsert(&CafeTableInput { label: "5".into(), seats: 4, ..Default::default() }).unwrap();
+        let tea = product(&db, "Choy", "4780000003011");
+        let (b, conflict) = save_cart(&db, "Ali", Binding::new(0, &t.id, &t.label), &[cl(&tea, 2)]).expect("save");
+        assert!(!conflict);
+        let order_id = b.order_id.clone().expect("order opened");
+        // the last split receipt paid it (or it was merged into another table)
+        db.cafe_open_order_mark_paid(&order_id).unwrap();
+        // a save of the stale cart writes nothing: no new order with the already paid teas
+        let (b2, conflict) = save_cart(&db, "Ali", b.clone(), &[cl(&tea, 2)]).expect("save");
+        assert!(conflict);
+        assert!(db.cafe_open_order_for_table(&t.id).unwrap().is_none());
+        // rebuilt: only the cashier's unsaved addition stays, the table is chosen but has no order
+        let r = reconcile_cart(&db, &b2, &[cl(&tea, 3)]).expect("reconcile").expect("rebuilt");
+        assert_eq!(r.binding.order_id, None);
+        assert_eq!(r.cart.iter().map(|l| l.qty).collect::<Vec<_>>(), vec![1]);
+        assert!(r.changed);
+        let r = reconcile_cart(&db, &b2, &[cl(&tea, 2)]).expect("reconcile").expect("rebuilt");
+        assert!(r.cart.is_empty(), "nothing new: the paid cart empties");
+    }
+
+    #[test]
     fn split_part_slot_follows_closed_slots_and_is_inert_when_unset() {
         forget_all();
         assert_eq!(part_slot(), None);
