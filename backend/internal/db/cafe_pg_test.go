@@ -355,6 +355,35 @@ func TestPostgresCafeDeliveryStatus(t *testing.T) {
 	if err := st.pool.QueryRow(ctx, `SELECT delivery_status FROM cafe_orders WHERE id = 'pdto1'`).Scan(&status); err != nil || status != "" {
 		t.Fatalf("takeaway status = %q %v", status, err)
 	}
+	// the same two events in opposite orders on two orders end in the same state (order-independent merge)
+	if _, err := st.pool.Exec(ctx, `DELETE FROM sales WHERE id IN ('pds3','pds4')`); err != nil {
+		t.Fatal(err)
+	}
+	dlv := func(id, sale string) models.OutboxEvent {
+		return deliveryStatusEv(id, sale, "delivered", "Ali", "2026-12-28T10:00:00Z")
+	}
+	way := func(id, sale string) models.OutboxEvent {
+		return deliveryStatusEv(id, sale, "on_way", "Vali", "2026-12-28T11:00:00Z")
+	}
+	if _, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		ev("pdss4", "sale", cafeSale("pds3", "pdsh", 1000, "", deliveryOrder("pdso3", "pds3", 4, 0, "paid"))),
+		ev("pdss5", "sale", cafeSale("pds4", "pdsh", 1000, "", deliveryOrder("pdso4", "pds4", 5, 0, "paid"))),
+		dlv("pdo1", "pds3"), way("pdo2", "pds3"),
+		way("pdo3", "pds4"), dlv("pdo4", "pds4"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"pdso3", "pdso4"} {
+		if err := st.pool.QueryRow(ctx, `SELECT delivery_status, delivery_courier FROM cafe_orders WHERE id = $1`, id).Scan(&status, &courier); err != nil {
+			t.Fatal(err)
+		}
+		if status != "delivered" || courier != "Ali" {
+			t.Fatalf("%s = %s %s (order-independent merge)", id, status, courier)
+		}
+	}
+	if _, err := st.pool.Exec(ctx, `DELETE FROM cafe_orders WHERE id IN ('pdso3','pdso4')`); err != nil {
+		t.Fatal(err)
+	}
 	// /kuryer: the cancelled order is left out, the delivered COD order's cash is handed over
 	rep, err := st.CafeCourierReport(ctx, todayTashkent(), todayTashkent())
 	if err != nil {

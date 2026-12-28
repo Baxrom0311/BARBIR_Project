@@ -197,19 +197,19 @@ func (l *LocalStore) setCafeKitchenStatusLocked(ks models.CafeKitchenStatus) boo
 // DeliveryStatusWins). delivered_at is set when the order becomes delivered (a later cancel keeps it). It reports
 // false when the order is unknown / not a delivery or the stored status wins.
 func setCafeDeliveryStatus(ctx context.Context, tx pgx.Tx, shop string, ds models.CafeDeliveryStatus) (bool, error) {
-	var cur string
+	var cur, curCourier string
 	var curAt *time.Time
 	err := tx.QueryRow(ctx, `
-		SELECT delivery_status, delivery_status_at FROM cafe_orders
+		SELECT delivery_status, delivery_courier, delivery_status_at FROM cafe_orders
 		WHERE shop_id = $1 AND sale_id = $2 AND delivery IS NOT NULL FOR UPDATE
-	`, shop, ds.SaleID).Scan(&cur, &curAt)
+	`, shop, ds.SaleID).Scan(&cur, &curCourier, &curAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if !models.DeliveryStatusWins(cur, curAt, ds.Status, ds.UpdatedAt) {
+	if !models.DeliveryStatusWins(cur, curCourier, curAt, ds.Status, ds.Courier, ds.UpdatedAt) {
 		return false, nil
 	}
 	_, err = tx.Exec(ctx, `
@@ -236,7 +236,7 @@ func (l *LocalStore) setCafeDeliveryStatusLocked(ds models.CafeDeliveryStatus) b
 	if t, err := time.Parse(time.RFC3339Nano, c.DeliveryStatusAt); err == nil {
 		curAt = &t
 	}
-	if !models.DeliveryStatusWins(c.DeliveryStatus, curAt, ds.Status, ds.UpdatedAt) {
+	if !models.DeliveryStatusWins(c.DeliveryStatus, c.DeliveryCourier, curAt, ds.Status, ds.Courier, ds.UpdatedAt) {
 		return false
 	}
 	cp := *c

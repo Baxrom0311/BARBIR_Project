@@ -313,24 +313,69 @@ func TestDeliveryStatusWins(t *testing.T) {
 	t1 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 	t2 := t1.Add(5 * time.Minute)
 	cases := []struct {
-		cur   string
-		curAt *time.Time
-		next  string
-		at    time.Time
-		want  bool
+		cur, curCourier   string
+		curAt             *time.Time
+		next, nextCourier string
+		at                time.Time
+		want              bool
 	}{
-		{"", nil, DeliveryOnWay, t1, true},
-		{DeliveryOnWay, &t1, DeliveryOnWay, t2, true},
-		{DeliveryOnWay, &t2, DeliveryOnWay, t1, false},
-		{DeliveryOnWay, &t1, DeliveryOnWay, t1, true},
-		{DeliveryDelivered, &t1, DeliveryOnWay, t2, false},
-		{DeliveryDelivered, &t2, DeliveryCancelled, t1, true},
-		{DeliveryCancelled, &t1, DeliveryDelivered, t2, false},
+		{"", "", nil, DeliveryOnWay, "Ali", t1, true},
+		{DeliveryOnWay, "Ali", &t1, DeliveryOnWay, "Vali", t2, true},
+		{DeliveryOnWay, "Ali", &t2, DeliveryOnWay, "Vali", t1, false},
+		{DeliveryOnWay, "Ali", &t1, DeliveryOnWay, "Ali", t1, true},  // idempotent replay
+		{DeliveryOnWay, "Ali", &t1, DeliveryOnWay, "Vali", t1, true}, // equal stamp: greater courier
+		{DeliveryOnWay, "Vali", &t1, DeliveryOnWay, "Ali", t1, false},
+		{DeliveryDelivered, "Ali", &t1, DeliveryOnWay, "Vali", t2, false},
+		{DeliveryOnWay, "Vali", &t2, DeliveryDelivered, "Ali", t1, true}, // delivered beats open, even older
+		{DeliveryDelivered, "Ali", &t1, DeliveryDelivered, "Ali", t2, true},
+		{DeliveryDelivered, "Ali", &t2, DeliveryDelivered, "Ali", t1, false},
+		{DeliveryDelivered, "Ali", &t2, DeliveryCancelled, "", t1, true},
+		{DeliveryCancelled, "Ali", &t1, DeliveryDelivered, "Ali", t2, false},
 	}
 	for i, c := range cases {
-		if got := DeliveryStatusWins(c.cur, c.curAt, c.next, c.at); got != c.want {
+		if got := DeliveryStatusWins(c.cur, c.curCourier, c.curAt, c.next, c.nextCourier, c.at); got != c.want {
 			t.Errorf("%d: %+v = %v", i, c, got)
 		}
+	}
+}
+
+// The merge converges whatever order two events arrive in (same rule as desktop delivery::status_wins).
+func TestDeliveryStatusWinsIsOrderIndependent(t *testing.T) {
+	type ver struct {
+		status, courier string
+		at              time.Time
+	}
+	base := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	vs := []ver{
+		{DeliveryOnWay, "Ali", base},
+		{DeliveryOnWay, "Vali", base},
+		{DeliveryOnWay, "Sardor", base.Add(30 * time.Minute)},
+		{DeliveryDelivered, "Ali", base.Add(10 * time.Minute)},
+		{DeliveryDelivered, "Vali", base.Add(20 * time.Minute)},
+		{DeliveryCancelled, "Ali", base.Add(5 * time.Minute)},
+		{DeliveryCancelled, "", base.Add(6 * time.Minute)},
+	}
+	fold := func(order ...ver) ver {
+		cur := ver{}
+		var curAt *time.Time
+		for _, v := range order {
+			if DeliveryStatusWins(cur.status, cur.courier, curAt, v.status, v.courier, v.at) {
+				cur = v
+				at := v.at
+				curAt = &at
+			}
+		}
+		return cur
+	}
+	for _, a := range vs {
+		for _, b := range vs {
+			if x, y := fold(a, b), fold(b, a); x != y {
+				t.Errorf("%+v / %+v: %+v vs %+v", a, b, x, y)
+			}
+		}
+	}
+	if got := fold(vs[2], vs[3]); got.status != DeliveryDelivered {
+		t.Fatalf("a newer on_way reopened a delivered order: %+v", got)
 	}
 }
 

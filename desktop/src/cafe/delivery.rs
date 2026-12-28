@@ -426,8 +426,9 @@ pub(crate) fn refund_tx(conn: &Connection, sale_id: &str, _now: &str) -> DbResul
 // as `cafe_delivery_status` `{sale_id, order_id, status, courier, updated_at}` (entity id = sale id). Other kassas
 // apply it to their own row (`cafe_deliveries`, when they sold it) or to their mirror of the other kassa's delivery
 // (`cafe_remote_deliveries`, filled from the pulled sale). Merge rule ([`status_wins`], same as the server's
-// `models.DeliveryStatusWins`): `cancelled` is final and beats everything, `delivered` only yields to `cancelled`,
-// otherwise the newer `updated_at` wins (an equal stamp applies: replays are idempotent).
+// `models.DeliveryStatusWins`), independent of arrival order: `cancelled` > `delivered` > `on_way` > `cooking`
+// regardless of the stamps; within one status the newer `updated_at` wins (equal stamp: greater courier; fully equal
+// applies again, so replays are idempotent).
 
 pub const STATUS_EVENT: &str = "cafe_delivery_status";
 /// Mirror rows of other kassas' deliveries older than this are deleted (the list shows open + today's only).
@@ -487,19 +488,29 @@ fn parse_ts(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     chrono::DateTime::parse_from_rfc3339(raw.trim()).ok().map(|d| d.with_timezone(&chrono::Utc))
 }
 
-/// Merge rule of two status versions (see the section comment). A missing / unparsable current stamp loses.
-pub fn status_wins(cur_status: &str, cur_at: &str, new_status: &str, new_at: &str) -> bool {
-    if cur_status == ST_CANCELLED {
-        return false;
+/// Rank of a status in the merge order: cooking (no event yet) < on_way < delivered < cancelled.
+fn status_rank(status: &str) -> u8 {
+    match status {
+        ST_CANCELLED => 3,
+        ST_DELIVERED => 2,
+        ST_ON_WAY => 1,
+        _ => 0,
     }
-    if new_status == ST_CANCELLED {
-        return true;
-    }
-    if cur_status == ST_DELIVERED {
-        return false;
+}
+
+/// Merge rule of two status versions, order-independent (every kassa and the server converge whatever order the
+/// events arrive in; the same as the server's `models.DeliveryStatusWins`): a higher rank wins regardless of the
+/// stamps (`cancelled` beats everything and is final, `delivered` beats every open status, `on_way` beats `cooking`);
+/// within the same rank the newer `updated_at` wins, an equal stamp is broken by the greater courier string, and a
+/// fully equal version applies again (idempotent replay). A missing / unparsable current stamp loses its tie.
+pub fn status_wins(cur_status: &str, cur_courier: &str, cur_at: &str, new_status: &str, new_courier: &str, new_at: &str) -> bool {
+    let (cr, nr) = (status_rank(cur_status), status_rank(new_status));
+    if cr != nr {
+        return nr > cr;
     }
     match (parse_ts(cur_at), parse_ts(new_at)) {
-        (Some(c), Some(n)) => n >= c,
+        (Some(c), Some(n)) if n != c => n > c,
+        (Some(_), Some(_)) => new_courier >= cur_courier,
         (None, _) => true,
         (Some(_), None) => false,
     }
@@ -546,7 +557,7 @@ pub(crate) fn apply_remote_status(conn: &Connection, payload: &serde_json::Value
     }
     let courier = clip(&s("courier"), MAX_COURIER_CHARS);
     let Some((table, cur)) = find_row(conn, &sale_id)? else { return Ok(RemoteOutcome::Ignored) };
-    if !status_wins(&cur.status, &cur.updated_at, &status, &updated_at) {
+    if !status_wins(&cur.status, &cur.courier, &cur.updated_at, &status, &courier, &updated_at) {
         return Ok(RemoteOutcome::Ignored);
     }
     // Keep the courier when the event carries none (a cancel of an order still cooking).

@@ -433,14 +433,87 @@ fn apply_status(db: &Database, payload: serde_json::Value) -> Result<crate::db::
 #[test]
 fn status_merge_rule() {
     let (t1, t2) = ("2026-12-28T10:00:00Z", "2026-12-28T10:05:00+00:00");
-    assert!(status_wins(ST_COOKING, t1, ST_ON_WAY, t2));
-    assert!(!status_wins(ST_ON_WAY, t2, ST_ON_WAY, t1), "older loses");
-    assert!(status_wins(ST_ON_WAY, t1, ST_ON_WAY, t1), "equal stamp applies (idempotent replay)");
-    assert!(!status_wins(ST_DELIVERED, t1, ST_ON_WAY, t2), "delivered only yields to cancelled");
-    assert!(status_wins(ST_DELIVERED, t2, ST_CANCELLED, t1), "cancel beats everything, even older");
-    assert!(!status_wins(ST_CANCELLED, t1, ST_DELIVERED, t2), "cancelled is final");
-    assert!(status_wins(ST_COOKING, "", ST_ON_WAY, t1), "unparsable current stamp loses");
-    assert!(!status_wins(ST_COOKING, t1, ST_ON_WAY, "kecha"));
+    assert!(status_wins(ST_COOKING, "", t1, ST_ON_WAY, "Ali", t2));
+    assert!(status_wins(ST_COOKING, "", t2, ST_ON_WAY, "Ali", t1), "on_way beats cooking whatever the clocks say");
+    assert!(!status_wins(ST_ON_WAY, "Ali", t2, ST_ON_WAY, "Vali", t1), "older loses");
+    assert!(status_wins(ST_ON_WAY, "Ali", t1, ST_ON_WAY, "Ali", t1), "equal version applies (idempotent replay)");
+    assert!(status_wins(ST_ON_WAY, "Ali", t1, ST_ON_WAY, "Vali", t1), "equal stamp: the greater courier wins");
+    assert!(!status_wins(ST_ON_WAY, "Vali", t1, ST_ON_WAY, "Ali", t1));
+    assert!(!status_wins(ST_DELIVERED, "Ali", t1, ST_ON_WAY, "Vali", t2), "a newer on_way cannot reopen delivered");
+    assert!(status_wins(ST_ON_WAY, "Vali", t2, ST_DELIVERED, "Ali", t1), "delivered beats an open status, even newer");
+    assert!(status_wins(ST_DELIVERED, "Ali", t1, ST_DELIVERED, "Ali", t2), "delivered vs delivered: newer wins");
+    assert!(!status_wins(ST_DELIVERED, "Ali", t2, ST_DELIVERED, "Ali", t1));
+    assert!(status_wins(ST_DELIVERED, "Ali", t2, ST_CANCELLED, "Ali", t1), "cancel beats everything, even older");
+    assert!(!status_wins(ST_CANCELLED, "Ali", t1, ST_DELIVERED, "Ali", t2), "cancelled is final");
+    assert!(status_wins(ST_COOKING, "", "", ST_ON_WAY, "Ali", t1), "unparsable current stamp loses");
+    assert!(!status_wins(ST_ON_WAY, "Ali", t1, ST_ON_WAY, "Ali", "kecha"));
+}
+
+/// Applies versions one by one with the merge rule (like `apply_remote_status`); returns the final version.
+fn fold_versions(order: &[(&'static str, &'static str, &'static str)]) -> (&'static str, &'static str, &'static str) {
+    let mut cur = (ST_COOKING, "", "2026-12-28T09:00:00Z");
+    for v in order {
+        if status_wins(cur.0, cur.1, cur.2, v.0, v.1, v.2) {
+            cur = *v;
+        }
+    }
+    cur
+}
+
+#[test]
+fn status_merge_is_independent_of_arrival_order() {
+    let versions = [
+        (ST_ON_WAY, "Ali", "2026-12-28T10:00:00Z"),
+        (ST_ON_WAY, "Vali", "2026-12-28T10:00:00Z"),
+        (ST_ON_WAY, "Sardor", "2026-12-28T10:30:00Z"), // a fast clock on another kassa
+        (ST_DELIVERED, "Ali", "2026-12-28T10:10:00Z"),
+        (ST_DELIVERED, "Vali", "2026-12-28T10:20:00Z"),
+        (ST_CANCELLED, "Ali", "2026-12-28T10:05:00Z"),
+        (ST_CANCELLED, "", "2026-12-28T10:06:00Z"),
+    ];
+    // every pair, both orders
+    for a in &versions {
+        for b in &versions {
+            assert_eq!(fold_versions(&[*a, *b]), fold_versions(&[*b, *a]), "{a:?} / {b:?}");
+        }
+    }
+    // the delivered-vs-newer-on_way case of the review: delivered wins both ways
+    let (d, w) = (versions[3], versions[2]);
+    assert_eq!(fold_versions(&[d, w]).0, ST_DELIVERED);
+    assert_eq!(fold_versions(&[w, d]).0, ST_DELIVERED);
+    // all of them, forwards and backwards
+    let mut rev = versions;
+    rev.reverse();
+    assert_eq!(fold_versions(&versions), fold_versions(&rev));
+    assert_eq!(fold_versions(&versions), versions[6]);
+}
+
+#[test]
+fn kassas_converge_whatever_order_status_events_arrive() {
+    // kassa a sold the order; b and c mirror it and receive the same two events in opposite orders
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    let c = Database::open_in_memory().unwrap();
+    for db in [&a, &b, &c] {
+        enable(db, true);
+    }
+    let pid = product(&a, 25_000);
+    let s1 = sell(&a, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    replay(&a, &b, 1);
+    replay(&a, &c, 1);
+    let delivered = serde_json::json!({"sale_id": s1.id, "order_id": "", "status": "delivered", "courier": "Ali", "updated_at": "2026-12-28T10:00:00Z"});
+    // a kassa with a fast clock reassigns after the order was already delivered elsewhere
+    let on_way = serde_json::json!({"sale_id": s1.id, "order_id": "", "status": "on_way", "courier": "Vali", "updated_at": "2026-12-28T11:00:00Z"});
+    apply_status(&b, delivered.clone()).unwrap();
+    apply_status(&b, on_way.clone()).unwrap();
+    apply_status(&c, on_way.clone()).unwrap();
+    apply_status(&c, delivered.clone()).unwrap();
+    assert_eq!(remote_status(&b, &s1.id), (ST_DELIVERED.to_string(), "Ali".to_string()));
+    assert_eq!(remote_status(&b, &s1.id), remote_status(&c, &s1.id));
+    // the selling kassa itself converges too, both orders
+    apply_status(&a, on_way).unwrap();
+    apply_status(&a, delivered).unwrap();
+    assert_eq!(status_of(&a, &s1.id), (ST_DELIVERED.to_string(), "Ali".to_string()));
 }
 
 #[test]

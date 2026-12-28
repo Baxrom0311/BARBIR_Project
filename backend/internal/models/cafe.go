@@ -560,21 +560,36 @@ func ParseCafeDeliveryStatus(raw []byte) (CafeDeliveryStatus, error) {
 	return out, nil
 }
 
-// DeliveryStatusWins is the merge rule of delivery statuses, the same on every kassa (desktop delivery::status_wins)
-// and both stores: "cancelled" is final and beats everything (even an older stamp), "delivered" only yields to
-// "cancelled", otherwise the newer updated_at wins (equal applies again: replays are harmless). cur == "" or a nil
-// curAt means no status event yet: the incoming one applies.
-func DeliveryStatusWins(cur string, curAt *time.Time, next string, nextAt time.Time) bool {
-	if cur == DeliveryCancelled {
-		return false
+// deliveryStatusRank orders statuses for the merge: "" / cooking (no event yet) < on_way < delivered < cancelled.
+func deliveryStatusRank(s string) int {
+	switch s {
+	case DeliveryCancelled:
+		return 3
+	case DeliveryDelivered:
+		return 2
+	case DeliveryOnWay:
+		return 1
 	}
-	if next == DeliveryCancelled {
+	return 0
+}
+
+// DeliveryStatusWins is the merge rule of delivery statuses, the same on every kassa (desktop delivery::status_wins)
+// and both stores, and independent of arrival order: a higher rank wins regardless of the stamps ("cancelled" beats
+// everything and is final, "delivered" beats every open status, "on_way" beats cooking); within the same rank the
+// newer updated_at wins, an equal stamp is broken by the greater courier string, and a fully equal version applies
+// again (replays are harmless). cur == "" or a nil curAt means no status event yet: the incoming one applies.
+func DeliveryStatusWins(cur, curCourier string, curAt *time.Time, next, nextCourier string, nextAt time.Time) bool {
+	cr, nr := deliveryStatusRank(cur), deliveryStatusRank(next)
+	if cr != nr {
+		return nr > cr
+	}
+	if curAt == nil {
 		return true
 	}
-	if cur == DeliveryDelivered {
-		return false
+	if !nextAt.Equal(*curAt) {
+		return nextAt.After(*curAt)
 	}
-	return curAt == nil || !nextAt.Before(*curAt)
+	return nextCourier >= curCourier
 }
 
 // EffectiveDeliveryStatus is the status shown in reports: "" (no event yet) counts as cooking.
