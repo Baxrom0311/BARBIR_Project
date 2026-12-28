@@ -209,6 +209,8 @@ pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOr
         loyalty: None,
         // Yetkazish: "Yetkazish" turidagi chekning telefon / manzil / narxi (modul o'chiq yoki boshqa tur -> None).
         delivery: crate::callbacks::cafe_delivery::checkout_info(st),
+        // Hisobni bo'lish: `cafe_tables::fill_checkout_meta` to'ldiradi (ajratilgan chek), aks holda bo'sh.
+        open_order_take: Vec::new(),
     };
     // Stollar (2-bosqich): stol nomi, oshxonaga oldin yuborilgan miqdorlar, ochiq buyurtma id. Modul o'chiq -> o'zgarmaydi.
     crate::callbacks::cafe_tables::fill_checkout_meta(st, &mut meta);

@@ -23,6 +23,7 @@ pub mod recipes;
 pub mod schema;
 pub mod stations;
 pub mod stop_list;
+pub mod table_split;
 pub mod waiter;
 
 #[allow(unused_imports)]

@@ -31,6 +31,12 @@ pub struct CafeOrderMeta {
     /// to the receipt total. `None` for every other order (and without the module).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<super::delivery::DeliveryInfo>,
+    /// Split bill ("Alohida chek"): the open order lines (and quantities) this sale pays — only part of
+    /// `open_order_id`. Non-empty -> the order is NOT marked paid as a whole; the quantities are taken off it in the
+    /// checkout transaction ([`super::table_split::take_part_tx`]) and it is paid once nothing is left. Empty (every
+    /// other sale) is not serialized.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_order_take: Vec<super::table_split::OpenOrderTake>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -200,7 +206,14 @@ pub(crate) fn insert_order_tx_with_components(
     components: &[Vec<super::combos::ComboComponentLine>],
 ) -> rusqlite::Result<CafeOrderRecord> {
     let open_order_id = meta.open_order_id.trim();
-    if !open_order_id.is_empty() {
+    // Split bill: only the named lines are paid (the rest stays on the table); otherwise the whole order.
+    let partial = !open_order_id.is_empty() && !meta.open_order_take.is_empty();
+    let part = if partial {
+        Some(super::table_split::take_part_tx(tx, open_order_id, sale_id, &meta.open_order_take, now)?)
+    } else {
+        None
+    };
+    if !open_order_id.is_empty() && !partial {
         if let Some(message) = super::open_orders::uncovered_open_order_tx(tx, sale_id, open_order_id)? {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
@@ -252,13 +265,17 @@ pub(crate) fn insert_order_tx_with_components(
         let pick = (0..meta.lines.len())
             .find(|&i| !used[i] && meta.lines[i].product_id == product_id && meta.lines[i].qty == qty)
             .or_else(|| (0..meta.lines.len()).find(|&i| !used[i] && meta.lines[i].product_id == product_id));
-        let (line_note, sent) = match pick {
+        let (line_note, mut sent) = match pick {
             Some(i) => {
                 used[i] = true;
                 (clip(&meta.lines[i].note, MAX_NOTE_CHARS), meta.lines[i].kitchen_sent_qty.clamp(0, qty.max(0)))
             }
             None => (String::new(), 0),
         };
+        if let Some(p) = part.as_ref() {
+            // Partial receipt: what was sent is decided in this transaction (sent units go with the paid part first).
+            sent = p.sent_by_item.get(&idx).copied().unwrap_or(0).clamp(0, qty.max(0));
+        }
         let comps = components.get(idx).cloned().unwrap_or_default();
         lines.push(CafeOrderLine { product_id, name, qty, note: line_note, to_kitchen, kitchen_sent_qty: sent, components: comps });
     }
@@ -290,7 +307,7 @@ pub(crate) fn insert_order_tx_with_components(
     if let Some(d) = delivery.as_ref() {
         super::delivery::insert_tx(tx, sale_id, &id, d, now)?;
     }
-    if !meta.open_order_id.trim().is_empty() {
+    if !meta.open_order_id.trim().is_empty() && !partial {
         // The table is free the moment its order is paid (same transaction: no paid-but-still-open table).
         tx.execute(
             "UPDATE cafe_open_orders SET status = 'paid', updated_at = ?1 WHERE id = ?2 AND status = 'open'",
@@ -314,7 +331,9 @@ pub(crate) fn insert_order_tx_with_components(
         delivery,
     };
     // Kitchen screen / order board (phase 4): inert unless those modules are on; never fails the sale.
-    super::prep::on_paid_order_tx(tx, &record, meta.open_order_id.trim());
+    // Earlier round cards follow the paid order only when the whole table is paid (a partial receipt leaves them).
+    let relink = if part.as_ref().is_some_and(|p| !p.closed) { "" } else { meta.open_order_id.trim() };
+    super::prep::on_paid_order_tx(tx, &record, relink);
     Ok(record)
 }
 

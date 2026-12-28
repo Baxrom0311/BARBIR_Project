@@ -85,12 +85,14 @@ pub(crate) fn select_product_for_kirim(ui: &MainWindow, state: &mut AppState, pr
 pub(crate) fn persist_carts(state: &AppState) {
     let Some(shift) = state.current_shift() else { return };
     let table_slot = crate::callbacks::cafe_tables::open_order_slot();
+    // Hisobni bo'lish: "Alohida chek" taomlari ham stol buyurtmasida turibdi (u ham yozilmaydi).
+    let part_slot = crate::callbacks::cafe_tables::split_part_slot();
     let carts: Vec<Vec<crate::db::staff::HeldLine>> = state
         .carts
         .iter()
         .enumerate()
         .map(|(slot, c)| {
-            if Some(slot) == table_slot {
+            if Some(slot) == table_slot || Some(slot) == part_slot {
                 return Vec::new();
             }
             // Cafe: the receipt's order type rides on its first line (empty in a shop: nothing extra is written).

@@ -24,6 +24,25 @@ export struct CafeZoneChip {
     active: bool,
 }
 
+// "Hisobni bo'lish" qatori: taom + uning `+ ` variantlari. pick = tanlangan miqdor (taom birligida).
+// whole-only = bo'linmaydi (tortiladigan / DataMatrix): hammasi yoki hech narsa.
+export struct CafeSplitRow {
+    name: string,
+    sub: string,
+    qty-text: string,
+    qty: int,
+    pick: int,
+    whole-only: bool,
+    price-text: string,
+}
+
+// "Teng bo'lish" ulushi. method: 0 olinmagan, 1 naqd, 2 karta.
+export struct CafeEqualShare {
+    label: string,
+    amount-text: string,
+    method: int,
+}
+
 export global CafeTablesState {
     in-out property <bool> enabled: false;
     in-out property <bool> kitchen-enabled: false;
@@ -65,6 +84,27 @@ export global CafeTablesState {
     callback open-cancel();
     callback confirm-cancel();
     callback close-cancel();
+
+    // Hisobni bo'lish (mode 3 = birlashtirish, mode 4 = tanlangan qatorlarni ko'chirish)
+    in-out property <bool> split-open: false;
+    in-out property <int> split-tab: 0; // 0 qatorlar bo'yicha, 1 teng
+    in-out property <[CafeSplitRow]> split-rows: [];
+    in-out property <string> split-total-text: "";
+    in-out property <string> split-error: "";
+    in-out property <int> equal-n: 0;
+    in-out property <[CafeEqualShare]> equal-shares: [];
+    in-out property <string> equal-total-text: "";
+    in-out property <string> equal-status-text: "";
+    callback open-split();
+    callback close-split();
+    callback split-set-tab(int);
+    callback split-step(int, int);
+    callback split-all(int);
+    callback split-pay();
+    callback split-move();
+    callback equal-step(int);
+    callback equal-mark(int, int);
+    callback equal-finish();
 }
 
 // kind: 0 oddiy, 1 yashil, 2 to'q sariq, 3 qizil
@@ -174,7 +214,10 @@ export component CafeTablesView inherits Rectangle {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text {
-                        text: CafeTablesState.mode == 1 ? "Boshqa stolga ko'chirish" : (CafeTablesState.mode == 2 ? "Stollarni sozlash" : "Stollar");
+                        text: CafeTablesState.mode == 1 ? "Boshqa stolga ko'chirish"
+                            : (CafeTablesState.mode == 2 ? "Stollarni sozlash"
+                            : (CafeTablesState.mode == 3 ? "Stollarni birlashtirish"
+                            : (CafeTablesState.mode == 4 ? "Tanlangan taomlarni ko'chirish" : "Stollar")));
                         font-size: 18px;
                         font-weight: 800;
                         color: Theme.k-text;
@@ -257,19 +300,31 @@ export component CafeTablesView inherits Rectangle {
                         overflow: elide;
                     }
                     TBtn {
-                        width: 132px;
-                        label: CafeTablesState.mode == 1 ? "Ko'chirmaslik" : "Ko'chirish";
-                        active: CafeTablesState.mode == 1;
-                        clicked => { CafeTablesState.set-mode(CafeTablesState.mode == 1 ? 0 : 1); }
+                        width: 124px;
+                        label: (CafeTablesState.mode == 1 || CafeTablesState.mode == 4) ? "Ko'chirmaslik" : "Ko'chirish";
+                        active: CafeTablesState.mode == 1 || CafeTablesState.mode == 4;
+                        clicked => { CafeTablesState.set-mode((CafeTablesState.mode == 1 || CafeTablesState.mode == 4) ? 0 : 1); }
                     }
                     if CafeTablesState.bound-has-order: TBtn {
-                        width: 132px;
+                        width: 124px;
+                        label: CafeTablesState.mode == 3 ? "Bekor" : "Birlashtirish";
+                        active: CafeTablesState.mode == 3;
+                        clicked => { CafeTablesState.set-mode(CafeTablesState.mode == 3 ? 0 : 3); }
+                    }
+                    if CafeTablesState.bound-has-order: TBtn {
+                        width: 104px;
+                        label: "Bo'lish";
+                        kind: 2;
+                        clicked => { CafeTablesState.open-split(); }
+                    }
+                    if CafeTablesState.bound-has-order: TBtn {
+                        width: 124px;
                         label: "Bekor qilish";
                         kind: 3;
                         clicked => { CafeTablesState.open-cancel(); }
                     }
                     TBtn {
-                        width: 150px;
+                        width: 140px;
                         label: "Saqlab chiqish";
                         kind: 1;
                         clicked => { CafeTablesState.leave-table(); }
@@ -356,12 +411,14 @@ export component CafeTablesView inherits Rectangle {
                         border-color: t.current ? #F59E0B
                             : ((CafeTablesState.mode == 2 && CafeTablesState.edit-id == t.id) ? #EA580C
                             : (t.busy ? Theme.k-green : Theme.k-border));
-                        // Ko'chirishda faqat bo'sh stollar tanlanadi.
-                        opacity: (CafeTablesState.mode == 1 && t.busy && !t.current) ? 0.4 : 1.0;
+                        // Ko'chirishda faqat bo'sh stollar, birlashtirishda faqat band stollar tanlanadi.
+                        property <bool> dimmed: (CafeTablesState.mode == 1 && t.busy && !t.current)
+                            || (CafeTablesState.mode == 3 && !t.busy && !t.current);
+                        opacity: self.dimmed ? 0.4 : 1.0;
                         clip: true;
                         tt-ta := TouchArea {
                             mouse-cursor: pointer;
-                            enabled: !(CafeTablesState.mode == 1 && t.busy && !t.current);
+                            enabled: !parent.dimmed;
                             clicked => { CafeTablesState.tile-clicked(t.id); }
                         }
                         VerticalLayout {
@@ -474,6 +531,227 @@ export component CafeTablesView inherits Rectangle {
                     spacing: 8px;
                     TBtn { horizontal-stretch: 1; height: 52px; label: "Yopish"; clicked => { CafeTablesState.close-cancel(); } }
                     TBtn { horizontal-stretch: 2; height: 52px; label: "Bekor qilish"; kind: 3; clicked => { CafeTablesState.confirm-cancel(); } }
+                }
+            }
+        }
+    }
+
+    // Hisobni bo'lish: qatorlar bo'yicha ("Alohida chek" / "Ko'chirish") yoki teng ulushlar.
+    if CafeTablesState.split-open: Rectangle {
+        background: #131B268C;
+        TouchArea { clicked => { CafeTablesState.close-split(); } }
+        Rectangle {
+            width: Math.min(900px, parent.width - 32px);
+            height: parent.height - 24px;
+            x: (parent.width - self.width) / 2;
+            y: 12px;
+            border-radius: 16px;
+            background: Theme.k-key-bg;
+            border-width: 1.5px;
+            border-color: Theme.k-border;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 16px;
+            drop-shadow-color: #131B2659;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                // Sarlavha + varaqlar
+                HorizontalLayout {
+                    height: 52px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: "Hisobni bo'lish"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                        Text { text: "STOL " + CafeTablesState.bound-label; font-size: 13px; color: Theme.k-muted; overflow: elide; }
+                    }
+                    TBtn {
+                        width: 180px;
+                        label: "Qatorlar bo'yicha";
+                        active: CafeTablesState.split-tab == 0;
+                        clicked => { CafeTablesState.split-set-tab(0); }
+                    }
+                    TBtn {
+                        width: 150px;
+                        label: "Teng bo'lish";
+                        active: CafeTablesState.split-tab == 1;
+                        clicked => { CafeTablesState.split-set-tab(1); }
+                    }
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: 24px;
+                        background: Theme.k-field-bg;
+                        TouchArea { mouse-cursor: pointer; clicked => { CafeTablesState.close-split(); } }
+                        Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+                    }
+                }
+
+                // 1) Qatorlar bo'yicha
+                if CafeTablesState.split-tab == 0: Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 12px;
+                    background: Theme.k-field-bg;
+                    clip: true;
+                    Flickable {
+                        viewport-width: self.width;
+                        viewport-height: CafeTablesState.split-rows.length * 66px;
+                        for r[i] in CafeTablesState.split-rows: Rectangle {
+                            width: parent.width;
+                            y: i * 66px;
+                            height: 66px;
+                            background: r.pick > 0 ? Theme.k-green-soft : transparent;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 10px;
+                                padding-top: 9px;
+                                padding-bottom: 9px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text { text: r.name + "  ·  " + r.qty-text; font-size: 15px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                                    if r.sub != "": Text { text: r.sub; font-size: 12px; color: Theme.k-text2; overflow: elide; }
+                                }
+                                Text {
+                                    width: 120px;
+                                    text: r.price-text;
+                                    font-size: 13px;
+                                    color: Theme.k-muted;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                                TBtn { width: 48px; label: "−"; enabled: r.pick > 0; clicked => { CafeTablesState.split-step(i, -1); } }
+                                Text {
+                                    width: 76px;
+                                    text: r.whole-only ? (r.pick > 0 ? "Hammasi" : "—") : (r.pick + " / " + r.qty);
+                                    font-size: 16px;
+                                    font-weight: 800;
+                                    color: r.pick > 0 ? Theme.k-green-ink : Theme.k-muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TBtn { width: 48px; label: "+"; kind: 1; enabled: r.pick < r.qty; clicked => { CafeTablesState.split-step(i, 1); } }
+                                TBtn {
+                                    width: 100px;
+                                    label: r.pick >= r.qty ? "Olib tashlash" : "Hammasi";
+                                    active: r.pick >= r.qty;
+                                    clicked => { CafeTablesState.split-all(i); }
+                                }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border; }
+                        }
+                    }
+                }
+                if CafeTablesState.split-tab == 0: HorizontalLayout {
+                    height: 56px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: CafeTablesState.split-total-text; font-size: 16px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                        Text {
+                            text: CafeTablesState.split-error != "" ? CafeTablesState.split-error : "Qolgan taomlar stolda qoladi";
+                            font-size: 12px;
+                            font-weight: CafeTablesState.split-error != "" ? 700 : 400;
+                            color: CafeTablesState.split-error != "" ? Theme.danger : Theme.k-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                    TBtn { width: 150px; height: 56px; label: "Ko'chirish"; clicked => { CafeTablesState.split-move(); } }
+                    TBtn { width: 210px; height: 56px; label: "Alohida chek"; kind: 1; clicked => { CafeTablesState.split-pay(); } }
+                }
+
+                // 2) Teng bo'lish
+                if CafeTablesState.split-tab == 1: HorizontalLayout {
+                    height: 56px;
+                    spacing: 8px;
+                    Text { text: "Mehmonlar:"; font-size: 15px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                    TBtn { width: 56px; height: 56px; label: "−"; enabled: CafeTablesState.equal-n > 2; clicked => { CafeTablesState.equal-step(-1); } }
+                    Text {
+                        width: 64px;
+                        text: CafeTablesState.equal-n;
+                        font-size: 24px;
+                        font-weight: 800;
+                        color: Theme.k-text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TBtn { width: 56px; height: 56px; label: "+"; kind: 1; enabled: CafeTablesState.equal-n < 20; clicked => { CafeTablesState.equal-step(1); } }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: CafeTablesState.equal-total-text;
+                        font-size: 16px;
+                        font-weight: 800;
+                        color: Theme.k-green-ink;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                if CafeTablesState.split-tab == 1: Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 12px;
+                    background: Theme.k-field-bg;
+                    clip: true;
+                    Flickable {
+                        viewport-width: self.width;
+                        viewport-height: CafeTablesState.equal-shares.length * 62px;
+                        for e[i] in CafeTablesState.equal-shares: Rectangle {
+                            width: parent.width;
+                            y: i * 62px;
+                            height: 62px;
+                            background: e.method > 0 ? Theme.k-green-soft : transparent;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 10px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
+                                spacing: 8px;
+                                Text { width: 110px; text: e.label; font-size: 15px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: e.amount-text;
+                                    font-size: 18px;
+                                    font-weight: 800;
+                                    color: Theme.k-text;
+                                    vertical-alignment: center;
+                                }
+                                if e.method == 0: TBtn { width: 110px; label: "Naqd"; kind: 1; clicked => { CafeTablesState.equal-mark(i, 1); } }
+                                if e.method == 0: TBtn { width: 110px; label: "Karta"; clicked => { CafeTablesState.equal-mark(i, 2); } }
+                                if e.method > 0: Text {
+                                    width: 110px;
+                                    text: e.method == 1 ? "Naqd olindi" : "Karta olindi";
+                                    font-size: 14px;
+                                    font-weight: 800;
+                                    color: Theme.k-green-ink;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                if e.method > 0: TBtn { width: 110px; label: "Qaytarish"; clicked => { CafeTablesState.equal-mark(i, 0); } }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border; }
+                        }
+                    }
+                }
+                if CafeTablesState.split-tab == 1: HorizontalLayout {
+                    height: 56px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: CafeTablesState.equal-status-text; font-size: 15px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                        Text {
+                            text: CafeTablesState.split-error != "" ? CafeTablesState.split-error : "Bitta chek chiqadi: karta ulushlari kartaga, qolgani naqd";
+                            font-size: 12px;
+                            font-weight: CafeTablesState.split-error != "" ? 700 : 400;
+                            color: CafeTablesState.split-error != "" ? Theme.danger : Theme.k-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                    TBtn { width: 210px; height: 56px; label: "Yakunlash"; kind: 1; clicked => { CafeTablesState.equal-finish(); } }
                 }
             }
         }
