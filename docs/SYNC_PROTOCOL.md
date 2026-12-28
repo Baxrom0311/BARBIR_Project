@@ -20,10 +20,10 @@ Event ids are globally unique and are the idempotency key everywhere (desktop UU
 Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_close`, `writeoff`,
 `inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`,
 `cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration"), `cafe_kitchen_status` (see "Cafe analytics links"),
-`loyalty_entry` (see "Cafe loyalty")
+`loyalty_entry` (see "Cafe loyalty"), `cafe_prep_time` (see "Cafe kitchen preparation times")
 (authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
 not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
-to an older server without losing events. (`cafe_features`, `cafe_config`, `cafe_kitchen_status` and `loyalty_entry` are KNOWN types: a malformed one is still rejected.)
+to an older server without losing events. (`cafe_features`, `cafe_config`, `cafe_kitchen_status`, `loyalty_entry` and `cafe_prep_time` are KNOWN types: a malformed one is still rejected.)
 
 ## Pull (new): `GET /api/v1/sync/pull?cursor=<int64>&limit=<1..500>`
 - Server appends every accepted event (all types, raw payload) to `sync_log`
@@ -202,6 +202,27 @@ Cashback by customer phone (module switch `loyalty` in the cafe feature profile;
   `/bonus <telefon>`. In the tenant backup (`loyalty_entries`) and in the `loyalty` restore snapshot section. A kassa
   finishing own-event recovery also imports that section once (`INSERT OR IGNORE`, never queued; old servers answer 400 and
   are skipped), so a restored kassa gets every phone's balance back even when ledger events are gone from the log.
+
+## Cafe kitchen preparation times (migration 026, all backwards compatible)
+Spec `docs/superpowers/specs/2026-12-28-cafe-kitchen-times.md`. Emitted only by a cafe / fast-food kassa with the kitchen
+screen module (`kds`) on; shops and every other kassa never emit it.
+- `cafe_prep_time`: `{"ticket_id": "<uuid v7>", "order_ref": "...", "sale_id": "", "order_no": 12, "order_type":
+  "dine_in|takeaway|delivery", "station": "Gril", "items": 3, "sent_at": "RFC 3339", "ready_at": "RFC 3339", "prep_sec": 485,
+  "late_after_sec": 900}`, entity id = ticket id. Queued in the SAME SQLite transaction that marks a kitchen-screen ticket
+  `ready` (KDS "TAYYOR" or the kassa's "Tayyor" in today's orders); one event per ticket that changed. `order_ref` is the
+  paid cafe order id, or the open table order id of an unpaid table round (`sale_id` then ""). `station` is the kitchen
+  station of all the ticket's dishes ("" = stations module off or a mixed ticket). `items` = dish quantities (modifier
+  options not counted). `prep_sec` = `ready_at - sent_at` (a ticket starts cooking when it is sent; there is no separate
+  "started" tap). `late_after_sec` = the kassa's red-card threshold at that moment (local setting, default 15 min).
+  "Qaytarish" (undo) queues nothing; the next "Tayyor" queues a NEW event for the same ticket.
+- Server: `cafe_prep_times` (PostgreSQL, PK `(shop_id, id)` = ticket id) / `prep_times` map (JSON store, entries older than
+  92 days dropped). Upsert keeps the newest `ready_at` per ticket; an older replay is accepted and changes nothing. Never
+  relayed (not written to `sync_log`): kassas and phones do not use it. Lenient on values (prep_sec clamped 0..86400,
+  `late_after_sec` <= 0 -> 900, unknown fields ignored); rejected only without `ticket_id` or with an unreadable `ready_at`.
+- Read: Telegram `/kafe` "Oshxona vaqti" block (tickets by the Tashkent day of `ready_at`): count, average, p90 (nearest
+  rank), late = `prep_sec >= late_after_sec`, slowest named station by average. Hidden when there is no data.
+- Older servers (before migration 026) accept the type via the unknown-type rule: stored and relayed unprojected; kassas
+  ignore it on pull (`RemoteOutcome::Ignored`). Nothing is rejected or parked.
 
 ## Applying remote events on a kassa (desktop)
 Idempotent by `event_id` (table of applied ids, shared with events that came from phones over LAN so
