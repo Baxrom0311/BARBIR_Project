@@ -29,7 +29,7 @@ func TestShopModulesGetPut(t *testing.T) {
 		`[]`: 400, `not json`: 400, `{"business_type":"bar"}`: 400,
 		`{"business_type":"grocery","modules":{"teleport":true}}`: 400,
 		// not built yet: cannot be switched on (switching it off is harmless)
-		`{"business_type":"building","modules":{"wholesale":true}}`: 400,
+		`{"business_type":"building","modules":{"serials":true}}`: 400,
 	} {
 		if rec := devReq(h, http.MethodPut, "/api/v1/shop/modules", tok, "phone-1", []byte(body), nil); rec.Code != code {
 			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
