@@ -18,6 +18,7 @@ import (
 	"github.com/Vafoyev/baribr-backend/internal/ai"
 	"github.com/Vafoyev/baribr-backend/internal/db"
 	"github.com/Vafoyev/baribr-backend/internal/license"
+	"github.com/Vafoyev/baribr-backend/internal/metrics"
 	"github.com/Vafoyev/baribr-backend/internal/models"
 	"github.com/Vafoyev/baribr-backend/internal/telegram"
 	"github.com/Vafoyev/baribr-backend/internal/version"
@@ -112,6 +113,14 @@ type API struct {
 	touched      map[string]time.Time
 	legacyMu     sync.Mutex
 	legacySeen   map[string]time.Time
+
+	// Prometheus metrics (see metrics.go). Metrics nil: one is created on first use. MetricsToken
+	// (METRICS_TOKEN) opens GET /metrics to Bearer callers; without it only direct loopback requests get it.
+	// BackupStatusDir (BACKUP_STATUS_DIR) holds the <kind>.last_success files written by the backup scripts.
+	Metrics         *metrics.Registry
+	MetricsToken    string
+	BackupStatusDir string
+	metricsInit     sync.Once
 }
 
 func (a *API) Routes() http.Handler {
@@ -120,8 +129,12 @@ func (a *API) Routes() http.Handler {
 	}
 	a.initLicenseLimiter()
 	mux := http.NewServeMux()
-	a.registerRoutes(mux.HandleFunc)
-	return a.recoverMiddleware(securityHeaders(a.corsMiddleware(a.gzipMiddleware(mux))))
+	a.registerRoutes(func(pattern string, h func(http.ResponseWriter, *http.Request)) {
+		mux.HandleFunc(pattern, withRoute(pattern, h))
+	})
+	// Operator endpoint, outside registerRoutes on purpose: it is not part of the public API (openapi.yaml).
+	mux.HandleFunc("GET /metrics", withRoute("GET /metrics", a.handleMetrics))
+	return a.metricsMiddleware(a.recoverMiddleware(securityHeaders(a.corsMiddleware(a.gzipMiddleware(mux)))))
 }
 
 // registerRoutes registers every route through handle (the real mux, or a collector in tests).
@@ -388,6 +401,7 @@ func (a *API) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 
 	effects, err := a.Store.ProcessSyncBatch(r.Context(), deviceID, req.Events)
 	if err != nil {
+		a.metricsRegistry().AddSyncEvents("failed", len(req.Events))
 		if writeBusy(w, err) {
 			return
 		}
@@ -414,6 +428,9 @@ func (a *API) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+
+	a.metricsRegistry().AddSyncEvents("accepted", len(effects.AcceptedIDs))
+	a.metricsRegistry().AddSyncEvents("rejected", len(effects.RejectedIDs))
 
 	writeJSON(w, http.StatusOK, models.SyncPushResponse{
 		AcceptedIDs: effects.AcceptedIDs,

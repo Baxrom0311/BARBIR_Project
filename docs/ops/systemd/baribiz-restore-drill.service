@@ -1,0 +1,19 @@
+# Monthly restore drill. Install on the RESTORE/STAGING host (it needs the private decryption keys),
+# never on production.
+# Install: cp baribiz-restore-drill.service baribiz-restore-drill.timer /etc/systemd/system/
+#          systemctl daemon-reload && systemctl enable --now baribiz-restore-drill.timer
+# Manual run and output:  systemctl start baribiz-restore-drill && journalctl -u baribiz-restore-drill -n 80
+[Unit]
+Description=BariBiz monthly restore drill (latest backup -> scratch cluster, row counts)
+Wants=network-online.target
+After=network-online.target
+OnFailure=baribiz-alert@%n.service
+
+[Service]
+Type=oneshot
+User=root
+# pitr = WAL-G base backup + WAL replay. A copy of this unit with DRILL_MODE=dump tests the daily archive.
+Environment=DRILL_MODE=pitr
+ExecStart=/usr/local/bin/baribiz-restore-drill.sh
+Nice=10
+TimeoutStartSec=4h

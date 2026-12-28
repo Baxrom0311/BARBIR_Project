@@ -1,0 +1,11 @@
+# Sends a Telegram message when a BariBiz unit fails (OnFailure=baribiz-alert@%n.service).
+# Install: cp baribiz-alert@.service /etc/systemd/system/
+#          install -m 0755 ../baribiz-alert.sh /usr/local/bin/baribiz-alert.sh
+# Settings: /etc/baribiz/alert.env (ALERT_TELEGRAM_BOT_TOKEN, ALERT_TELEGRAM_CHAT_ID), mode 0600 root.
+[Unit]
+Description=BariBiz failure alert for %i
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/baribiz-alert.sh %i

@@ -1,0 +1,19 @@
+# Daily WAL-G base backup + retention (14 days PITR + 12 monthly). WAL itself is shipped continuously
+# by PostgreSQL's archive_command; this unit only adds the daily restore starting point.
+# Install: cp baribiz-basebackup.service baribiz-basebackup.timer /etc/systemd/system/
+#          systemctl daemon-reload && systemctl enable --now baribiz-basebackup.timer
+[Unit]
+Description=BariBiz WAL-G base backup to S3
+Wants=network-online.target
+After=network-online.target postgresql.service
+OnFailure=baribiz-alert@%n.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+ExecStart=/usr/local/bin/baribiz-basebackup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=6h
+PrivateTmp=true

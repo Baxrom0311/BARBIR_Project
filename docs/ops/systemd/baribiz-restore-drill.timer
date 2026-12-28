@@ -1,0 +1,9 @@
+[Unit]
+Description=BariBiz restore drill on the 1st of every month at 06:00
+
+[Timer]
+OnCalendar=*-*-01 06:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
