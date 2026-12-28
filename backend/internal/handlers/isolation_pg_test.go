@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Vafoyev/baribr-backend/api"
+	"github.com/Vafoyev/baribr-backend/internal/billing"
 	"github.com/Vafoyev/baribr-backend/internal/db"
 	"github.com/Vafoyev/baribr-backend/internal/models"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -81,6 +82,10 @@ var isoShopRoutes = []string{
 	"post /api/v1/devices/diagnostics",
 	"post /api/v1/devices/{id}/diagnostics",
 	"get /api/v1/devices/{id}/diagnostics",
+	"get /api/v1/web/shops/{shop_id}/billing",
+	"get /api/v1/web/shops/{shop_id}/billing/invoices",
+	"post /api/v1/web/shops/{shop_id}/billing/invoices",
+	"get /api/v1/web/shops/{shop_id}/billing/invoices/{id}/pay-links",
 }
 
 // isoNonShopRoutes carry no shop data behind a shop token: public pages and bootstrap (trial, activation,
@@ -126,6 +131,18 @@ var isoNonShopRoutes = []string{
 	"post /api/v1/web/auth/login",
 	"post /api/v1/web/auth/logout",
 	"post /api/v1/web/device-codes/deny",
+	// Billing: the vendor admin API (LICENSE_ADMIN_TOKEN) and the payment provider webhooks, which authenticate
+	// with their own secret (Payme Basic auth, Click md5 sign) and resolve the shop from the invoice id only
+	// (covered by internal/billing payme / click / store tests).
+	"get /api/v1/admin/billing/subscriptions",
+	"get /api/v1/admin/billing/invoices",
+	"post /api/v1/admin/billing/invoices/{id}/mark-paid",
+	"post /api/v1/admin/billing/shops/{shop}/invoices",
+	"post /api/v1/admin/billing/shops/{shop}/trial",
+	"post /api/v1/admin/billing/shops/{shop}/plan",
+	"post /api/v1/billing/payme",
+	"post /api/v1/billing/click/prepare",
+	"post /api/v1/billing/click/complete",
 }
 
 func TestIsolationCoversEveryEndpoint(t *testing.T) {
@@ -181,6 +198,7 @@ type isoTenant struct {
 	cookie    string
 	session   string
 	webSess   string
+	invoice   string // billing invoice opened in the write phase
 	debt      int64
 	products  int64
 	forbid    []string
@@ -346,6 +364,8 @@ func isoReadCases(v *isoTenant) []isoCase {
 			isoCase{route: "get /api/v1/web/me", method: "GET", path: "/api/v1/web/me", web: true, own: true},
 			isoCase{route: "get /api/v1/web/shops/{shop_id}/sessions", method: "GET", path: "/api/v1/web/shops/" + v.shop + "/sessions", web: true, own: true},
 			isoCase{route: "get /api/v1/web/sessions", method: "GET", path: "/api/v1/web/sessions", web: true},
+			isoCase{route: "get /api/v1/web/shops/{shop_id}/billing", method: "GET", path: "/api/v1/web/shops/" + v.shop + "/billing", web: true},
+			isoCase{route: "get /api/v1/web/shops/{shop_id}/billing/invoices", method: "GET", path: "/api/v1/web/shops/" + v.shop + "/billing/invoices", web: true},
 		)
 	}
 	return cs
@@ -415,6 +435,7 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 	defer st.Close()
 	a, _ := licAPI(t, "")
 	a.Store = st
+	a.Billing = billing.NewService(st.Pool(), billing.Config{GraceDays: 14, TrialPlan: "dokon"}, nil)
 	a.PublicBaseURL = "https://sync.example"
 	a.shopCheckTTL = -1
 	e := &webEnv{a: a, h: a.Routes(), now: time.Now().UTC()}
@@ -554,6 +575,22 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 		if v.cookie != "" {
 			expect(run("write", v, isoCase{route: "post /api/v1/web/shops", method: "POST", path: "/api/v1/web/shops", web: true,
 				body: map[string]any{"store_name": "Filial " + v.marker}}), http.StatusOK, "add shop "+v.name)
+			// Billing: every shop opens an invoice for its own shop; the numbers come from one shared yearly sequence.
+			rec := run("write", v, isoCase{route: "post /api/v1/web/shops/{shop_id}/billing/invoices", method: "POST",
+				path: "/api/v1/web/shops/" + v.shop + "/billing/invoices", web: true, body: map[string]any{"plan_code": "dokon", "billing_cycle": "monthly"}})
+			expect(rec, http.StatusCreated, "open invoice "+v.name)
+			var ci struct {
+				Invoice struct {
+					ID     string `json:"id"`
+					ShopID string `json:"shop_id"`
+				} `json:"invoice"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &ci); err != nil || ci.Invoice.ID == "" || ci.Invoice.ShopID != v.shop {
+				t.Errorf("%s invoice: %s", v.name, rec.Body)
+			}
+			v.invoice = ci.Invoice.ID
+			expect(run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/billing/invoices/{id}/pay-links", method: "GET",
+				path: "/api/v1/web/shops/" + v.shop + "/billing/invoices/" + v.invoice + "/pay-links", web: true}), http.StatusOK, "pay links "+v.name)
 			// Device onboarding: the code lists only the caller's shops, and a kassa can be put into own shops only.
 			dc := newDeviceCode(t, e.h, "9.7.7.1:1", "iso-kassa-"+v.marker, v.marker)
 			run("write", v, isoCase{route: "get /api/v1/web/device-codes", method: "GET", path: "/api/v1/web/device-codes?code=" + dc.UserCode, web: true, own: true})
@@ -576,6 +613,31 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 		if v.session != "" { // the global token has no session to keep
 			expect(run("write", v, isoCase{route: "post /api/v1/sessions/revoke-others", method: "POST", path: "/api/v1/sessions/revoke-others"}),
 				http.StatusOK, "revoke others "+v.name)
+		}
+	}
+
+	// Billing across shops: another shop's billing, invoices and pay links are 404 (never 403), whether the foreign
+	// id is in the shop path or only in the invoice path.
+	for _, v := range all {
+		if v.cookie == "" {
+			continue
+		}
+		for _, o := range all {
+			if o == v || o.cookie == "" {
+				continue
+			}
+			base := "/api/v1/web/shops/" + o.shop + "/billing"
+			expect(run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/billing", method: "GET", path: base, web: true}),
+				http.StatusNotFound, v.name+" reads "+o.name+"'s subscription")
+			expect(run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/billing/invoices", method: "GET", path: base + "/invoices", web: true}),
+				http.StatusNotFound, v.name+" lists "+o.name+"'s invoices")
+			expect(run("write", v, isoCase{route: "post /api/v1/web/shops/{shop_id}/billing/invoices", method: "POST", path: base + "/invoices", web: true,
+				body: map[string]any{"plan_code": "biznes"}}), http.StatusNotFound, v.name+" opens an invoice for "+o.name)
+			expect(run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/billing/invoices/{id}/pay-links", method: "GET",
+				path: base + "/invoices/" + o.invoice + "/pay-links", web: true}), http.StatusNotFound, v.name+" reads "+o.name+"'s pay links")
+			expect(run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/billing/invoices/{id}/pay-links", method: "GET",
+				path: "/api/v1/web/shops/" + v.shop + "/billing/invoices/" + o.invoice + "/pay-links", web: true}),
+				http.StatusNotFound, v.name+" reads "+o.name+"'s invoice through its own shop")
 		}
 	}
 

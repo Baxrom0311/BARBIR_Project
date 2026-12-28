@@ -57,6 +57,7 @@ var schemaMigrations = []migration{
 	{"033", "alerts", alertsSQL},
 	{"034", "business_modules", businessModulesSQL},
 	{"035", "device_codes", deviceCodesSQL},
+	{"037", "billing", billingSQL}, // 036 is assigned to a parallel branch; the merger keeps the list gapless
 }
 
 // migrationLockKey is the session advisory lock that serializes migrations across server instances.

@@ -125,6 +125,10 @@ func (a *API) handleAIReceipt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "ai_not_configured"})
 		return
 	}
+	if !a.requireCloud(w, r) { // suspended / canceled subscription: 402 (the kassa keeps selling)
+		aiLog(shop, start, ai.Usage{}, "subscription_required")
+		return
+	}
 	us, ok := a.aiUsageStore(w)
 	if !ok {
 		return

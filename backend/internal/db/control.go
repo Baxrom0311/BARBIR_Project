@@ -36,15 +36,19 @@ type LicenseImportStats struct {
 // Changed reports whether the import touched any tenant or license row.
 func (s LicenseImportStats) Changed() bool { return s.Tenants > 0 || s.Licenses > 0 }
 
+// A tenant with a billing subscription (migration 037) owns its status: billing writes it, the license import
+// must not flip a paid trial shop back to 'trial' (or an unpaid one back to 'active').
 const upsertTenantSQL = `
 INSERT INTO tenants (id, name, status, created_at, updated_at)
 VALUES ($1, $2, $3, COALESCE($4::timestamptz, NOW()), NOW())
 ON CONFLICT (id) DO UPDATE SET
     name       = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE tenants.name END,
-    status     = EXCLUDED.status,
+    status     = CASE WHEN EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = tenants.id)
+                      THEN tenants.status ELSE EXCLUDED.status END,
     created_at = LEAST(tenants.created_at, EXCLUDED.created_at),
     updated_at = NOW()
-WHERE tenants.status IS DISTINCT FROM EXCLUDED.status
+WHERE (tenants.status IS DISTINCT FROM EXCLUDED.status
+       AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = tenants.id))
    OR (EXCLUDED.name <> '' AND tenants.name IS DISTINCT FROM EXCLUDED.name)
    OR EXCLUDED.created_at < tenants.created_at`
 

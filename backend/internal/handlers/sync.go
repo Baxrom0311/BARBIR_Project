@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Vafoyev/baribr-backend/internal/ai"
+	"github.com/Vafoyev/baribr-backend/internal/billing"
 	"github.com/Vafoyev/baribr-backend/internal/db"
 	"github.com/Vafoyev/baribr-backend/internal/license"
 	"github.com/Vafoyev/baribr-backend/internal/metrics"
@@ -73,6 +74,9 @@ type API struct {
 
 	License           *license.Service
 	LicenseAdminToken string
+	// Billing is the subscription service (PostgreSQL only; nil: billing endpoints answer 501, webhooks 503,
+	// and every shop keeps its cloud features).
+	Billing           *billing.Service
 	LicenseTrustProxy bool
 	// LicenseEnforceSync makes /sync/push require a valid X-License-Token from desktop POS terminals.
 	LicenseEnforceSync bool
@@ -241,6 +245,7 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	// API docs (public, no auth): OpenAPI spec, Redoc page and its vendored script.
 	mux.HandleFunc("GET /api/v1/openapi.yaml", a.handleOpenAPISpec)
 	a.registerWebRoutes(mux.HandleFunc)
+	a.registerBillingRoutes(mux.HandleFunc)
 
 	mux.HandleFunc("GET /api/docs", a.handleDocsPage)
 	mux.HandleFunc("GET /api/docs/redoc.js", a.handleRedocJS)
@@ -762,6 +767,10 @@ func decodeProductCursor(c string) (name, id string, ok bool) {
 }
 
 func (a *API) handleUpsertProduct(w http.ResponseWriter, r *http.Request) {
+	// A cloud edit (phone / web), never used by a kassa (kassas sync through /sync/push, which is never gated).
+	if !a.requireCloud(w, r) {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	rawBody, err := io.ReadAll(r.Body)
 	if err != nil {
