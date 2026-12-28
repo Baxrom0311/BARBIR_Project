@@ -17,6 +17,7 @@ mod auth;
 mod cafe_calls;
 mod cafe_screens;
 mod cafe_waiter;
+mod customer_display;
 mod discovery;
 mod http_util;
 pub(crate) mod mobile_events;
@@ -251,6 +252,10 @@ async fn handle_http_connection(
 
     // Kitchen screen / order board browser pages (cafe phase 4): their own per-shop key in the URL, never the
     // phone's Bearer token. 404 while the module is off.
+    // "Mijoz ekrani" (customer display) page: its own key in the URL; 404 while the setting is off or the key is wrong.
+    if customer_display::is_display_path(path) {
+        return customer_display::serve_display_request(&mut stream, peer_ip, method, path, query, &db).await;
+    }
     if path.starts_with("/cafe/") {
         return cafe_screens::serve_screen_request(&mut stream, peer_ip, method, path, query, &db).await;
     }
