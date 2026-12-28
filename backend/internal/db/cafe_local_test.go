@@ -359,7 +359,7 @@ func TestLocalCafeDeliveryStatus(t *testing.T) {
 		ev("s3", "sale", cafeSale("t1", "sh1", 30000, "", cafeOrder("o3", "t1", "takeaway", 3, 0))),
 		deliveryStatusEv("e1", "d1", "on_way", "Ali", "2026-12-28T10:00:00Z"),
 		deliveryStatusEv("e2", "d1", "delivered", "Ali", "2026-12-28T10:30:00Z"),
-		deliveryStatusEv("e3", "d1", "on_way", "Vali", "2026-12-28T10:40:00Z"), // delivered only yields to cancelled
+		deliveryStatusEv("e3", "d1", "on_way", "Vali", "2026-12-28T10:40:00Z"),  // delivered only yields to cancelled
 		deliveryStatusEv("e4", "nope", "delivered", "", "2026-12-28T10:00:00Z"), // unknown order
 		deliveryStatusEv("e5", "t1", "delivered", "", "2026-12-28T10:00:00Z"),   // not a delivery
 		deliveryStatusEv("e6", "d2", "cancelled", "", "2026-12-28T09:00:00Z"),

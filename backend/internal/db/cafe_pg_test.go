@@ -319,4 +319,13 @@ func TestPostgresCafeDeliveryStatus(t *testing.T) {
 	if err := st.pool.QueryRow(ctx, `SELECT delivery_status FROM cafe_orders WHERE id = 'pdto1'`).Scan(&status); err != nil || status != "" {
 		t.Fatalf("takeaway status = %q %v", status, err)
 	}
+	// /kuryer: the cancelled order is left out, the delivered COD order's cash is handed over
+	rep, err := st.CafeCourierReport(ctx, todayTashkent(), todayTashkent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Couriers) != 1 || rep.Couriers[0].Courier != "Ali" || rep.Delivered != 1 || rep.Open != 0 ||
+		rep.FeesUZS != 10000 || rep.CODCollectedUZS != 60000 || rep.CODOutstandingUZS != 0 {
+		t.Fatalf("courier report = %+v", rep)
+	}
 }

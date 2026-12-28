@@ -78,7 +78,106 @@ func (b *Bot) kafeText(ctx context.Context, arg string, now time.Time) string {
 	}
 	// Guest calls are kept for 48 hours only: a week's count would be wrong.
 	showCalls := from == to
-	return formatCafeReport(label, rep, showCalls)
+	out := formatCafeReport(label, rep, showCalls)
+	// Own couriers: one summary line after the order counts (none without delivery orders).
+	if line := b.courierLine(ctx, from, to); line != "" {
+		out = insertAfterLine(out, "Zalda:", line)
+	}
+	return out
+}
+
+// courierLine is the /kafe courier summary ("" without delivery orders, on error or without the store).
+func (b *Bot) courierLine(ctx context.Context, from, to string) string {
+	cs, ok := b.store.(db.CafeCourierStore)
+	if !ok {
+		return ""
+	}
+	rep, err := cs.CafeCourierReport(ctx, from, to)
+	if err != nil {
+		log.Printf("Telegram: kuryer hisoboti olinmadi: %v", err)
+		return ""
+	}
+	return formatCourierLine(rep)
+}
+
+// formatCourierLine: "Kuryerlar: 5 ta yetkazildi • 2 ta ochiq • kuryerlarda naqd: 60 000 so'm (/kuryer)".
+func formatCourierLine(rep models.CourierReport) string {
+	if rep.Delivered == 0 && rep.Open == 0 {
+		return ""
+	}
+	line := fmt.Sprintf("Kuryerlar: %d ta yetkazildi • %d ta ochiq", rep.Delivered, rep.Open)
+	if rep.CODOutstandingUZS > 0 {
+		line += fmt.Sprintf(" • kuryerlarda naqd: %s so'm", formatUZS(rep.CODOutstandingUZS))
+	}
+	return line + " (/kuryer)"
+}
+
+// insertAfterLine puts line after the first line of text that starts with prefix (at the end when there is none).
+func insertAfterLine(text, prefix, line string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, prefix) {
+			out := append([]string{}, lines[:i+1]...)
+			out = append(out, line)
+			return strings.Join(append(out, lines[i+1:]...), "\n")
+		}
+	}
+	return text + "\n" + line
+}
+
+// kuryerText is the /kuryer reply (HTML): today's deliveries per courier — delivered count, fees, cash on delivery
+// handed over vs still with the courier. Couriers and statuses come from the kassas (cafe_delivery_status events).
+func (b *Bot) kuryerText(ctx context.Context, now time.Time) string {
+	cs, ok := b.store.(db.CafeCourierStore)
+	if !ok || !b.isCafeShop(ctx) {
+		return cafeOnlyHint
+	}
+	label, from, to, _ := cafePeriod("bugun", now)
+	rep, err := cs.CafeCourierReport(ctx, from, to)
+	if err != nil {
+		log.Printf("Telegram: /kuryer olinmadi: %v", err)
+		return "Xatolik: kuryer hisobotini olib bo'lmadi."
+	}
+	return formatCourierReport(label, rep)
+}
+
+// formatCourierReport renders /kuryer (Telegram HTML).
+func formatCourierReport(label string, rep models.CourierReport) string {
+	var sb strings.Builder
+	sb.WriteString("<b>KURYERLAR</b> — " + html.EscapeString(label) + "\n")
+	if len(rep.Couriers) == 0 {
+		sb.WriteString("\nBu davrda yetkazmalar yo'q.")
+		return sb.String()
+	}
+	for _, c := range rep.Couriers {
+		name := "Kuryersiz (hali yuborilmagan)"
+		if strings.TrimSpace(c.Courier) != "" {
+			name = truncateRunes(strings.TrimSpace(c.Courier), 40)
+		}
+		sb.WriteString(fmt.Sprintf("\n<b>%s</b>: %d ta yetkazdi", html.EscapeString(name), c.Delivered))
+		if c.Open > 0 {
+			sb.WriteString(fmt.Sprintf(" • %d ta yo'lda / tayyorlanmoqda", c.Open))
+		}
+		sb.WriteString("\n")
+		if c.FeesUZS > 0 {
+			sb.WriteString(fmt.Sprintf("  Yetkazish haqi: %s so'm\n", formatUZS(c.FeesUZS)))
+		}
+		if c.CODCollectedUZS > 0 {
+			sb.WriteString(fmt.Sprintf("  Naqd topshirdi: %s so'm\n", formatUZS(c.CODCollectedUZS)))
+		}
+		if c.CODOutstandingUZS > 0 {
+			sb.WriteString(fmt.Sprintf("  Topshirishi kerak: %s so'm\n", formatUZS(c.CODOutstandingUZS)))
+		}
+	}
+	sb.WriteString(fmt.Sprintf("\nJami: %d ta yetkazildi • %d ta ochiq", rep.Delivered, rep.Open))
+	if rep.FeesUZS > 0 {
+		sb.WriteString(fmt.Sprintf("\nYetkazish haqi: %s so'm", formatUZS(rep.FeesUZS)))
+	}
+	if rep.CODCollectedUZS > 0 || rep.CODOutstandingUZS > 0 {
+		sb.WriteString(fmt.Sprintf("\nNaqd (kuryer oladi): %s so'm topshirildi • %s so'm kuryerlarda",
+			formatUZS(rep.CODCollectedUZS), formatUZS(rep.CODOutstandingUZS)))
+	}
+	return sb.String()
 }
 
 // taomText is the /taom reply (HTML).
