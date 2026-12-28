@@ -240,4 +240,60 @@ impl Database {
     pub fn set_z_blind_close(&self, on: bool) -> DbResult<()> {
         self.set_setting(SETTING_Z_BLIND_CLOSE, if on { "true" } else { "false" })
     }
+
+    /// Almashtirishlar of a shift: `(count, returned money, new sales money)`. Both halves are already counted in
+    /// the refund / sales totals; this only shows how much of them were exchanges.
+    pub fn shift_exchanges(&self, shift_id: &str) -> DbResult<ShiftExchanges> {
+        self.with_conn(|conn| {
+            let row = conn.query_row(
+                "SELECT COUNT(DISTINCT exchange_id),
+                        COALESCE(-SUM(CASE WHEN is_refund = 1 THEN total_uzs ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN is_refund = 0 THEN total_uzs ELSE 0 END), 0)
+                 FROM sales WHERE shift_id = ?1 AND exchange_id <> ''",
+                params![shift_id],
+                |r| Ok(ShiftExchanges { count: r.get(0)?, returned: r.get(1)?, new_sales: r.get(2)? }),
+            )?;
+            Ok(row)
+        })
+    }
+
+    /// `(label, value, highlight)` rows of the X / Z screens (empty without exchanges).
+    pub fn shift_exchange_rows(&self, shift_id: &str) -> Vec<(String, String, bool)> {
+        self.shift_exchanges(shift_id).map(|x| x.rows()).unwrap_or_default()
+    }
+
+    /// `(label, value)` lines of the printed X / Z report (empty without exchanges).
+    pub fn shift_exchange_print_lines(&self, shift_id: &str) -> Vec<(String, String)> {
+        let x = self.shift_exchanges(shift_id).unwrap_or_default();
+        if x.count == 0 {
+            return Vec::new();
+        }
+        vec![
+            ("ALMASHTIRISH".to_string(), String::new()),
+            ("Soni:".to_string(), format!("{} ta", x.count)),
+            ("Qaytarilgan:".to_string(), format!("{} so'm", format_uzs(x.returned))),
+            ("Yangi tovar:".to_string(), format!("{} so'm", format_uzs(x.new_sales))),
+            ("Farq:".to_string(), format!("{} so'm", format_uzs(x.new_sales - x.returned))),
+        ]
+    }
+}
+
+/// Exchanges of one shift (see [`Database::shift_exchanges`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShiftExchanges {
+    pub count: i64,
+    pub returned: i64,
+    pub new_sales: i64,
+}
+
+impl ShiftExchanges {
+    pub fn rows(&self) -> Vec<(String, String, bool)> {
+        if self.count == 0 {
+            return Vec::new();
+        }
+        vec![
+            (format!("Almashtirish ({} ta): qaytarilgan", self.count), format!("− {}", format_uzs(self.returned)), false),
+            ("Almashtirish: yangi tovar".to_string(), format!("+ {}", format_uzs(self.new_sales)), false),
+        ]
+    }
 }

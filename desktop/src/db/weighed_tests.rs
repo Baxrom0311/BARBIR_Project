@@ -47,7 +47,7 @@ fn sell(db: &Database, items: Vec<(&str, i64, bool)>) -> Result<SaleRecord, DbEr
                 product_id: pid.into(),
                 sold_as_pack: pack,
                 input_qty: qty,
-                marking_code: None,
+                marking_code: None, variant_id: None,
             })
             .collect(),
     })

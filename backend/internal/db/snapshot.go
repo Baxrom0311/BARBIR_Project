@@ -103,11 +103,16 @@ var snapshotSQL = map[string]string{
 			'total_cost_uzs', s.total_cost_uzs, 'net_profit_uzs', s.net_profit_uzs, 'is_refund', s.is_refund,
 			'created_at', s.created_at, 'kassa_no', s.kassa_no,
 			'cash_uzs', s.cash_uzs, 'card_uzs', s.card_uzs, 'debt_uzs', s.debt_uzs,
-			'items', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+			'items', COALESCE((SELECT jsonb_agg((jsonb_build_object(
 				'id', i.id, 'sale_id', i.sale_id, 'product_id', i.product_id, 'product_name', i.product_name,
 				'barcode', i.barcode, 'sold_as_pack', i.sold_as_pack, 'pack_qty', i.pack_qty, 'input_qty', i.input_qty,
 				'base_qty', i.base_qty, 'unit_price', i.unit_price, 'unit_cost', i.unit_cost, 'line_total', i.line_total,
-				'line_profit', i.line_profit, 'marking_code', i.marking_code) ORDER BY i.id)
+				'line_profit', i.line_profit, 'marking_code', i.marking_code)
+				-- clothing lines only (omitempty, as in the payload): other lines keep the old shape
+				|| CASE WHEN i.variant_id <> '' OR i.variant_label <> '' OR i.discount_uzs <> 0 OR i.discount_name <> ''
+					THEN jsonb_build_object('variant_id', i.variant_id, 'variant_label', i.variant_label,
+						'discount_uzs', i.discount_uzs, 'discount_name', i.discount_name)
+					ELSE '{}'::jsonb END) ORDER BY i.id)
 				FROM sale_items i WHERE i.shop_id = s.shop_id AND i.sale_id = s.id), '[]'::jsonb))
 			-- cafe sales only: plain shop sales keep exactly the old shape (no "cafe" key)
 			|| COALESCE((SELECT jsonb_build_object('cafe', jsonb_build_object(
@@ -123,6 +128,9 @@ var snapshotSQL = map[string]string{
 				FROM cafe_orders o WHERE o.shop_id = s.shop_id AND o.sale_id = s.id), '{}'::jsonb)
 			-- linked refunds only (omitempty, as in the sale payload): every other sale keeps the old shape
 			|| CASE WHEN s.refund_of_sale_id <> '' THEN jsonb_build_object('refund_of_sale_id', s.refund_of_sale_id)
+				ELSE '{}'::jsonb END
+			-- exchange sales only (omitempty)
+			|| CASE WHEN s.exchange_id <> '' THEN jsonb_build_object('exchange_id', s.exchange_id)
 				ELSE '{}'::jsonb END)::text
 		FROM sales s WHERE s.shop_id = $1 AND s.kassa_no = $2::int AND (0, s.id) > ($3::int, $4::text)
 		ORDER BY s.id LIMIT $5`,

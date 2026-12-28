@@ -78,7 +78,7 @@ server they are signed in to before acting on it; the server does not change the
 Password endpoints reserve an attempt before verifying (5 per phone+client, 30 per phone, 20 per client per 15 min; IPv6
 clients count by their /64) and run at most 4 argon2 operations at once (`503 busy`, `Retry-After: 2`). Other limits:
 `GET /products` `limit` default 200, max 2000 with keyset paging via `after` / `X-Next-Cursor` (every product carries `unit` = `dona|kg|litr|metr`, plus read-only `expiry_date` / `expiry_days`
-of its latest dated delivery, `null` when none; owner shift views carry `kassa_no` and `cash_diff_reason`; see SYNC_PROTOCOL.md); `POST /sync/push` 120 requests/min per shop (`429 rate_limited`); crash telemetry 30/hour per
+of its latest dated delivery, `null` when none, and read-only `variants` = its active size / colour variants, omitted when none, see "Clothing modules" in SYNC_PROTOCOL.md; owner shift views carry `kassa_no` and `cash_diff_reason`; see SYNC_PROTOCOL.md); `POST /sync/push` 120 requests/min per shop (`429 rate_limited`); crash telemetry 30/hour per
 device; signup 200/hour globally; admin endpoints 10 failed tokens per 15 min per client and `LICENSE_ADMIN_TOKEN` of at least
 32 characters. API responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
 `Cache-Control: no-store`; license keys are redacted from the request log.

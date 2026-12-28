@@ -997,6 +997,7 @@ pub(crate) fn deduct_tx(
                 e.1 = e.1.saturating_add(need);
             } else {
                 recipe_items.push(SaleItemRecord {
+                    extra: Default::default(),
                     id: String::new(),
                     sale_id: sale_id.to_string(),
                     product_id: c.product_id.clone(),

@@ -1,12 +1,14 @@
 pub mod analytics;
 pub mod cart_audit;
 pub mod customers;
+pub mod discounts;
 pub mod intake;
 pub mod product_tax;
 pub mod products;
 pub mod reorder;
 pub mod sales;
 pub mod shift_report;
+pub mod variants;
 
 use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -147,6 +149,8 @@ impl Database {
         Self::migrate_product_search_in(&tx)?;
         tx.commit()?;
         crate::cafe::schema::migrate(conn)?;
+        // Clothing modules: product variants, seasonal discount rules, exchange links.
+        variants::migrate(conn)?;
         Ok(())
     }
 
@@ -537,6 +541,8 @@ mod attention_tests;
 mod supplier_ledger_tests;
 #[cfg(test)]
 mod analytics_tests;
+#[cfg(test)]
+mod clothing_tests;
 
 #[cfg(test)]
 mod poison_tests {

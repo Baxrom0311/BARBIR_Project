@@ -42,7 +42,7 @@ fn sell_cash(db: &Database, pid: &str, shift: &Shift, name: &str, qty: i64) -> s
         customer_phone: String::new(),
         discount_uzs: 0,
         paid_uzs: 0,
-        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None }],
+        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None }],
     })
     .unwrap()
 }
@@ -594,7 +594,7 @@ fn sell_with_discount(db: &Database, pid: &str, shift: &Shift, discount: i64) ->
         customer_phone: String::new(),
         discount_uzs: discount,
         paid_uzs: 0,
-        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: 10, marking_code: None }],
+        items: vec![CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: 10, marking_code: None, variant_id: None }],
         cafe: None,
     })
 }

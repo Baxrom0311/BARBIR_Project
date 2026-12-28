@@ -1,4 +1,7 @@
 import '../core/utils/formatters.dart';
+import 'product_variant.dart';
+
+export 'product_variant.dart';
 
 /// Products whose latest delivery expires within [withinDays] days (or already expired), soonest first.
 List<Product> expiringProducts(
@@ -47,6 +50,7 @@ class Product {
     this.trackStock = true,
     this.minQty = 0,
     this.maxQty = 0,
+    this.variants = const [],
   }) : _unit = unit;
 
   final String id;
@@ -78,6 +82,25 @@ class Product {
 
   /// Target stock in base units (0 = unset) used to size the suggested order.
   final int maxQty;
+
+  /// Sizes / colors (`variants` module). JSON `variants`, absent / null / [] = none. Inactive ones are kept.
+  final List<ProductVariant> variants;
+
+  /// Variants that can be sold / scanned.
+  List<ProductVariant> get activeVariants => [
+    for (final v in variants)
+      if (v.isActive) v,
+  ];
+
+  /// The active variant whose barcode is [code] (trimmed), or null.
+  ProductVariant? variantByBarcode(String code) {
+    final c = code.trim();
+    if (c.isEmpty) return null;
+    for (final v in variants) {
+      if (v.isActive && v.barcode == c) return v;
+    }
+    return null;
+  }
 
   /// `dona`, `kg`, `litr` or `metr`. Absent (old server) means `dona`, or `kg` for a weighed product.
   String get unit => normalizeUnit(_unit, isWeighed: isWeighed);
@@ -144,7 +167,13 @@ class Product {
         category.toLowerCase().contains(q) ||
         barcode.toLowerCase().contains(q) ||
         (packBarcode?.toLowerCase().contains(q) ?? false) ||
-        (sku?.toLowerCase().contains(q) ?? false);
+        (sku?.toLowerCase().contains(q) ?? false) ||
+        variants.any(
+          (v) =>
+              v.isActive &&
+              ((v.barcode.isNotEmpty && v.barcode.toLowerCase().contains(q)) ||
+                  (v.sku.isNotEmpty && v.sku.toLowerCase().contains(q))),
+        );
   }
 
   static String? _cleanSku(Object? raw) {
@@ -178,6 +207,7 @@ class Product {
     bool? trackStock,
     int? minQty,
     int? maxQty,
+    List<ProductVariant>? variants,
   }) {
     return Product(
       id: id,
@@ -203,6 +233,7 @@ class Product {
       trackStock: trackStock ?? this.trackStock,
       minQty: minQty ?? this.minQty,
       maxQty: maxQty ?? this.maxQty,
+      variants: variants ?? this.variants,
     );
   }
 
@@ -217,8 +248,9 @@ class Product {
         json['is_weighed'] == 1 ||
         isMeasuredUnit(rawUnit);
     final unit = weighed ? rawUnit : 'dona';
+    final id = (json['id'] ?? '').toString();
     return Product(
-      id: (json['id'] ?? '').toString(),
+      id: id,
       name: (json['name'] ?? '').toString(),
       barcode: (json['barcode'] ?? '').toString(),
       packBarcode: json['pack_barcode']?.toString(),
@@ -241,6 +273,7 @@ class Product {
       trackStock: json['track_stock'] != false && json['track_stock'] != 0,
       minQty: (json['min_qty'] as num?)?.toInt() ?? 0,
       maxQty: (json['max_qty'] as num?)?.toInt() ?? 0,
+      variants: ProductVariant.listFromJson(json['variants'], productId: id),
     );
   }
 
@@ -270,6 +303,45 @@ class Product {
       if (!trackStock) 'track_stock': false,
       'min_qty': minQty,
       'max_qty': maxQty,
+      // Only products with variants carry the key, so every other product serializes exactly as before.
+      if (variants.isNotEmpty) 'variants': [for (final v in variants) v.toJson()],
     };
   }
+}
+
+/// A catalog hit of a scanned code: the product, whether its pack barcode matched, and the variant
+/// whose barcode matched (null for the product's own barcodes).
+class ProductCodeMatch {
+  const ProductCodeMatch({
+    required this.product,
+    this.matchedPackBarcode = false,
+    this.variant,
+  });
+
+  final Product product;
+  final bool matchedPackBarcode;
+  final ProductVariant? variant;
+}
+
+/// Looks [candidates] (most likely first) up in [products]: product / pack barcodes first, exactly as before;
+/// only when none of them matches, an active variant barcode resolves to its parent product.
+ProductCodeMatch? matchProductCode(
+  Iterable<Product> products,
+  Iterable<String> candidates,
+) {
+  for (final candidate in candidates) {
+    for (final p in products) {
+      final isUnit = p.barcode == candidate;
+      if (isUnit || p.packBarcode == candidate) {
+        return ProductCodeMatch(product: p, matchedPackBarcode: !isUnit);
+      }
+    }
+  }
+  for (final candidate in candidates) {
+    for (final p in products) {
+      final v = p.variantByBarcode(candidate);
+      if (v != null) return ProductCodeMatch(product: p, variant: v);
+    }
+  }
+  return null;
 }

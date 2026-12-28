@@ -739,6 +739,7 @@ fn cart_from_tuples(db: &Database, lines: &[LineT]) -> (Vec<CartLine>, usize) {
                     marking_code: marking.clone(),
                     note: note.clone(),
                     combo,
+                    variant_id: None,
                 });
             }
             _ => skipped += 1,
@@ -932,7 +933,7 @@ fn order_total(db: &Database, order: &OpenOrder) -> (i64, i64) {
             let as_pack = l.sold_as_pack && !p.is_weighed && p.pack_qty > 1;
             let weighed = p.is_weighed;
             let combo = table_combo(db, &l.product_id, &crate::cafe::combos::picks_key(&l.combo_picks), as_pack);
-            let line = CartLine { product: p, sold_as_pack: as_pack, qty: l.qty, marking_code: None, note: String::new(), combo };
+            let line = CartLine { product: p, sold_as_pack: as_pack, qty: l.qty, marking_code: None, note: String::new(), combo, variant_id: None };
             total = total.saturating_add(line.line_total());
             count += if weighed { 1 } else { l.qty.max(0) };
         }
@@ -1505,7 +1506,7 @@ mod tests {
     }
 
     fn cl(p: &crate::db::products::Product, qty: i64) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None }
+        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None, variant_id: None }
     }
 
     fn table(db: &Database, label: &str) -> crate::cafe::open_orders::CafeTable {

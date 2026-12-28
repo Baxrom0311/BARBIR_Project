@@ -34,7 +34,7 @@ Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_clos
 `inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`,
 `cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration"), `cafe_kitchen_status` (see "Cafe analytics links"),
 `cafe_delivery_status` (see "Cafe delivery status"), `loyalty_entry` (see "Cafe loyalty"), `cafe_prep_time` (see "Cafe kitchen preparation times"),
-`cart_removal`
+`cart_removal`, `product_variant_upsert`, `discount_rule_upsert` (see "Clothing modules")
 (authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
 not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
 to an older server without losing events. (`cafe_features`, `cafe_config`, `cafe_kitchen_status`, `cafe_delivery_status`, `loyalty_entry` and `cafe_prep_time` are KNOWN types: a malformed one is still rejected.)
@@ -351,6 +351,32 @@ units or grams), unit, amount (so'm at the receipt's prices), action: remove|dec
 the same SQLite transaction as the local row, under `entity_id = id`. The server stores it once per `(shop_id, id)` in
 `cart_removals` (migration 031) and in `sync_log`. It has no stock effect. Other kassas pull it and ignore it.
 
+## Clothing modules (migration 038, all backwards compatible)
+Modules `variants`, `exchange`, `seasonal_discounts` (docs/design/business-types.md). They are on by default only for the
+clothing business type; a shop that never saved a module profile keeps the grocery set (the new modules stay off).
+Parsing / validation: `backend/internal/models/clothing.go`. The single-shop JSON store accepts and relays the two new events
+without projecting them.
+
+- **`product_variant_upsert`** (`entity_id` = variant id). Payload `{id, product_id, size, color, sku, barcode ("" = none),
+  sale_price (int UZS or null = the product's price), stock_qty, is_active, created_at, updated_at}`. Missing `id` / `product_id`
+  is rejected. Last writer wins by `updated_at` (a stale edit is accepted, not relayed). `stock_qty` is IGNORED (a new variant
+  starts at 0, an existing one keeps its stock); `product_id` is fixed at creation. A barcode already used by another variant of
+  the shop is not an error: the variant is stored without it and the relayed payload carries `"barcode": ""`,
+  `"barcode_requested": "<sent>"`, `"barcode_conflict": true` (same shape as the product SKU rule). Stored in `product_variants`.
+- **`sale`** gains optional fields. Items: `variant_id`, `variant_label` (e.g. `"Ko'ylak · M · Qora"`), `discount_uzs` (the seasonal
+  line discount, already subtracted from `line_total`), `discount_name` (rule name). Sale: `exchange_id` (the same value on the
+  refund record and the new sale of one exchange). A line with a `variant_id` the server knows moves that variant's stock by the
+  same delta as the product (sale `-base_qty`, refund `+base_qty`); the product keeps the aggregate. An unknown variant id only
+  moves the product. A refund only reverses the lines it carries: an exchange refund may cover part of the original receipt.
+- **`stock_intake`** gains optional `variant_id`: stored with the delivery; a known variant also gets `total_base_qty`.
+- **`discount_rule_upsert`** (`entity_id` = rule id). Payload `{id, name (1..80 chars), percent (1..90), starts_on, ends_on
+  (YYYY-MM-DD, starts_on <= ends_on), scope: all|category|products, categories (<= 50 names), product_ids (<= 500), is_active,
+  created_at, updated_at}`. Invalid = rejected. Last writer wins by `updated_at`; deleting a rule is `is_active: false`. The kassa
+  applies the rules (the server keeps and relays them, table `discount_rules`).
+- `GET /api/v1/products`: each product carries `variants` (active only, sorted by size then color; omitted when none), one query
+  per page. `restore/snapshot` `sales` items carry the four item fields and the sale `exchange_id` when set (variants and rules are
+  restored from `sync_log` / the daily backup).
+
 
 ## Stock rules (v2.1, from the code review)
 - **Stock only moves through events**, never through `product_upsert`: the server ignores `stock_qty` in `product_upsert` (inserts new
@@ -387,6 +413,7 @@ single-shop JSON store keeps no structured customers/suppliers and has no restor
 | **Receipt config** (header/footer, paper width, printer, encoding) | NOT synced | |
 | **Held (parked) carts** | NOT synced | Lost with the kassa. |
 | Cart removals (lines taken off before payment) | `cart_removals` (event `cart_removal`, migration 031) and `sync_log` | Rows written before this version stay local. |
+| Clothing: product variants, discount rules | `product_variants`, `discount_rules` (events `product_variant_upsert`, `discount_rule_upsert`, migration 038) and `sync_log` | Not a `restore/snapshot` section yet (daily backup / `sync_log` only). |
 | Full list of local tables and their sync status | `docs/research/sync-coverage.md` | |
 | Crash logs | `crash_reports` (telemetry, not part of tenant backups) | |
 | Accounts, shop links, licences | `accounts`, `account_shops`, licence registry (JSON file) | Global, not per tenant: not in the tenant backup; back up the database / licence file with the host script. |

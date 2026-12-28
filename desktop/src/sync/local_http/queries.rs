@@ -108,18 +108,27 @@ pub(crate) fn build_local_movements(db: &Database, limit: i64) -> Vec<MobileMove
 /// absent value as `true`). Added here so the `Product` DTO, and with it every outbox payload, stays unchanged.
 pub(crate) fn products_json_with_track_stock(db: &Database, list: &[Product]) -> String {
     let stockless = db.stockless_product_ids().unwrap_or_default();
+    // O'lcham / rang variantlari (same "variants" array as the cloud; absent for products without them).
+    let variants = db.active_variants_by_product().unwrap_or_default();
     let mut value = match serde_json::to_value(list) {
         Ok(v) => v,
         Err(_) => return "[]".into(),
     };
     if let Some(items) = value.as_array_mut() {
         for item in items.iter_mut() {
+            let item_id: Option<String> = item.get("id").and_then(serde_json::Value::as_str).map(str::to_string);
             let tracked = item
                 .get("id")
                 .and_then(serde_json::Value::as_str)
                 .map_or(true, |id| !stockless.contains(id));
             if let Some(obj) = item.as_object_mut() {
                 obj.insert("track_stock".into(), serde_json::Value::Bool(tracked));
+                let vs = item_id.as_deref().and_then(|id| variants.get(id));
+                if let Some(vs) = vs {
+                    if let Ok(arr) = serde_json::to_value(vs) {
+                        obj.insert("variants".into(), arr);
+                    }
+                }
             }
         }
     }

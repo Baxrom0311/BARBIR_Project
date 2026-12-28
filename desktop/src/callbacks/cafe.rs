@@ -1272,6 +1272,7 @@ mod tests {
             marking_code: None,
             note: String::new(),
             combo: None,
+            variant_id: None,
         }
     }
 
@@ -1348,6 +1349,7 @@ mod tests {
 
     fn sale(cafe: Option<CafeOrderRecord>) -> SaleRecord {
         SaleRecord {
+            exchange_id: None,
             id: "s1".into(), receipt_number: 7, shift_id: String::new(), cashier_name: "k".into(),
             payment_method: crate::db::sales::PaymentMethod::Cash, customer_name: String::new(),
             subtotal_uzs: 32_000, discount_uzs: 2_000, total_uzs: 33_000, paid_uzs: 33_000, change_uzs: 0,

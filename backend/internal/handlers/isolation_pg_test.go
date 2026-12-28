@@ -307,6 +307,9 @@ func isoSeed(v *isoTenant, extra int) []models.OutboxEvent {
 		isoEv("e-wo", "writeoff", `{"id":"wo-1","product_id":"p-1","product_name":"Cola `+m+`","qty_base":1,"total_loss":900,"reason":"Buzilgan `+m+`","created_at":"2026-12-03T00:00:00Z"}`),
 		isoEv("e-au", "inventory_audit", `{"id":"au-1","title":"Sanoq `+m+`","created_at":"2026-12-04T00:00:00Z","items":[{"product_id":"p-1","barcode":"4780000000011","expected_qty":0,"counted_qty":0}]}`),
 		isoEv("e-cd", "customer_debt_tx", fmt.Sprintf(`{"id":"cd-1","customer_name":"Mijoz %s","tx_type":"debt","amount_uzs":%d,"payment_method":"cash","created_at":"2026-12-02T00:00:00Z"}`, m, v.debt)),
+		// clothing: same variant id AND barcode in every shop (the barcode is unique per shop only)
+		isoEv("e-var", "product_variant_upsert", `{"id":"var-1","product_id":"p-1","size":"M","color":"Rang `+m+`","barcode":"2000000000017","sale_price":null,"is_active":true,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}`),
+		isoEv("e-disc", "discount_rule_upsert", `{"id":"disc-1","name":"Chegirma `+m+`","percent":10,"starts_on":"2026-06-01","ends_on":"2026-08-31","scope":"all","is_active":true,"updated_at":"2026-12-01T00:00:00Z"}`),
 	}
 	for i := 1; i <= extra; i++ {
 		evs = append(evs, isoEv(fmt.Sprintf("e-x%d", i), "product_upsert", fmt.Sprintf(`{"id":"p-x%d","name":"Extra %d %s","barcode":"47800000099%d","pack_qty":1,"stock_qty":0,"min_stock_qty":0,"sale_price":100,"is_active":true,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}`, i, i, m, i)))
@@ -348,6 +351,26 @@ func isoCheckModules(t *testing.T, v *isoTenant, body []byte) {
 	if m.BusinessType != want {
 		t.Errorf("%s modules: business_type %q, want %q (%s)", v.name, m.BusinessType, want, body)
 	}
+}
+
+// isoCheckProductVariants: GET /products carries the shop's own variant of p-1 (clothing module), never another's.
+func isoCheckProductVariants(t *testing.T, v *isoTenant, body []byte) {
+	t.Helper()
+	var ps []models.Product
+	if err := json.Unmarshal(body, &ps); err != nil {
+		t.Errorf("%s products: %s", v.name, body)
+		return
+	}
+	for _, p := range ps {
+		if p.ID != "p-1" {
+			continue
+		}
+		if len(p.Variants) != 1 || p.Variants[0].ID != "var-1" || p.Variants[0].Color != "Rang "+v.marker {
+			t.Errorf("%s products: p-1 variants = %+v", v.name, p.Variants)
+		}
+		return
+	}
+	t.Errorf("%s products: p-1 missing: %s", v.name, body)
 }
 
 func isoCheckStats(t *testing.T, v *isoTenant, body []byte) {
@@ -393,7 +416,7 @@ func isoReadCases(v *isoTenant) []isoCase {
 		{route: "get /api/v1/analytics/products/{id}", method: "GET", path: "/api/v1/analytics/products/p-1"},
 		{route: "get /api/v1/analytics/insights", method: "GET", path: "/api/v1/analytics/insights"},
 		{route: "get /api/v1/analytics/whatif", method: "GET", path: "/api/v1/analytics/whatif?product_id=p-1&price=2000"},
-		{route: "get /api/v1/products", method: "GET", path: "/api/v1/products", own: true},
+		{route: "get /api/v1/products", method: "GET", path: "/api/v1/products", own: true, check: isoCheckProductVariants},
 		{route: "get /api/v1/movements", method: "GET", path: "/api/v1/movements", own: true},
 		{route: "post /api/v1/auth/link/offer", method: "POST", path: "/api/v1/auth/link/offer", hdr: dev},
 		{route: "get /api/v1/auth/qr/info", method: "GET", path: "/api/v1/auth/qr/info?code=ABCD-EFGH"},
@@ -652,7 +675,7 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 			body: models.SyncPushRequest{DeviceID: "kassa1-" + v.marker, Events: isoSeed(v, i)}})
 		var pr models.SyncPushResponse
 		_ = json.Unmarshal(rec.Body.Bytes(), &pr)
-		if rec.Code != http.StatusOK || len(pr.RejectedIDs) != 0 || len(pr.AcceptedIDs) != 10+i {
+		if rec.Code != http.StatusOK || len(pr.RejectedIDs) != 0 || len(pr.AcceptedIDs) != 12+i {
 			t.Fatalf("seed %s: %d %s", v.name, rec.Code, rec.Body)
 		}
 		expect(run("seed", v, isoCase{route: "post /api/v1/heartbeat", method: "POST", path: "/api/v1/heartbeat", hdr: kassa,

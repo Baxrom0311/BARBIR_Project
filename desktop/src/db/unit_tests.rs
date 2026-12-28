@@ -36,7 +36,7 @@ fn sell(db: &Database, product_id: &str, qty: i64) -> Result<SaleRecord, DbError
         customer_phone: String::new(),
         discount_uzs: 0,
         paid_uzs: 0,
-        items: vec![CheckoutItemInput { product_id: product_id.into(), sold_as_pack: false, input_qty: qty, marking_code: None }],
+        items: vec![CheckoutItemInput { product_id: product_id.into(), sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None }],
     })
 }
 

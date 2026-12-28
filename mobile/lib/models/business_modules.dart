@@ -18,7 +18,9 @@ class BusinessModules {
   /// False until the owner saved a module profile (then [effective] is authoritative).
   final bool configured;
 
-  /// Codes of the modules that are on (`nasiya`, `reorder`, `price_tags` ...).
+  /// Codes of the modules that are on (`nasiya`, `reorder`, `price_tags`, `variants` ...).
+  /// Clothing modules `variants`, `exchange`, `seasonal_discounts` are built; a never-configured shop's
+  /// server list keeps them off, while [has] stays true here (read-only display only, e.g. product variants).
   final Set<String> effective;
 
   /// Whether a screen / button of module [code] is shown. Not configured = always true.

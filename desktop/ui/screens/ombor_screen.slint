@@ -1,5 +1,6 @@
 import { Theme, ProductRow, OrderRow } from "../theme.slint";
 import { Modules } from "../modules.slint";
+import { ClothingState } from "../clothing.slint";
 import { Icon } from "../components/icons.slint";
 
 // O2: product list. Chips (all / low / out / not selling) with a one-line money summary, six columns, "+ Kirim" and "⋯".
@@ -66,6 +67,17 @@ export component OmborScreen inherits Rectangle {
                 pill-text := Text { text: pill; font-size: 13px; font-weight: 700; color: root.active-filter == fidx ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
             }
             Rectangle { horizontal-stretch: 1; }
+            // Mavsumiy chegirma: the rules window (only with the module on).
+            if Modules.seasonal-discounts: Rectangle {
+                width: disc-text.preferred-width + 32px;
+                height: 40px;
+                border-radius: 20px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: #FDBA74;
+                TouchArea { mouse-cursor: pointer; clicked => { ClothingState.open-discounts(); } }
+                disc-text := Text { text: "% Chegirmalar"; font-size: 13px; font-weight: 700; color: #C2410C; horizontal-alignment: center; vertical-alignment: center; }
+            }
             if root.show-cost: HorizontalLayout {
                 spacing: 4px;
                 alignment: end;
@@ -281,7 +293,7 @@ export component OmborScreen inherits Rectangle {
                     x: parent.width - self.width - 20px;
                     y: Math.min(Math.max(root.more-y - overlay.absolute-position.y, 40px), parent.height - 140px);
                     width: 240px;
-                    height: 3 * 44px;
+                    height: (Modules.variants ? 4 : 3) * 44px;
                     border-radius: 14px;
                     background: Theme.k-key-bg;
                     border-width: 1.5px;
@@ -291,6 +303,12 @@ export component OmborScreen inherits Rectangle {
                     drop-shadow-color: #131B2640;
                     clip: true;
                     VerticalLayout {
+                        if Modules.variants: Rectangle {
+                            height: 44px;
+                            TouchArea { mouse-cursor: pointer; clicked => { ClothingState.open-variants(root.more-id); root.more-id = ""; } }
+                            Text { x: 16px; text: "Variantlar (o'lcham / rang)"; font-size: 14px; font-weight: 700; color: #C2410C; vertical-alignment: center; }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        }
                         Rectangle {
                             height: 44px;
                             TouchArea { mouse-cursor: pointer; clicked => { root.edit-product(root.more-id); root.more-id = ""; } }

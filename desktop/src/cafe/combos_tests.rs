@@ -88,7 +88,7 @@ fn try_sell(db: &Database, items: Vec<(&str, i64)>, cafe: Option<CafeOrderMeta>)
         paid_uzs: 0,
         items: items
             .into_iter()
-            .map(|(pid, qty)| CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None })
+            .map(|(pid, qty)| CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None })
             .collect(),
         cafe,
     })
@@ -519,7 +519,7 @@ fn short_components_sell_with_the_owner_approval() {
                 customer_phone: String::new(),
                 discount_uzs: 0,
                 paid_uzs: 0,
-                items: vec![CheckoutItemInput { product_id: fx.kombo.clone(), sold_as_pack: false, input_qty: 11, marking_code: None }],
+                items: vec![CheckoutItemInput { product_id: fx.kombo.clone(), sold_as_pack: false, input_qty: 11, marking_code: None, variant_id: None }],
                 cafe: None,
             },
             Some("Egasi"),

@@ -14,6 +14,9 @@ pub(crate) struct CartLine {
     /// Kafe kombo: shu qatorning tarkibi (tanlangan almashtirishlar bilan). `None` = oddiy qator (do'konda doim),
     /// yoki tarkibi tanlanmagan kombo (skaner / stol / telefon) — u standart tarkib bilan sotiladi.
     pub(crate) combo: Option<crate::cafe::combos::ComboPick>,
+    /// O'lcham / rang varianti: `product` is then the variant view of the product (its label, price, stock and
+    /// barcode, see `db::variants::overlay`) while `product.id` stays the product's id. `None` everywhere else.
+    pub(crate) variant_id: Option<String>,
 }
 
 impl CartLine {
@@ -24,10 +27,27 @@ impl CartLine {
 
     /// Savat qatoridagi nom: kombo bo'lsa tarkibi bilan ("Kombo 1 (Burger, Fri, Fanta (+3 000))").
     pub(crate) fn display_name(&self) -> String {
-        match &self.combo {
+        let name = match &self.combo {
             Some(c) if !c.items.is_empty() => format!("{} ({})", self.product.name, c.summary()),
             _ => self.product.name.clone(),
+        };
+        match self.seasonal_discount() {
+            Some((pct, _)) => format!("{name} (-{pct}%)"),
+            None => name,
         }
+    }
+
+    /// What the stock of this line is counted against: the variant, else the product.
+    pub(crate) fn stock_key(&self) -> String {
+        match &self.variant_id {
+            Some(v) => format!("variant:{v}"),
+            None => self.product.id.clone(),
+        }
+    }
+
+    /// Mavsumiy chegirma of this line (`(percent, rule name)`): the same rule checkout applies.
+    pub(crate) fn seasonal_discount(&self) -> Option<(i64, String)> {
+        crate::db::discounts::cached_rule_for(&self.product.id, &self.product.category)
     }
 
     /// Weighed line: `qty` is GRAMS and the price is so'm per kg (see `crate::weight`).
@@ -52,7 +72,17 @@ impl CartLine {
         }
     }
 
+    /// The line after the seasonal discount (what checkout charges for it).
     pub(crate) fn line_total(&self) -> i64 {
+        let gross = self.gross_total();
+        match self.seasonal_discount() {
+            Some((pct, _)) => gross - crate::db::discounts::line_discount(gross, pct),
+            None => gross,
+        }
+    }
+
+    /// The line before the seasonal discount.
+    pub(crate) fn gross_total(&self) -> i64 {
         // The weight dialog bounds the weight, so a weighed amount always fits; 0 only guards a corrupt value.
         crate::weight::line_amount(self.is_weighed(), self.unit_price(), self.qty)
             .unwrap_or(0)

@@ -62,6 +62,9 @@ type Product struct {
 	// TrackStock: false = a dish sold without stock (cafe mode). Optional on the wire: absent (nil) means true
 	// for a new product and keeps the stored value on an update.
 	TrackStock *bool `json:"track_stock,omitempty"`
+	// Variants is read-only (GET /products, clothing module): the product's active size / colour variants, sorted
+	// by size then colour. Never read from a product_upsert payload (variants travel as product_variant_upsert).
+	Variants []ProductVariant `json:"variants,omitempty"`
 }
 
 // TracksStock reports whether sales move this product's stock (nil = true).
@@ -239,6 +242,12 @@ type SaleItemRecord struct {
 	LineTotal   int64   `json:"line_total"`
 	LineProfit  int64   `json:"line_profit"`
 	MarkingCode *string `json:"marking_code"`
+	// Clothing modules (optional, omitted by older senders): the variant sold, its printable label
+	// ("Ko'ylak · M · Qora"), and the seasonal discount already subtracted from LineTotal with the rule's name.
+	VariantID    string `json:"variant_id,omitempty"`
+	VariantLabel string `json:"variant_label,omitempty"`
+	DiscountUZS  int64  `json:"discount_uzs,omitempty"`
+	DiscountName string `json:"discount_name,omitempty"`
 }
 
 type SaleRecord struct {
@@ -270,6 +279,9 @@ type SaleRecord struct {
 	// RefundOfSaleID is the sale a refund reverses (desktop sales.refund_of_sale_id). Optional: kassas older than
 	// this field and plain sales leave it out; the server keeps it only on refunds (migration 019).
 	RefundOfSaleID string `json:"refund_of_sale_id,omitempty"`
+	// ExchangeID links the refund record and the new sale of one exchange (clothing module "exchange"): both
+	// carry the same value. The refund may cover only some lines of the original sale. Optional.
+	ExchangeID string `json:"exchange_id,omitempty"`
 }
 
 // NormalizeRefundLink trims RefundOfSaleID and drops it on a non-refund sale or when it points at the sale itself.
@@ -319,6 +331,8 @@ type StockIntakeRecord struct {
 	CreatedAt string `json:"created_at"`
 	// ExpiryDate is the optional expiry of this delivery (YYYY-MM-DD); absent or empty = none.
 	ExpiryDate string `json:"expiry_date,omitempty"`
+	// VariantID is the variant this delivery is for (clothing module "variants"); absent or empty = the product.
+	VariantID string `json:"variant_id,omitempty"`
 }
 
 // StockAdjustRecord is the payload of a stock_adjust event: a signed correction in base units (grams for

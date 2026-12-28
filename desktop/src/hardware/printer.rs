@@ -197,6 +197,9 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
             let short: String = code.chars().take(24).collect();
             push_ascii_line(&mut buf, &format!("   [Asl Belgisi: {short}]"));
         }
+        if let Some(d) = item.discount_label() {
+            push_ascii_line(&mut buf, &format!("   {d}"));
+        }
         // Cafe combo: its components under the one priced line, indented and unpriced (none for other lines).
         for c in crate::cafe::combos::sale_item_components(sale.cafe.as_ref(), idx, &item.product_id) {
             push_ascii_line(&mut buf, &crate::cafe::combos::receipt_component_line(c));
@@ -1592,6 +1595,7 @@ mod refund_qr_tests {
 
     fn sale(id: &str, is_refund: bool) -> SaleRecord {
         SaleRecord {
+            exchange_id: None,
             id: id.into(),
             cafe: None,
             receipt_number: 7,

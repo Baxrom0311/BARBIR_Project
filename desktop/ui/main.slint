@@ -94,6 +94,7 @@ import { CafeTablesState, CafeTableTile, CafeZoneChip, CafeSplitRow, CafeEqualSh
 import { CafeAnalyticsState, CafeHourBar, CafeDishRow } from "cafe/cafe_analytics_tab.slint";
 import { CustomerDisplay } from "customer_display.slint";
 import { Modules, BizModuleRow } from "modules.slint";
+import { ClothingState, VariantRow, DiscountRow, ExchangeLineRow, VariantsModal, DiscountsModal, ExchangeModal, ExchangeBar } from "clothing.slint";
 
 export {
     Theme,
@@ -148,6 +149,7 @@ export { CafeTablesState, CafeTableTile, CafeZoneChip, CafeSplitRow, CafeEqualSh
 export { CafeAnalyticsState, CafeHourBar, CafeDishRow }
 export { CustomerDisplay }
 export { Modules, BizModuleRow }
+export { ClothingState, VariantRow, DiscountRow, ExchangeLineRow }
 export component MainWindow inherits Window {
     title: "Bari Biz! — POS & Ombor";
     icon: @image-url("../assets/baribiz_icon.png");
@@ -1934,6 +1936,25 @@ export component MainWindow inherits Window {
         rest => { root.refund-rest(); }
         confirm => { root.refund-confirm(); }
         cancel => { root.refund-modal-open = false; }
+    }
+
+    // Kiyim / poyabzal modullari (Modules.variants / exchange / seasonal-discounts)
+    if ClothingState.exchange-active && Modules.exchange && root.is-authenticated && !Theme.is-ombor: ExchangeBar {
+        x: 160px;
+        y: 62px;
+        width: max(300px, parent.width - 160px - 314px);
+    }
+    if ClothingState.exchange-open && Modules.exchange: ExchangeModal {
+        width: parent.width;
+        height: parent.height;
+    }
+    if ClothingState.variants-open && Modules.variants: VariantsModal {
+        width: parent.width;
+        height: parent.height;
+    }
+    if ClothingState.discounts-open && Modules.seasonal-discounts: DiscountsModal {
+        width: parent.width;
+        height: parent.height;
     }
 
     // Weight entry overlay (weighed goods)

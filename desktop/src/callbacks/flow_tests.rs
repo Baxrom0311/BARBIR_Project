@@ -166,7 +166,7 @@ impl Harness {
                 customer_phone: String::new(),
                 discount_uzs: 0,
                 paid_uzs: 0,
-                items: vec![CheckoutItemInput { product_id: pid, sold_as_pack: false, input_qty: qty, marking_code: None }],
+                items: vec![CheckoutItemInput { product_id: pid, sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None }],
             })
             .expect("sale");
     }
@@ -386,7 +386,7 @@ fn k11_z_close_needs_a_count_a_reason_for_the_difference_and_no_waiting_receipts
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None, note: String::new(), combo: None });
+        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None, note: String::new(), combo: None, variant_id: None });
         crate::view::persist_carts(&st);
     }
     // ---- Z screen with a receipt still waiting
@@ -535,7 +535,7 @@ fn lines_taken_off_a_receipt_before_payment_are_audited_for_the_shift() {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None });
+        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None, variant_id: None });
     }
     h.ui.invoke_dec_qty(0); // 3 -> 2: one Suv off the receipt
     h.ui.invoke_remove_item(0); // the remaining 2
@@ -920,7 +920,7 @@ fn z_close_with_cash_on_delivery_still_out_needs_the_owner_pin() {
                 customer_phone: String::new(),
                 discount_uzs: 0,
                 paid_uzs: 0,
-                items: vec![CheckoutItemInput { product_id: pid, sold_as_pack: false, input_qty: 5, marking_code: None }],
+                items: vec![CheckoutItemInput { product_id: pid, sold_as_pack: false, input_qty: 5, marking_code: None, variant_id: None }],
             })
             .expect("delivery sale");
     }
@@ -978,7 +978,7 @@ fn held_receipts_keep_dish_notes_and_the_order_type_across_a_restart() {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        let line = |qty: i64, note: &str| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: note.into(), combo: None };
+        let line = |qty: i64, note: &str| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: note.into(), combo: None, variant_id: None };
         st.carts = vec![vec![line(1, "piyozsiz"), line(2, "")], vec![line(3, "muzsiz")]];
         // the second receipt is a takeaway
         crate::callbacks::cafe::restore_held_order_types(&[(1, "takeaway".to_string())]);
@@ -1021,7 +1021,7 @@ fn held_delivery_receipt_keeps_its_phone_address_and_fee_across_a_restart() {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        let line = |qty: i64| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None };
+        let line = |qty: i64| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None, variant_id: None };
         st.carts = vec![vec![line(1)], vec![line(2)]];
         // the second receipt is a delivery with its details attached
         crate::callbacks::cafe::restore_held_order_types(&[(1, "delivery".to_string())]);

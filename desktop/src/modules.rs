@@ -3,8 +3,9 @@
 //!
 //! The profile `{business_type, modules (owner overrides), updated_at}` is stored in `settings` (key
 //! [`KEY_BUSINESS_MODULES`]) and travels as the `business_modules` sync event (last writer wins by `updated_at`).
-//! No profile = never configured (every kassa before this feature): every built module stays ON, so nothing
-//! disappears for existing shops. A module switched off only hides screens and buttons; no data is deleted.
+//! No profile = never configured (every kassa before this feature): every module that existed before the profile
+//! ([`legacy_on`], the grocery set) stays ON, so nothing disappears for existing shops; modules built later
+//! (variants, exchange, seasonal_discounts) stay OFF until the owner picks them. A module switched off only hides screens and buttons; no data is deleted.
 //!
 //! Cafe mode keeps its own switches in [`CafeFeatures`]; the cafe modules here (tables, kitchen, modifiers, recipes,
 //! waiter, delivery) are aliases read from it, so older cafe kassas keep working unchanged.
@@ -47,9 +48,9 @@ pub const MODULES: [ModuleDef; 19] = [
     ModuleDef { code: "reorder", kind: ModuleKind::General, title: "Buyurtma ro'yxati", detail: "Minimal qoldiqdan kam tovarlar, ta'minotchi bo'yicha" },
     ModuleDef { code: "price_tags", kind: ModuleKind::General, title: "Narx teglari", detail: "Teg chop etish, narxi o'zgargan teglar" },
     ModuleDef { code: "expiry", kind: ModuleKind::General, title: "Yaroqlilik muddati", detail: "Partiya muddati, \"Muddati\" ro'yxati" },
-    ModuleDef { code: "variants", kind: ModuleKind::Soon, title: "O'lcham va rang", detail: "Har variantga shtrix-kod va qoldiq" },
-    ModuleDef { code: "exchange", kind: ModuleKind::Soon, title: "Almashtirish", detail: "Vozvrat va yangi sotuv bitta amalda" },
-    ModuleDef { code: "seasonal_discounts", kind: ModuleKind::Soon, title: "Mavsumiy chegirma", detail: "Kolleksiya / mavsum bo'yicha chegirma" },
+    ModuleDef { code: "variants", kind: ModuleKind::General, title: "O'lcham va rang", detail: "Har variantga shtrix-kod va qoldiq" },
+    ModuleDef { code: "exchange", kind: ModuleKind::General, title: "Almashtirish", detail: "Vozvrat va yangi sotuv bitta amalda" },
+    ModuleDef { code: "seasonal_discounts", kind: ModuleKind::General, title: "Mavsumiy chegirma", detail: "Kolleksiya / mavsum bo'yicha chegirma" },
     ModuleDef { code: "wholesale", kind: ModuleKind::Soon, title: "Ulgurji narx", detail: "Ulgurji narx ro'yxati, mijozga narx guruhi" },
     ModuleDef { code: "delivery", kind: ModuleKind::Cafe, title: "Yetkazib berish", detail: "Manzil va holat (hozircha kafe / fast-food uchun)" },
     ModuleDef { code: "tables", kind: ModuleKind::Cafe, title: "Stollar", detail: "Stollar, ochiq hisob, hisobni bo'lish" },
@@ -100,6 +101,13 @@ pub fn normalize_type(t: &str) -> String {
 
 pub fn default_on(business_type: &str, code: &str) -> bool {
     default_modules(business_type).contains(&code)
+}
+
+/// A general module that is ON for a shop that never saved a profile: the modules that existed before profiles
+/// (exactly the grocery set). Clothing modules built later stay off there, so grocery shops are unaffected.
+/// Same rule as the server's `EffectiveModules`.
+pub fn legacy_on(code: &str) -> bool {
+    default_on("grocery", code)
 }
 
 /// The stored profile.
@@ -162,7 +170,7 @@ impl BusinessModules {
     /// module explicitly ON (the current behaviour), so saving it changes nothing the owner did not touch.
     pub fn legacy_draft(cafe: &CafeFeatures) -> Self {
         let mut modules = BTreeMap::new();
-        for m in MODULES.iter().filter(|m| m.kind == ModuleKind::General) {
+        for m in MODULES.iter().filter(|m| m.kind == ModuleKind::General && legacy_on(m.code)) {
             modules.insert(m.code.to_string(), true);
         }
         Self { business_type: resolve_type(None, cafe), modules, updated_at: String::new() }
@@ -215,7 +223,7 @@ pub fn effective(p: Option<&BusinessModules>, cafe: &CafeFeatures) -> BTreeSet<&
             ModuleKind::Soon => false,
             ModuleKind::Cafe => cafe_alias_on(m.code, cafe),
             ModuleKind::General => match p {
-                None => true,
+                None => legacy_on(m.code),
                 Some(p) => p.modules.get(m.code).copied().unwrap_or_else(|| default_on(&t, m.code)),
             },
         };
@@ -229,6 +237,25 @@ pub fn effective(p: Option<&BusinessModules>, cafe: &CafeFeatures) -> BTreeSet<&
 /// Effective modules of this kassa right now.
 pub fn effective_now(db: &Database) -> BTreeSet<&'static str> {
     effective(BusinessModules::load(db).as_ref(), &CafeFeatures::load(db))
+}
+
+/// Whether module `code` is ON, read inside a caller's transaction (checkout). Same rule as [`effective`]; an
+/// unreadable profile / cafe document counts as missing (never configured / shop mode).
+pub(crate) fn module_on_conn(conn: &Connection, code: &str) -> bool {
+    let read = |key: &str| -> Option<String> {
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .filter(|raw| !raw.trim().is_empty())
+    };
+    let profile = read(KEY_BUSINESS_MODULES)
+        .and_then(|raw| serde_json::from_str::<BusinessModules>(&raw).ok())
+        .and_then(|p| p.validated().ok());
+    let cafe = read(crate::cafe::features::KEY_CAFE_FEATURES)
+        .and_then(|raw| serde_json::from_str::<CafeFeatures>(&raw).ok())
+        .unwrap_or_default();
+    effective(profile.as_ref(), &cafe).contains(code)
 }
 
 fn store_setting(conn: &Connection, p: &BusinessModules) -> DbResult<()> {
@@ -288,7 +315,11 @@ mod tests {
                 "modifiers", "recipes", "waiter", "serials"
             ]
         );
-        for soon in ["variants", "exchange", "seasonal_discounts", "wholesale", "serials"] {
+        for built in ["variants", "exchange", "seasonal_discounts"] {
+            assert_eq!(module_def(built).map(|m| m.kind), Some(ModuleKind::General), "{built}");
+            assert!(!legacy_on(built), "{built} must stay off for never-configured shops");
+        }
+        for soon in ["wholesale", "serials"] {
             assert_eq!(module_def(soon).map(|m| m.kind), Some(ModuleKind::Soon), "{soon}");
         }
         let types: Vec<&str> = BUSINESS_TYPES.iter().map(|t| t.0).collect();
@@ -331,9 +362,19 @@ mod tests {
 
         let p = profile("grocery", &[("nasiya", false), ("expiry", false)]);
         assert_eq!(joined(&effective(Some(&p), &shop)), "marking pack_units price_tags reorder suppliers_debt weighed");
-        // not built yet: never on, even when a profile says so
+        // clothing: its own modules are built now
         let p = profile("clothing", &[("variants", true)]);
-        assert_eq!(joined(&effective(Some(&p), &shop)), "nasiya price_tags");
+        assert_eq!(joined(&effective(Some(&p), &shop)), "exchange nasiya price_tags seasonal_discounts variants");
+        let p = profile("clothing", &[("exchange", false)]);
+        assert_eq!(joined(&effective(Some(&p), &shop)), "nasiya price_tags seasonal_discounts variants");
+        // a grocery profile never gets them by default; an override can switch one on
+        let p = profile("grocery", &[]);
+        assert!(!effective(Some(&p), &shop).contains("variants"));
+        let p = profile("grocery", &[("seasonal_discounts", true)]);
+        assert!(effective(Some(&p), &shop).contains("seasonal_discounts"));
+        // not built yet: never on, even when a profile says so
+        let p = profile("building", &[("wholesale", true)]);
+        assert!(!effective(Some(&p), &shop).contains("wholesale"));
         let p = profile("building", &[]);
         assert_eq!(joined(&effective(Some(&p), &shop)), "nasiya reorder suppliers_debt weighed");
         assert_eq!(resolve_type(Some(&p), &shop), "building");

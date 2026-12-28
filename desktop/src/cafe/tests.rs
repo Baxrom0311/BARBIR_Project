@@ -28,7 +28,7 @@ fn product(db: &Database, name: &str, barcode: &str, price: i64, cost: i64, stoc
 }
 
 fn item(pid: &str, qty: i64) -> CheckoutItemInput {
-    CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None }
+    CheckoutItemInput { product_id: pid.into(), sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None }
 }
 
 fn sell(db: &Database, items: Vec<CheckoutItemInput>, discount: i64, cafe: Option<CafeOrderMeta>) -> Result<SaleRecord, DbError> {

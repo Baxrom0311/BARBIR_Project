@@ -7,9 +7,13 @@ class StocktakeScan {
     required this.matchedPackBarcode,
     required this.alreadyCounted,
     this.markingKey,
+    this.variant,
   });
 
   final Product product;
+
+  /// The size / color whose barcode was scanned (counted on its parent [product]), null otherwise.
+  final ProductVariant? variant;
   final bool matchedPackBarcode;
   final String? markingKey;
 
@@ -42,20 +46,16 @@ extension AppControllerStocktake on AppController {
     final counted = key != null && (stocktake?.hasMarking(key) ?? false);
     // Cafe dishes have no stock to count.
     final countable = stockTrackedProducts(products);
-    for (final candidate in code.candidates) {
-      for (final p in countable) {
-        final isUnit = p.barcode == candidate;
-        if (isUnit || p.packBarcode == candidate) {
-          return StocktakeScan(
-            product: p,
-            matchedPackBarcode: !isUnit,
-            markingKey: key,
-            alreadyCounted: counted,
-          );
-        }
-      }
-    }
-    return null;
+    // A variant barcode (clothing sizes / colors) counts on its parent product.
+    final hit = matchProductCode(countable, code.candidates);
+    if (hit == null) return null;
+    return StocktakeScan(
+      product: hit.product,
+      matchedPackBarcode: hit.matchedPackBarcode,
+      markingKey: key,
+      alreadyCounted: counted,
+      variant: hit.variant,
+    );
   }
 
   /// Adds `packs * packQty + units` to the counted quantity.

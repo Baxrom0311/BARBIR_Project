@@ -180,7 +180,7 @@ impl Database {
                 "SELECT product_id, product_name, barcode, sold_as_pack, pack_qty,
                         input_qty, base_qty, unit_price, unit_cost, line_total, line_profit, marking_code, is_weighed,
                         COALESCE((SELECT p.unit FROM products p WHERE p.id = sale_items.product_id), ''),
-                        stock_moved
+                        stock_moved, variant_id, variant_label, discount_uzs, discount_name
                  FROM sale_items WHERE sale_id = ?1",
             )?;
             // `orig_moved[i]`: the sale moved stock for line i (`sale_items.stock_moved`). The refund gives stock back
@@ -205,6 +205,12 @@ impl Database {
                         marking_code: r.get(11)?,
                         is_weighed: r.get::<_, i64>(12)? != 0,
                         unit: r.get(13)?,
+                        extra: SaleItemExtra {
+                            variant_id: Some(r.get::<_, String>(15)?).filter(|v| !v.is_empty()),
+                            variant_label: r.get(16)?,
+                            discount_uzs: -r.get::<_, i64>(17)?,
+                            discount_name: r.get(18)?,
+                        },
                     };
                     Ok((item, r.get::<_, i64>(14)? != 0))
                 })?
@@ -251,8 +257,9 @@ impl Database {
                     "INSERT INTO sale_items (
                         id, sale_id, product_id, product_name, barcode, sold_as_pack,
                         pack_qty, input_qty, base_qty, unit_price, unit_cost,
-                        line_total, line_profit, marking_code, is_weighed, stock_moved
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        line_total, line_profit, marking_code, is_weighed, stock_moved,
+                        variant_id, variant_label, discount_uzs, discount_name
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                     params![
                         item.id,
                         item.sale_id,
@@ -270,6 +277,10 @@ impl Database {
                         item.marking_code,
                         i64::from(item.is_weighed),
                         i64::from(moved),
+                        item.extra.variant_id.clone().unwrap_or_default(),
+                        item.extra.variant_label,
+                        item.extra.discount_uzs,
+                        item.extra.discount_name,
                     ],
                 )?;
                 if moved {
@@ -277,6 +288,9 @@ impl Database {
                         "UPDATE products SET stock_qty = stock_qty + ?1 WHERE id = ?2",
                         params![item.base_qty, item.product_id],
                     )?;
+                    if let Some(vid) = &item.extra.variant_id {
+                        crate::db::variants::add_variant_stock(&tx, vid, item.base_qty)?;
+                    }
                 }
                 if let Some(code) = &item.marking_code {
                     tx.execute(
@@ -380,6 +394,7 @@ impl Database {
                 items: orig_items,
                 kassa_no,
                 cafe: None,
+                exchange_id: None,
             };
 
             // Only a cafe sale's refund names the sale it reverses (cafe analytics on the server); a shop refund

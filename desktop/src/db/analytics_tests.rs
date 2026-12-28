@@ -35,7 +35,7 @@ fn sell(db: &Database, lines: &[(&str, i64)], split: Option<PaymentSplit>, metho
         paid_uzs: 0,
         items: lines
             .iter()
-            .map(|(p, q)| CheckoutItemInput { product_id: (*p).into(), sold_as_pack: false, input_qty: *q, marking_code: None })
+            .map(|(p, q)| CheckoutItemInput { product_id: (*p).into(), sold_as_pack: false, input_qty: *q, marking_code: None, variant_id: None })
             .collect(),
     })
     .expect("sale")

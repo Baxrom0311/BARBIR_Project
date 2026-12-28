@@ -1,5 +1,7 @@
 import { Theme } from "../theme.slint";
 import { PayRow, KeyBtn, ChipBtn } from "pay_widgets.slint";
+import { Modules } from "../modules.slint";
+import { ClothingState } from "../clothing.slint";
 
 // Vozvrat: the cashier decides how the money goes back (naqd / karta / nasiya reduction).
 export component RefundModal inherits Rectangle {
@@ -88,6 +90,14 @@ export component RefundModal inherits Rectangle {
                     border-color: Theme.border;
                     TouchArea { mouse-cursor: pointer; clicked => { root.cancel(); } }
                     Text { text: "BEKOR"; font-size: 12px; font-weight: 800; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                // Almashtirish: some lines come back, other goods go out (module `exchange`).
+                if Modules.exchange: Rectangle {
+                    width: 92px;
+                    border-radius: 14px;
+                    background: Theme.kassa-accent;
+                    TouchArea { mouse-cursor: pointer; clicked => { ClothingState.start-exchange(); } }
+                    Text { text: "ALMASH-\nTIRISH"; font-size: 11px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 Rectangle {
                     horizontal-stretch: 1;

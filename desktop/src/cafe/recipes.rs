@@ -577,7 +577,7 @@ mod tests {
                     product_id: pid.into(),
                     sold_as_pack: false,
                     input_qty: qty,
-                    marking_code: None,
+                    marking_code: None, variant_id: None,
                 })
                 .collect(),
             cafe,

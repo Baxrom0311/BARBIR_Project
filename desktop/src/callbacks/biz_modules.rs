@@ -30,6 +30,9 @@ pub(crate) fn apply_to_ui(ui: &MainWindow, db: &Database) {
     g.set_reorder(on.contains("reorder"));
     g.set_price_tags(on.contains("price_tags"));
     g.set_expiry(on.contains("expiry"));
+    g.set_variants(on.contains("variants"));
+    g.set_exchange(on.contains("exchange"));
+    g.set_seasonal_discounts(on.contains("seasonal_discounts"));
     g.set_tables(on.contains("tables"));
     g.set_kitchen(on.contains("kitchen"));
     g.set_modifiers(on.contains("modifiers"));
@@ -37,11 +40,18 @@ pub(crate) fn apply_to_ui(ui: &MainWindow, db: &Database) {
     g.set_waiter(on.contains("waiter"));
     g.set_delivery(on.contains("delivery"));
     g.set_business_type(modules::resolve_type(profile.as_ref(), &cafe).into());
+    crate::db::discounts::reload_cache(db);
     APPLIED.with(|a| a.set((BusinessModules::version(), CafeFeatures::version())));
 }
 
 /// 250 ms status timer: re-applies the global when the profile (pulled or saved) or the cafe features changed.
 pub(crate) fn on_timer_tick(ui: &MainWindow, st: &AppState) {
+    // Mavsumiy chegirma: a rule saved here or pulled from another kassa reaches the cart totals.
+    if crate::db::discounts::refresh_cache_if_stale(&st.db) {
+        refresh_cart_ui(ui, st);
+    }
+    // Almashtirish bar: the difference follows the cart.
+    crate::callbacks::clothing::refresh_exchange_bar(ui, st);
     let now = (BusinessModules::version(), CafeFeatures::version());
     if APPLIED.with(|a| a.get()) == now {
         return;

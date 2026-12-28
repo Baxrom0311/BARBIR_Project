@@ -1,0 +1,452 @@
+// Kiyim / poyabzal modullari (docs/design/business-types.md): O'lcham va rang variantlari, Almashtirish,
+// Mavsumiy chegirma. Rust (`callbacks/clothing.rs`) to'ldiradi; hammasi `Modules` bayroqlari ortida.
+import { Theme } from "theme.slint";
+import { FieldInput, ChipBtn, BoardBtn, Th } from "components/ombor_form.slint";
+
+export struct VariantRow {
+    id: string,
+    label: string,
+    barcode: string,
+    price-text: string,
+    stock-text: string,
+    active: bool,
+}
+
+export struct DiscountRow {
+    id: string,
+    name: string,
+    summary: string,
+    scope: string,
+}
+
+export struct ExchangeLineRow {
+    id: string,
+    name: string,
+    qty-text: string,
+    total-text: string,
+    picked: bool,
+}
+
+export global ClothingState {
+    // --- O'lcham va rang (Ombor -> tovar -> Variantlar) ---
+    in-out property <bool> variants-open: false;
+    in-out property <string> v-product-name: "";
+    in-out property <string> v-sizes: "";
+    in-out property <string> v-colors: "";
+    in-out property <[VariantRow]> v-rows: [];
+    in-out property <int> v-selected: -1;
+    in-out property <string> v-barcode: "";
+    in-out property <string> v-price: "";
+    in-out property <string> v-intake-qty: "";
+    in-out property <string> v-intake-cost: "";
+    in-out property <string> v-error: "";
+    in-out property <string> v-status: "";
+    in property <bool> v-show-cost: false;
+    callback open-variants(string);
+    callback v-preset(int);
+    callback v-generate();
+    callback v-select(int);
+    callback v-save-row();
+    callback v-toggle-row();
+    callback v-intake();
+
+    // --- Mavsumiy chegirma (Ombor -> Chegirmalar) ---
+    in-out property <bool> discounts-open: false;
+    in-out property <[DiscountRow]> d-rows: [];
+    in-out property <string> d-name: "";
+    in-out property <string> d-percent: "";
+    in-out property <string> d-from: "";
+    in-out property <string> d-to: "";
+    // 0 = hamma tovar, 1 = kategoriya, 2 = tovarlar (shtrix-kod / kod ro'yxati)
+    in-out property <int> d-scope: 0;
+    in-out property <string> d-targets: "";
+    in-out property <string> d-error: "";
+    callback open-discounts();
+    callback d-save();
+    callback d-delete(string);
+
+    // --- Almashtirish (kassa) ---
+    in-out property <bool> exchange-open: false;
+    in-out property <string> ex-title: "";
+    in-out property <[ExchangeLineRow]> ex-lines: [];
+    in-out property <string> ex-return-text: "0";
+    in-out property <string> ex-error: "";
+    // The kassa is collecting the new goods of an exchange (the bar above the receipt table).
+    in-out property <bool> exchange-active: false;
+    in-out property <string> ex-bar-text: "";
+    in-out property <string> ex-diff-text: "";
+    callback start-exchange();
+    callback ex-toggle(int);
+    callback ex-continue();
+    callback ex-cancel();
+    callback ex-finish(bool);
+    callback ex-abort();
+}
+
+component ModalFrame inherits Rectangle {
+    in property <string> title;
+    in property <length> card-width: 760px;
+    in property <length> card-height: 600px;
+    callback close();
+    background: #000000B3;
+    TouchArea { }
+    card := Rectangle {
+        width: min(parent.width - 24px, root.card-width);
+        height: min(parent.height - 24px, root.card-height);
+        x: (parent.width - self.width) / 2;
+        y: 12px;
+        border-radius: 18px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        clip: true;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                height: 40px;
+                spacing: 8px;
+                Text { text: root.title; horizontal-stretch: 1; font-size: 20px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                Rectangle {
+                    width: 44px; height: 40px; border-radius: 12px;
+                    background: Theme.k-field-bg; border-width: 1.5px; border-color: Theme.k-border;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+                    Text { text: "✕"; font-size: 18px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+            @children
+        }
+    }
+}
+
+// Variantlar: size presets + colors -> grid; the table shows every variant with its own barcode, price and stock.
+export component VariantsModal inherits Rectangle {
+    ModalFrame {
+        width: parent.width;
+        height: parent.height;
+        title: "Variantlar: " + ClothingState.v-product-name;
+        card-width: 900px;
+        card-height: 640px;
+        close => { ClothingState.variants-open = false; }
+
+        HorizontalLayout {
+            height: 40px;
+            spacing: 6px;
+            Th { text: "O'LCHAM"; vertical-alignment: center; width: 72px; }
+            for preset[pi] in ["Kiyim S–XXL", "Poyabzal 36–46", "Bolalar 98–152", "Boshqa"]: ChipBtn {
+                label: preset;
+                clicked => { ClothingState.v-preset(pi); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            FieldInput {
+                horizontal-stretch: 1;
+                placeholder: "O'lchamlar: S, M, L";
+                text <=> ClothingState.v-sizes;
+            }
+            FieldInput {
+                horizontal-stretch: 1;
+                placeholder: "Ranglar: Qora, Oq, Ko'k";
+                text <=> ClothingState.v-colors;
+            }
+            BoardBtn {
+                width: 170px;
+                height: 48px;
+                font-size: 14px;
+                label: "Jadval yaratish";
+                clicked => { ClothingState.v-generate(); }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            border-width: 1.5px;
+            border-color: Theme.k-border-soft;
+            clip: true;
+            VerticalLayout {
+                Rectangle {
+                    height: 32px;
+                    background: Theme.k-field-bg;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Th { text: "VARIANT"; horizontal-stretch: 1; vertical-alignment: center; }
+                        Th { text: "SHTRIX-KOD"; width: 170px; vertical-alignment: center; }
+                        Th { text: "NARX"; width: 120px; horizontal-alignment: right; vertical-alignment: center; }
+                        Th { text: "QOLDIQ"; width: 110px; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+                }
+                if ClothingState.v-rows.length == 0: Text {
+                    vertical-stretch: 1;
+                    text: "Hali variant yo'q: o'lcham va ranglarni kiriting, «Jadval yaratish» ni bosing.";
+                    font-size: 14px;
+                    color: Theme.k-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                if ClothingState.v-rows.length > 0: Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: ClothingState.v-rows.length * 44px;
+                    VerticalLayout {
+                        alignment: start;
+                        for row[ri] in ClothingState.v-rows: Rectangle {
+                            height: 44px;
+                            background: ClothingState.v-selected == ri ? (Theme.dark-mode ? #271406 : #FFF7ED) : transparent;
+                            opacity: row.active ? 1.0 : 0.5;
+                            TouchArea { mouse-cursor: pointer; clicked => { ClothingState.v-select(ri); } }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text { text: row.label + (row.active ? "" : "  (o'chirilgan)"); horizontal-stretch: 1; font-size: 14px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                Text { text: row.barcode; width: 170px; font-size: 13px; color: Theme.k-text2; vertical-alignment: center; overflow: elide; }
+                                Text { text: row.price-text; width: 120px; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                Text { text: row.stock-text; width: 110px; font-size: 13px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if ClothingState.v-selected >= 0: HorizontalLayout {
+            spacing: 8px;
+            height: 48px;
+            FieldInput { horizontal-stretch: 2; placeholder: "Shtrix-kod (bo'sh = avtomatik)"; text <=> ClothingState.v-barcode; }
+            FieldInput { horizontal-stretch: 1; placeholder: "Narx (bo'sh = tovar narxi)"; text <=> ClothingState.v-price; input-type: InputType.number; }
+            BoardBtn { width: 110px; height: 48px; font-size: 14px; label: "Saqlash"; clicked => { ClothingState.v-save-row(); } }
+            BoardBtn { width: 120px; height: 48px; font-size: 14px; outline: true; label: "Yoqish / o'chirish"; clicked => { ClothingState.v-toggle-row(); } }
+        }
+        if ClothingState.v-selected >= 0: HorizontalLayout {
+            spacing: 8px;
+            height: 48px;
+            Th { text: "KIRIM"; width: 60px; vertical-alignment: center; }
+            FieldInput { horizontal-stretch: 1; placeholder: "Soni (dona)"; text <=> ClothingState.v-intake-qty; input-type: InputType.number; }
+            if ClothingState.v-show-cost: FieldInput { horizontal-stretch: 1; placeholder: "Kelish narxi (1 dona)"; text <=> ClothingState.v-intake-cost; input-type: InputType.number; }
+            BoardBtn { width: 170px; height: 48px; font-size: 14px; label: "Kirim qilish"; clicked => { ClothingState.v-intake(); } }
+        }
+        Text {
+            height: 20px;
+            text: ClothingState.v-error != "" ? ClothingState.v-error : ClothingState.v-status;
+            font-size: 13px;
+            font-weight: 700;
+            color: ClothingState.v-error != "" ? Theme.danger : Theme.k-text2;
+            overflow: elide;
+        }
+    }
+}
+
+// Chegirmalar: the active rules and a form for a new one.
+export component DiscountsModal inherits Rectangle {
+    ModalFrame {
+        width: parent.width;
+        height: parent.height;
+        title: "Mavsumiy chegirmalar";
+        card-width: 860px;
+        card-height: 620px;
+        close => { ClothingState.discounts-open = false; }
+
+        HorizontalLayout {
+            spacing: 8px;
+            height: 48px;
+            FieldInput { horizontal-stretch: 2; placeholder: "Nomi (masalan: Yozgi chegirma)"; text <=> ClothingState.d-name; }
+            FieldInput { width: 120px; placeholder: "Foiz %"; text <=> ClothingState.d-percent; input-type: InputType.number; }
+            FieldInput { width: 150px; placeholder: "Boshlanish YYYY-MM-DD"; text <=> ClothingState.d-from; kb-numeric: true; }
+            FieldInput { width: 150px; placeholder: "Tugash YYYY-MM-DD"; text <=> ClothingState.d-to; kb-numeric: true; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            height: 48px;
+            for s[si] in ["Hamma tovar", "Kategoriya", "Tovarlar"]: ChipBtn {
+                y: 4px;
+                label: s;
+                on: ClothingState.d-scope == si;
+                clicked => { ClothingState.d-scope = si; }
+            }
+            if ClothingState.d-scope != 0: FieldInput {
+                horizontal-stretch: 1;
+                placeholder: ClothingState.d-scope == 1 ? "Kategoriyalar: Ko'ylaklar, Shimlar" : "Shtrix-kod yoki kodlar: 4780001, 12";
+                text <=> ClothingState.d-targets;
+            }
+            if ClothingState.d-scope == 0: Rectangle { horizontal-stretch: 1; }
+            BoardBtn { width: 150px; height: 48px; font-size: 14px; label: "Qo'shish"; clicked => { ClothingState.d-save(); } }
+        }
+        Text {
+            height: 18px;
+            text: ClothingState.d-error;
+            font-size: 13px;
+            font-weight: 700;
+            color: Theme.danger;
+            overflow: elide;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            border-width: 1.5px;
+            border-color: Theme.k-border-soft;
+            clip: true;
+            if ClothingState.d-rows.length == 0: Text {
+                width: parent.width;
+                height: parent.height;
+                text: "Faol chegirma yo'q. Chegirma kassada avtomatik qo'llanadi va chekda ko'rinadi.";
+                font-size: 14px;
+                color: Theme.k-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            if ClothingState.d-rows.length > 0: Flickable {
+                width: parent.width;
+                height: parent.height;
+                viewport-height: ClothingState.d-rows.length * 56px;
+                VerticalLayout {
+                    alignment: start;
+                    for row in ClothingState.d-rows: Rectangle {
+                        height: 56px;
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: row.name; font-size: 15px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                                Text { text: row.summary + " · " + row.scope; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                            }
+                            Rectangle {
+                                width: 110px; height: 40px; y: 8px; border-radius: 12px;
+                                background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+                                TouchArea { mouse-cursor: pointer; clicked => { ClothingState.d-delete(row.id); } }
+                                Text { text: "O'chirish"; font-size: 13px; font-weight: 700; color: Theme.danger; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Almashtirish, step 1: which lines of the receipt come back.
+export component ExchangeModal inherits Rectangle {
+    ModalFrame {
+        width: parent.width;
+        height: parent.height;
+        title: ClothingState.ex-title;
+        card-width: 620px;
+        card-height: 600px;
+        close => { ClothingState.ex-cancel(); }
+
+        Text { text: "Qaytariladigan tovarlarni belgilang, keyin yangi tovarlarni skanerlang."; font-size: 13px; color: Theme.k-muted; wrap: word-wrap; }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            border-width: 1.5px;
+            border-color: Theme.k-border-soft;
+            clip: true;
+            Flickable {
+                width: parent.width;
+                height: parent.height;
+                viewport-height: ClothingState.ex-lines.length * 52px;
+                VerticalLayout {
+                    alignment: start;
+                    for line[li] in ClothingState.ex-lines: Rectangle {
+                        height: 52px;
+                        background: line.picked ? (Theme.dark-mode ? #0B261D : #ECFDF5) : transparent;
+                        TouchArea { mouse-cursor: pointer; clicked => { ClothingState.ex-toggle(li); } }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 26px; height: 26px; y: 13px; border-radius: 7px;
+                                background: line.picked ? Theme.kassa-accent : Theme.k-key-bg;
+                                border-width: 1.5px; border-color: line.picked ? Theme.kassa-accent : Theme.k-border;
+                                Text { text: line.picked ? "✓" : ""; font-size: 16px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: line.name; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                Text { text: line.qty-text; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                            }
+                            Text { text: line.total-text; font-size: 14px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 24px;
+            Text { text: "Qaytariladi:"; horizontal-stretch: 1; font-size: 14px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
+            Text { text: ClothingState.ex-return-text + " so'm"; font-size: 18px; font-weight: 800; color: Theme.k-text; vertical-alignment: center; }
+        }
+        Text { height: 18px; text: ClothingState.ex-error; font-size: 12px; font-weight: 700; color: Theme.danger; overflow: elide; }
+        HorizontalLayout {
+            spacing: 10px;
+            height: 52px;
+            Rectangle {
+                width: 130px;
+                border-radius: 14px;
+                background: Theme.k-field-bg;
+                border-width: 1.5px;
+                border-color: Theme.k-border;
+                TouchArea { mouse-cursor: pointer; clicked => { ClothingState.ex-cancel(); } }
+                Text { text: "BEKOR"; font-size: 13px; font-weight: 800; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 14px;
+                background: Theme.kassa-accent;
+                TouchArea { mouse-cursor: pointer; clicked => { ClothingState.ex-continue(); } }
+                Text { text: "DAVOM ETISH: YANGI TOVAR"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+// Almashtirish, step 2: the bar above the receipt table while the new goods are scanned.
+export component ExchangeBar inherits Rectangle {
+    height: 60px;
+    border-radius: 14px;
+    background: Theme.dark-mode ? #0B261D : #ECFDF5;
+    border-width: 2px;
+    border-color: Theme.kassa-accent;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #131B2640;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: ClothingState.ex-bar-text; font-size: 13px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+            Text { text: ClothingState.ex-diff-text; font-size: 12px; font-weight: 700; color: Theme.k-text2; overflow: elide; }
+        }
+        Rectangle {
+            width: 86px; height: 44px; y: 8px; border-radius: 12px;
+            background: Theme.kassa-accent;
+            TouchArea { mouse-cursor: pointer; clicked => { ClothingState.ex-finish(false); } }
+            Text { text: "Naqd"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Rectangle {
+            width: 86px; height: 44px; y: 8px; border-radius: 12px;
+            background: #2563EB;
+            TouchArea { mouse-cursor: pointer; clicked => { ClothingState.ex-finish(true); } }
+            Text { text: "Karta"; font-size: 14px; font-weight: 800; color: #FFFFFF; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Rectangle {
+            width: 72px; height: 44px; y: 8px; border-radius: 12px;
+            background: Theme.k-key-bg; border-width: 1.5px; border-color: Theme.k-border;
+            TouchArea { mouse-cursor: pointer; clicked => { ClothingState.ex-abort(); } }
+            Text { text: "Bekor"; font-size: 13px; font-weight: 700; color: Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+}

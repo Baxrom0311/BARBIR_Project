@@ -985,7 +985,7 @@ mod tests {
                 customer_phone: String::new(),
                 discount_uzs: 0,
                 paid_uzs: 0,
-                items: vec![CheckoutItemInput { product_id: lavash.clone(), sold_as_pack: false, input_qty: 3, marking_code: None }],
+                items: vec![CheckoutItemInput { product_id: lavash.clone(), sold_as_pack: false, input_qty: 3, marking_code: None, variant_id: None }],
                 cafe: Some(CafeOrderMeta {
                     order_type: "dine_in".into(),
                     table_label: "7".into(),
@@ -1078,7 +1078,7 @@ mod tests {
                 paid_uzs: 0,
                 items: items
                     .into_iter()
-                    .map(|(product_id, qty)| CheckoutItemInput { product_id, sold_as_pack: false, input_qty: qty, marking_code: None })
+                    .map(|(product_id, qty)| CheckoutItemInput { product_id, sold_as_pack: false, input_qty: qty, marking_code: None, variant_id: None })
                     .collect(),
                 cafe: Some(CafeOrderMeta {
                     order_type: "dine_in".into(),

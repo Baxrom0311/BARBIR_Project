@@ -39,7 +39,7 @@ impl Database {
                     "SELECT id, receipt_number, shift_id, cashier_name, payment_method,
                             customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
                             change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, kassa_no,
-                            cash_uzs, card_uzs, debt_uzs
+                            cash_uzs, card_uzs, debt_uzs, exchange_id
                      FROM sales
                      WHERE id = ?1",
                     params![sale_id],
@@ -72,6 +72,7 @@ impl Database {
                             card_uzs: r.get(17)?,
                             debt_uzs: r.get(18)?,
                             cafe: None,
+                            exchange_id: Some(r.get::<_, String>(19)?).filter(|e| !e.is_empty()),
                         })
                     },
                 )
@@ -82,7 +83,8 @@ impl Database {
                     "SELECT id, sale_id, product_id, product_name, barcode, sold_as_pack,
                             pack_qty, input_qty, base_qty, unit_price, unit_cost,
                             line_total, line_profit, marking_code, is_weighed,
-                            COALESCE((SELECT p.unit FROM products p WHERE p.id = sale_items.product_id), '')
+                            COALESCE((SELECT p.unit FROM products p WHERE p.id = sale_items.product_id), ''),
+                            variant_id, variant_label, discount_uzs, discount_name
                      FROM sale_items
                      WHERE sale_id = ?1",
                 )?;
@@ -105,6 +107,12 @@ impl Database {
                             marking_code: r.get(13)?,
                             is_weighed: r.get::<_, i64>(14)? != 0,
                             unit: r.get(15)?,
+                            extra: SaleItemExtra {
+                                variant_id: Some(r.get::<_, String>(16)?).filter(|v| !v.is_empty()),
+                                variant_label: r.get(17)?,
+                                discount_uzs: r.get(18)?,
+                                discount_name: r.get(19)?,
+                            },
                         })
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -137,7 +145,7 @@ impl Database {
                 "SELECT id, receipt_number, shift_id, cashier_name, payment_method,
                         customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
                         change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, kassa_no,
-                            cash_uzs, card_uzs, debt_uzs
+                            cash_uzs, card_uzs, debt_uzs, exchange_id
                  FROM sales
                  WHERE (?1 IS NULL OR created_at >= ?1)
                    AND (?2 IS NULL OR created_at < ?2)
@@ -175,6 +183,7 @@ impl Database {
                         card_uzs: r.get(17)?,
                         debt_uzs: r.get(18)?,
                         cafe: None,
+                        exchange_id: Some(r.get::<_, String>(19)?).filter(|e| !e.is_empty()),
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

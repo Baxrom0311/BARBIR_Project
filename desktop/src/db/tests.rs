@@ -84,7 +84,7 @@ fn test_full_offline_pos_workflow() {
                 product_id: p.id.clone(),
                 sold_as_pack: true,
                 input_qty: 1,
-                marking_code: Some("010478001234567821ABC123".into()),
+                marking_code: Some("010478001234567821ABC123".into()), variant_id: None,
             }],
         })
         .expect("complete sale");
@@ -107,7 +107,7 @@ fn test_full_offline_pos_workflow() {
             product_id: p.id.clone(),
             sold_as_pack: true,
             input_qty: 1,
-            marking_code: Some("010478001234567821ABC123".into()),
+            marking_code: Some("010478001234567821ABC123".into()), variant_id: None,
         }],
     });
     assert!(matches!(dup_err, Err(DbError::DuplicateMarking(_))));
@@ -140,13 +140,13 @@ fn test_full_offline_pos_workflow() {
                 product_id: p.id.clone(),
                 sold_as_pack: true,
                 input_qty: 1,
-                marking_code: Some("010478001234567821DUP999".into()),
+                marking_code: Some("010478001234567821DUP999".into()), variant_id: None,
             },
             CheckoutItemInput {
                 product_id: p.id.clone(),
                 sold_as_pack: true,
                 input_qty: 1,
-                marking_code: Some("010478001234567821DUP999".into()),
+                marking_code: Some("010478001234567821DUP999".into()), variant_id: None,
             },
         ],
     });
@@ -374,7 +374,7 @@ fn test_delete_product_soft_deletes_and_frees_barcode() {
             product_id: fanta.id.clone(),
             sold_as_pack: false,
             input_qty: 1,
-            marking_code: None,
+            marking_code: None, variant_id: None,
         }],
     })
     .expect("sale succeeds");
@@ -448,7 +448,7 @@ fn test_nasiya_customer_debt_repayment_and_z_report_history() {
             product_id: p.id.clone(),
             sold_as_pack: false,
             input_qty: 2,
-            marking_code: None,
+            marking_code: None, variant_id: None,
         }],
     });
     assert!(missing_name.is_err());
@@ -467,7 +467,7 @@ fn test_nasiya_customer_debt_repayment_and_z_report_history() {
                 product_id: p.id.clone(),
                 sold_as_pack: false,
                 input_qty: 3,
-                marking_code: None,
+                marking_code: None, variant_id: None,
             }],
         })
         .expect("nasiya sale succeeds");
@@ -580,7 +580,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
             product_id: p1.id,
             sold_as_pack: false,
             input_qty: 1,
-            marking_code: None,
+            marking_code: None, variant_id: None,
         }],
     });
     assert!(matches!(sell_deleted, Err(DbError::NotFound(_))));
@@ -621,7 +621,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
             product_id: limited.id.clone(),
             sold_as_pack: true,
             input_qty: 10,
-            marking_code: None,
+            marking_code: None, variant_id: None,
         }],
     });
     assert!(matches!(over_pack, Err(DbError::Validation(msg)) if msg.contains("yetarli qoldiq yo'q")));
@@ -641,13 +641,13 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
                 product_id: limited.id.clone(),
                 sold_as_pack: true,
                 input_qty: 2,
-                marking_code: None,
+                marking_code: None, variant_id: None,
             },
             sales::CheckoutItemInput {
                 product_id: limited.id.clone(),
                 sold_as_pack: false,
                 input_qty: 4,
-                marking_code: None,
+                marking_code: None, variant_id: None,
             },
         ],
     });
@@ -668,13 +668,13 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
                 product_id: limited.id.clone(),
                 sold_as_pack: true,
                 input_qty: 2,
-                marking_code: None,
+                marking_code: None, variant_id: None,
             },
             sales::CheckoutItemInput {
                 product_id: limited.id.clone(),
                 sold_as_pack: false,
                 input_qty: 3,
-                marking_code: None,
+                marking_code: None, variant_id: None,
             },
         ],
     })
@@ -694,7 +694,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
             product_id: limited.id.clone(),
             sold_as_pack: false,
             input_qty: 1,
-            marking_code: None,
+            marking_code: None, variant_id: None,
         }],
     });
     assert!(matches!(zero_err, Err(DbError::Validation(msg)) if msg.contains("qoldiq qolmagan")));
@@ -797,7 +797,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
             product_id: limited.id.clone(),
             sold_as_pack: false,
             input_qty: 1,
-            marking_code: None,
+            marking_code: None, variant_id: None,
         }],
     });
     assert!(underpaid_cash.is_err());
@@ -814,7 +814,7 @@ fn test_database_hardening_duplicates_fts_and_maintenance() {
             product_id: limited.id,
             sold_as_pack: false,
             input_qty: 1,
-            marking_code: None,
+            marking_code: None, variant_id: None,
         }],
     });
     assert!(over_discount.is_err());
@@ -886,7 +886,7 @@ fn test_deep_business_logic_accounting_invariants() {
             product_id: prod.id.clone(),
             sold_as_pack: false,
             input_qty: 3, // 36_000 so'm
-            marking_code: None,
+            marking_code: None, variant_id: None,
         }],
     }).expect("nasiya sale");
 
@@ -1058,7 +1058,7 @@ fn test_marked_product_requires_datamatrix_when_enforced() {
             product_id: p.id.clone(),
             sold_as_pack: false,
             input_qty: 1,
-            marking_code: code.map(str::to_string),
+            marking_code: code.map(str::to_string), variant_id: None,
         }],
     };
     // Enforcement ON: a code-less sale of a marked drink is refused, with a code it succeeds.
@@ -1085,7 +1085,7 @@ fn test_two_customers_with_the_same_name_do_not_share_a_debt_ledger() {
         db.complete_sale(sales::CheckoutInput { cafe: None, split: None,
             shift_id: shift.id.clone(), cashier_name: "K".into(), payment_method: sales::PaymentMethod::Debt,
             customer_name: name.into(), customer_phone: phone.into(), discount_uzs: 0, paid_uzs: 0,
-            items: vec![sales::CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 1, marking_code: None }],
+            items: vec![sales::CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 1, marking_code: None, variant_id: None }],
         })
         .expect("nasiya")
     };
@@ -1114,7 +1114,7 @@ fn test_refund_without_open_shift_is_refused_and_closed_shift_untouched() {
         .complete_sale(sales::CheckoutInput { cafe: None, split: None,
             shift_id: shift.id.clone(), cashier_name: "K".into(), payment_method: sales::PaymentMethod::Cash,
             customer_name: String::new(), customer_phone: String::new(), discount_uzs: 0, paid_uzs: 2_000,
-            items: vec![sales::CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 1, marking_code: None }],
+            items: vec![sales::CheckoutItemInput { product_id: p.id.clone(), sold_as_pack: false, input_qty: 1, marking_code: None, variant_id: None }],
         })
         .expect("sale");
     let closed = db.close_shift(&shift.id, 2_000).expect("close");
