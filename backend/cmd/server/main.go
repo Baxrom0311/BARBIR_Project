@@ -133,6 +133,10 @@ func main() {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("HEARTBEAT_ALERTS")), "true") {
 		go api.RunHeartbeatAlerts(ctx)
 	}
+	// Cafe "nazorat" alerts: always running, each shop opts in with /nazorat on (PostgreSQL + Telegram only).
+	if bot != nil {
+		go bot.RunCafeAlerts(ctx)
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("DAILY_DIGEST")), "true") && bot != nil {
 		go bot.RunDailyDigest(ctx, telegram.DigestHourFromEnv(os.Getenv("DIGEST_HOUR")), telegram.DigestLocation())
 	}

@@ -112,6 +112,12 @@ func (b *Bot) registerHandlers() {
 		return c.Send(b.kuryerText(ctx, time.Now()), tele.ModeHTML)
 	}))
 
+	b.bot.Handle("/nazorat", b.ownerOnly(func(c tele.Context) error {
+		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		defer cancel()
+		return c.Send(b.nazoratText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
+	}))
+
 	b.bot.Handle("/taom", b.ownerOnly(func(c tele.Context) error {
 		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
 		defer cancel()
@@ -742,7 +748,8 @@ const startHelp = "Assalomu alaykum! Bari Biz! — Do'kon egasi nazorat boti.\n\
 
 const cafeStartHelp = "\n/kafe [bugun|kecha|hafta] — Kafe hisoboti (TOP taomlar, soatlar)\n" +
 	"/taom <nomi> — Taomning 7 kunlik savdosi va stop holati\n" +
-	"/kuryer — Bugungi yetkazmalar kuryerlar bo'yicha (naqd topshirildi / kuryerlarda)"
+	"/kuryer — Bugungi yetkazmalar kuryerlar bo'yicha (naqd topshirildi / kuryerlarda)\n" +
+	"/nazorat [on|off] — Nazorat: vozvrat, oshxona kechikishi, javobsiz chaqiruv, kuryerda naqd, katta chegirma"
 
 func (b *Bot) startText(ctx context.Context) string {
 	if b.isCafeShop(ctx) {
