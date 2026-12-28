@@ -407,6 +407,8 @@ export component TagsScreen inherits Rectangle {
     callback options-changed();
     callback print();
     callback print-test();
+    // print one tag of every product whose price changed (or was never printed), then forget them
+    callback print-changed();
 
     background: transparent;
 
@@ -426,6 +428,12 @@ export component TagsScreen inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             BoardBtn { label: "Hammasini tanlash"; kind: 1; small: true; clicked => { root.select-all(); } }
             BoardBtn { label: "Tozalash"; kind: 2; small: true; clicked => { root.clear-selection(); } }
+        }
+        if root.counts[1] > 0: HorizontalLayout {
+            height: 40px; spacing: 10px;
+            Text { text: "Narxi o'zgargan teglar: " + root.counts[1] + " ta"; color: Theme.k-text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            BoardBtn { label: "Hammasini chop etish"; kind: 0; small: true; clicked => { root.print-changed(); } }
         }
 
         HorizontalLayout {

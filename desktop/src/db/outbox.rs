@@ -178,6 +178,19 @@ impl Database {
         })
     }
 
+    /// When the server last accepted an event (`synced_at` of the newest `synced` row), `None` when nothing was
+    /// delivered yet (or only rows older than the 30-day prune). Survives restarts, unlike the in-memory light.
+    pub fn last_outbox_synced_at(&self) -> DbResult<Option<String>> {
+        self.with_conn(|conn| {
+            let last: Option<String> = conn.query_row(
+                "SELECT MAX(synced_at) FROM sync_outbox WHERE status = 'synced'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(last)
+        })
+    }
+
     /// Number of events parked as `failed` (need manual attention).
     pub fn failed_outbox_count(&self) -> DbResult<i64> {
         self.with_conn(|conn| {

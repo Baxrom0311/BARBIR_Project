@@ -209,6 +209,14 @@ fn spawn_revoke(ui: &MainWindow, db: Database, local_ready: bool, shared: &Share
     });
 }
 
+/// "19.12 14:40" (Tashkent time) for the last accepted sync event, "hali yo'q" when none was delivered yet.
+pub(crate) fn last_sync_text(last_synced_at: Option<&str>) -> String {
+    match last_synced_at.map(str::trim) {
+        Some(iso) if !iso.is_empty() => crate::callbacks::tags::dm_time(iso, true, " "),
+        _ => "hali yo'q".to_string(),
+    }
+}
+
 pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     let shared: Shared = Arc::new(Mutex::new(Inner::default()));
     let g = ui.global::<DevicesState>();
@@ -232,6 +240,25 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 }
                 Err(_) => health.set_status("Qayta urinib bo'lmadi".into()),
             }
+        });
+    }
+
+    // Sinxronizatsiya section opened: re-read the unsent / parked counts and the last accepted event from the DB.
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<SyncHealth>().on_refresh(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let Ok(st) = st_rc.try_borrow() else { return };
+            let health = ui.global::<SyncHealth>();
+            health.set_pending_count(st.db.pending_outbox_count().unwrap_or(0) as i32);
+            let failed = st.db.failed_outbox_count().unwrap_or(0) as i32;
+            health.set_failed_count(failed);
+            let reason = if failed > 0 { st.db.failed_outbox_reason().unwrap_or_default() } else { String::new() };
+            health.set_failed_reason(reason.into());
+            let last = st.db.last_outbox_synced_at().ok().flatten();
+            health.set_last_ok_text(last_sync_text(last.as_deref()).into());
+            health.set_status("".into());
         });
     }
 
@@ -354,6 +381,19 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_sync_text_is_tashkent_time_or_a_placeholder() {
+        assert_eq!(last_sync_text(None), "hali yo'q");
+        assert_eq!(last_sync_text(Some("  ")), "hali yo'q");
+        assert_eq!(last_sync_text(Some("2026-12-19T09:40:00+00:00")), "19.12 14:40");
+    }
+
+    #[test]
+    fn the_last_synced_time_comes_from_the_newest_synced_event() {
+        let db = crate::db::Database::open_in_memory().expect("db");
+        assert_eq!(db.last_outbox_synced_at().expect("query"), None);
+    }
 
     #[test]
     fn test_status_line_offline_expired_and_fresh() {

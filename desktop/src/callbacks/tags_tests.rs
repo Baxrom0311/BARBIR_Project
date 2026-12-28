@@ -88,3 +88,26 @@ fn the_label_printer_falls_back_to_the_receipt_printer_then_the_default() {
     assert_eq!(pick_label_printer(Some("  ".into()), Some(" XP-Q371U ".into())), "XP-Q371U");
     assert_eq!(pick_label_printer(None, None), "XP-80C");
 }
+
+#[test]
+fn a_tag_is_stale_when_never_printed_or_a_price_changed() {
+    assert!(tag_is_stale(None, 1_000, 0));
+    assert!(!tag_is_stale(Some((1_000, 0)), 1_000, 0));
+    assert!(tag_is_stale(Some((1_000, 0)), 1_100, 0));
+    // the block price counts too
+    assert!(tag_is_stale(Some((1_000, 6_000)), 1_000, 5_500));
+    assert!(!tag_is_stale(Some((1_000, 6_000)), 1_000, 6_000));
+    // old rows (block price unknown = -1) are compared by the piece price only
+    assert!(!tag_is_stale(Some((1_000, -1)), 1_000, 6_000));
+    assert!(tag_is_stale(Some((1_000, -1)), 900, 6_000));
+}
+
+#[test]
+fn printed_tag_prices_are_remembered_with_the_block_price() {
+    let db = crate::db::Database::open_in_memory().expect("db");
+    assert!(db.tag_print_prices().expect("prices").is_empty());
+    db.record_tag_print("p1", 1_000, 6_000).expect("record");
+    db.record_tag_print("p1", 1_200, 7_000).expect("record again");
+    let prices = db.tag_print_prices().expect("prices");
+    assert_eq!(prices.get("p1"), Some(&(1_200, 7_000)));
+}

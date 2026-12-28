@@ -744,7 +744,7 @@ func (b *Bot) startText(ctx context.Context) string {
 	return startHelp
 }
 
-// SendDailyDigest pushes the digest to the owner. Not scheduled yet: call it from a timer in main when wanted.
+// SendDailyDigest pushes the digest to the owner. Scheduled by RunDailyDigest when DAILY_DIGEST=true.
 func (b *Bot) SendDailyDigest() {
 	if b == nil {
 		return
