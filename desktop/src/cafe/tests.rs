@@ -33,7 +33,7 @@ fn item(pid: &str, qty: i64) -> CheckoutItemInput {
 
 fn sell(db: &Database, items: Vec<CheckoutItemInput>, discount: i64, cafe: Option<CafeOrderMeta>) -> Result<SaleRecord, DbError> {
     let shift = db.ensure_open_shift("Ali", 0).expect("shift");
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { price_list_id: String::new(),
         split: None,
         shift_id: shift.id,
         cashier_name: "Ali".into(),
@@ -356,7 +356,7 @@ fn shop_sale_payload_has_no_cafe_key() {
     assert!(payload.get("cafe").is_none(), "{payload}");
     assert!(payload.get("total_uzs").is_some());
     // CheckoutInput without cafe serializes without the key too
-    let input = CheckoutInput {
+    let input = CheckoutInput { price_list_id: String::new(),
         split: None,
         shift_id: "s".into(),
         cashier_name: "k".into(),

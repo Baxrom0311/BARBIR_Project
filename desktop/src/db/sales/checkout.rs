@@ -138,6 +138,24 @@ impl Database {
             let combos = crate::cafe::combos::ComboBook::load_tx(&tx, cafe_stockless);
             let mut combo_sold: Vec<(crate::cafe::combos::ResolvedCombo, i64)> = Vec::new();
             let mut combo_components: Vec<Vec<crate::cafe::combos::ComboComponentLine>> = Vec::with_capacity(input.items.len());
+            // Ulgurji narx (module `wholesale`): the chosen list + quantity tiers, resolved here from the database. Inert
+            // (no rows read) with the module off; tiers count each product's TOTAL base units on the receipt.
+            let product_ids: Vec<String> = input.items.iter().map(|i| i.product_id.clone()).collect();
+            let pricing = crate::wholesale::CheckoutPricing::load_tx(&tx, &input.price_list_id, &product_ids)?;
+            let mut product_qty: HashMap<String, i64> = HashMap::new();
+            if pricing.on {
+                for item in &input.items {
+                    let (pq, weighed): (i64, bool) = tx
+                        .query_row("SELECT pack_qty, is_weighed FROM products WHERE id = ?1", params![item.product_id], |r| {
+                            Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))
+                        })
+                        .optional()?
+                        .unwrap_or((1, false));
+                    let base = if item.sold_as_pack && !weighed { item.input_qty.saturating_mul(pq.max(1)) } else { item.input_qty };
+                    let e = product_qty.entry(item.product_id.clone()).or_insert(0);
+                    *e = e.saturating_add(base.max(0));
+                }
+            }
 
             for (item_idx, item) in input.items.iter().enumerate() {
                 if item.input_qty <= 0 {
@@ -247,11 +265,15 @@ impl Database {
                     }
                 }
 
-                let unit_price = if sold_as_pack {
-                    pack_sale_price.unwrap_or_else(|| sale_price.saturating_mul(pq))
-                } else {
-                    sale_price
-                };
+                // Retail formula unless the wholesale module prices this product (list price / tier reached).
+                let unit_price = pricing.line_unit_price(
+                    &item.product_id,
+                    sale_price,
+                    pack_sale_price,
+                    pq,
+                    sold_as_pack,
+                    product_qty.get(&item.product_id).copied().unwrap_or(base_qty),
+                );
                 // Combo: price of the combo product + surcharges of the picked swaps (from the stored definition).
                 let unit_price = match &combo {
                     Some(c) => sale_price.saturating_add(c.surcharge()),
@@ -434,6 +456,13 @@ impl Database {
                     approver,
                 ],
             )?;
+
+            if !pricing.list_id.is_empty() {
+                tx.execute(
+                    "UPDATE sales SET price_list_id = ?1, price_list_name = ?2 WHERE id = ?3",
+                    params![pricing.list_id, pricing.list_name, sale_id],
+                )?;
+            }
 
             for (si, &moved) in sale_items.iter().zip(stock_moved.iter()) {
                 tx.execute(
@@ -618,6 +647,8 @@ impl Database {
                 items: sale_items,
                 kassa_no,
                 cafe: None,
+                price_list_id: pricing.list_id.clone(),
+                price_list_name: pricing.list_name.clone(),
             };
             if let Some(meta) = &input.cafe {
                 record.cafe = Some(crate::cafe::orders::insert_order_tx_with_components(

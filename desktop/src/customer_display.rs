@@ -424,7 +424,7 @@ mod tests {
     }
 
     fn line(p: Product, qty: i64, pack: bool) -> CartLine {
-        CartLine { product: p, sold_as_pack: pack, qty, marking_code: None, note: String::new(), combo: None }
+        CartLine { list_price: Default::default(), product: p, sold_as_pack: pack, qty, marking_code: None, note: String::new(), combo: None }
     }
 
     fn settings() -> DisplaySettings {

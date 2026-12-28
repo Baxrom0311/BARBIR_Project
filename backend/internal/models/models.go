@@ -270,6 +270,10 @@ type SaleRecord struct {
 	// RefundOfSaleID is the sale a refund reverses (desktop sales.refund_of_sale_id). Optional: kassas older than
 	// this field and plain sales leave it out; the server keeps it only on refunds (migration 019).
 	RefundOfSaleID string `json:"refund_of_sale_id,omitempty"`
+	// PriceListID / PriceListName: the wholesale price list the sale was rung up at (module wholesale; absent =
+	// Chakana, every other sale). Snapshot: renaming the list later does not change old receipts.
+	PriceListID   string `json:"price_list_id,omitempty"`
+	PriceListName string `json:"price_list_name,omitempty"`
 }
 
 // NormalizeRefundLink trims RefundOfSaleID and drops it on a non-refund sale or when it points at the sale itself.

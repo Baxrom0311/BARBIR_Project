@@ -253,7 +253,7 @@ impl Database {
                     let who = customers.get(rng.next(customers.len() as u64) as usize).cloned().unwrap_or_default();
                     (PaymentSplit { cash_tendered: 0, card: 0, debt: total }, who)
                 };
-                let sale = self.complete_sale_unchecked(CheckoutInput { cafe: None,
+                let sale = self.complete_sale_unchecked(CheckoutInput { price_list_id: String::new(), cafe: None,
                     split: Some(split),
                     shift_id: shift_id.into(),
                     cashier_name: cashier.into(),

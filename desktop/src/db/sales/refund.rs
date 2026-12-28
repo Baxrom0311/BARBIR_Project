@@ -380,6 +380,8 @@ impl Database {
                 items: orig_items,
                 kassa_no,
                 cafe: None,
+                price_list_id: String::new(),
+                price_list_name: String::new(),
             };
 
             // Only a cafe sale's refund names the sale it reverses (cafe analytics on the server); a shop refund

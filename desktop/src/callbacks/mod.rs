@@ -40,6 +40,7 @@ mod suppliers;
 mod system;
 mod updates;
 pub(crate) mod writeoff;
+pub(crate) mod wholesale;
 
 use crate::*;
 
@@ -56,6 +57,7 @@ pub(crate) fn register_all(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     cafe_combos::register(ui, state);
     cafe_loyalty::register(ui, state);
     cafe_delivery::register(ui, state);
+    wholesale::register(ui, state);
     cafe_qr_call::register(ui, state);
     cafe_qr_menu::register(ui, state);
     cafe_recipes::register(ui, state);

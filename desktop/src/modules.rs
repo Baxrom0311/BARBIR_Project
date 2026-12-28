@@ -7,7 +7,9 @@
 //! disappears for existing shops. A module switched off only hides screens and buttons; no data is deleted.
 //!
 //! Cafe mode keeps its own switches in [`CafeFeatures`]; the cafe modules here (tables, kitchen, modifiers, recipes,
-//! waiter, delivery) are aliases read from it, so older cafe kassas keep working unchanged.
+//! waiter) and, IN CAFE MODE, delivery are aliases read from it, so older cafe kassas keep working unchanged.
+//! Outside cafe mode delivery is an ordinary general module (building materials shops), like wholesale. Both are
+//! "opt-in" ([`opt_in`]): a kassa that never saved a profile does not get them, so grocery shops are unchanged.
 use crate::cafe::CafeFeatures;
 use crate::db::remote::RemoteOutcome;
 use crate::db::{enqueue_outbox, Database, DbError, DbResult};
@@ -50,8 +52,8 @@ pub const MODULES: [ModuleDef; 19] = [
     ModuleDef { code: "variants", kind: ModuleKind::Soon, title: "O'lcham va rang", detail: "Har variantga shtrix-kod va qoldiq" },
     ModuleDef { code: "exchange", kind: ModuleKind::Soon, title: "Almashtirish", detail: "Vozvrat va yangi sotuv bitta amalda" },
     ModuleDef { code: "seasonal_discounts", kind: ModuleKind::Soon, title: "Mavsumiy chegirma", detail: "Kolleksiya / mavsum bo'yicha chegirma" },
-    ModuleDef { code: "wholesale", kind: ModuleKind::Soon, title: "Ulgurji narx", detail: "Ulgurji narx ro'yxati, mijozga narx guruhi" },
-    ModuleDef { code: "delivery", kind: ModuleKind::Cafe, title: "Yetkazib berish", detail: "Manzil va holat (hozircha kafe / fast-food uchun)" },
+    ModuleDef { code: "wholesale", kind: ModuleKind::General, title: "Ulgurji narx", detail: "Narx ro'yxatlari (Ulgurji, Usta), miqdor bo'yicha narx, mijozga narx guruhi" },
+    ModuleDef { code: "delivery", kind: ModuleKind::General, title: "Yetkazib berish", detail: "Manzil, mo'ljal, kuryer, holat va naqd yetkazish (kafeda kafe sozlamasidan)" },
     ModuleDef { code: "tables", kind: ModuleKind::Cafe, title: "Stollar", detail: "Stollar, ochiq hisob, hisobni bo'lish" },
     ModuleDef { code: "kitchen", kind: ModuleKind::Cafe, title: "Oshxona", detail: "Oshxona printeri / ekrani" },
     ModuleDef { code: "modifiers", kind: ModuleKind::Cafe, title: "Modifikatorlar", detail: "Katta / kichik, qo'shimchalar" },
@@ -78,6 +80,17 @@ pub fn default_modules(business_type: &str) -> &'static [&'static str] {
         "building" => &["weighed", "wholesale", "nasiya", "suppliers_debt", "delivery", "reorder"],
         _ => &[],
     }
+}
+
+/// Built after the module profile existed: OFF for a kassa that never saved a profile (only an override or the type's
+/// default switches it on). Same list as the server's `OptIn` flag.
+pub fn opt_in(code: &str) -> bool {
+    matches!(code, "wholesale" | "delivery")
+}
+
+/// A general module that, in cafe mode, follows a cafe switch instead of the overrides (server `CafeAlias`).
+pub fn cafe_aliased(code: &str) -> bool {
+    code == "delivery"
 }
 
 pub fn module_def(code: &str) -> Option<&'static ModuleDef> {
@@ -162,7 +175,7 @@ impl BusinessModules {
     /// module explicitly ON (the current behaviour), so saving it changes nothing the owner did not touch.
     pub fn legacy_draft(cafe: &CafeFeatures) -> Self {
         let mut modules = BTreeMap::new();
-        for m in MODULES.iter().filter(|m| m.kind == ModuleKind::General) {
+        for m in MODULES.iter().filter(|m| m.kind == ModuleKind::General && !opt_in(m.code)) {
             modules.insert(m.code.to_string(), true);
         }
         Self { business_type: resolve_type(None, cafe), modules, updated_at: String::new() }
@@ -214,8 +227,9 @@ pub fn effective(p: Option<&BusinessModules>, cafe: &CafeFeatures) -> BTreeSet<&
         let v = match m.kind {
             ModuleKind::Soon => false,
             ModuleKind::Cafe => cafe_alias_on(m.code, cafe),
+            ModuleKind::General if cafe.is_cafe() && cafe_aliased(m.code) => cafe_alias_on(m.code, cafe),
             ModuleKind::General => match p {
-                None => true,
+                None => !opt_in(m.code),
                 Some(p) => p.modules.get(m.code).copied().unwrap_or_else(|| default_on(&t, m.code)),
             },
         };
@@ -229,6 +243,26 @@ pub fn effective(p: Option<&BusinessModules>, cafe: &CafeFeatures) -> BTreeSet<&
 /// Effective modules of this kassa right now.
 pub fn effective_now(db: &Database) -> BTreeSet<&'static str> {
     effective(BusinessModules::load(db).as_ref(), &CafeFeatures::load(db))
+}
+
+/// [`effective_now`] read on an open connection (inside a checkout transaction). Unreadable documents fall back like
+/// [`BusinessModules::load`] / [`CafeFeatures::load`] do.
+pub fn effective_conn(conn: &Connection) -> BTreeSet<&'static str> {
+    let read = |key: &str| -> Option<String> {
+        conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .filter(|raw| !raw.trim().is_empty())
+    };
+    let profile = read(KEY_BUSINESS_MODULES)
+        .and_then(|raw| serde_json::from_str::<BusinessModules>(&raw).ok())
+        .and_then(|p| p.validated().ok());
+    let cafe = read(crate::cafe::features::KEY_CAFE_FEATURES)
+        .and_then(|raw| serde_json::from_str::<CafeFeatures>(&raw).ok())
+        .map(CafeFeatures::sanitized)
+        .unwrap_or_default();
+    effective(profile.as_ref(), &cafe)
 }
 
 fn store_setting(conn: &Connection, p: &BusinessModules) -> DbResult<()> {
@@ -288,8 +322,12 @@ mod tests {
                 "modifiers", "recipes", "waiter", "serials"
             ]
         );
-        for soon in ["variants", "exchange", "seasonal_discounts", "wholesale", "serials"] {
+        for soon in ["variants", "exchange", "seasonal_discounts", "serials"] {
             assert_eq!(module_def(soon).map(|m| m.kind), Some(ModuleKind::Soon), "{soon}");
+        }
+        for built in ["wholesale", "delivery"] {
+            assert_eq!(module_def(built).map(|m| m.kind), Some(ModuleKind::General), "{built}");
+            assert!(opt_in(built), "{built}");
         }
         let types: Vec<&str> = BUSINESS_TYPES.iter().map(|t| t.0).collect();
         assert_eq!(types, ["grocery", "cafe", "fastfood", "clothing", "building"]);
@@ -335,8 +373,22 @@ mod tests {
         let p = profile("clothing", &[("variants", true)]);
         assert_eq!(joined(&effective(Some(&p), &shop)), "nasiya price_tags");
         let p = profile("building", &[]);
-        assert_eq!(joined(&effective(Some(&p), &shop)), "nasiya reorder suppliers_debt weighed");
+        assert_eq!(joined(&effective(Some(&p), &shop)), "delivery nasiya reorder suppliers_debt weighed wholesale");
         assert_eq!(resolve_type(Some(&p), &shop), "building");
+        let p = profile("building", &[("delivery", false), ("wholesale", false)]);
+        assert_eq!(joined(&effective(Some(&p), &shop)), "nasiya reorder suppliers_debt weighed");
+        // grocery may opt in; never configured never gets the opt-in modules, even with a cafe delivery switch
+        let p = profile("grocery", &[("wholesale", true)]);
+        assert!(effective(Some(&p), &shop).contains("wholesale"));
+        let mut shop_with_switch = CafeFeatures::default();
+        shop_with_switch.delivery = true;
+        shop_with_switch.order_types = true;
+        assert_eq!(joined(&effective(None, &shop_with_switch)), all);
+        // in cafe mode the delivery override is ignored (the cafe switch decides)
+        let mut cafe_no_delivery = CafeFeatures::preset("cafe");
+        cafe_no_delivery.delivery = false;
+        let p = profile("cafe", &[("delivery", true)]);
+        assert!(!effective(Some(&p), &cafe_no_delivery).contains("delivery"));
         // profile says cafe but the kassa runs shop mode: grocery
         let p = profile("cafe", &[]);
         assert_eq!(resolve_type(Some(&p), &shop), "grocery");
@@ -351,6 +403,7 @@ mod tests {
         assert_eq!(d.business_type, "grocery");
         assert_eq!(joined(&effective(Some(&d), &shop)), all);
         assert!(d.general_on("nasiya") && !d.general_on("variants") && !d.general_on("tables"));
+        assert!(!d.modules.contains_key("wholesale") && !d.modules.contains_key("delivery"), "opt-in stays off");
     }
 
     #[test]

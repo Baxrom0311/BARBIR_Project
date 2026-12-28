@@ -680,7 +680,7 @@ mod tests {
             .id;
         let shift = db.ensure_open_shift("Ali", 0).expect("shift");
         let sale = db
-            .complete_sale(CheckoutInput {
+            .complete_sale(CheckoutInput { price_list_id: String::new(),
                 split: None,
                 shift_id: shift.id,
                 cashier_name: "Ali".into(),

@@ -32,7 +32,7 @@ fn sell(
     who: &str,
 ) -> Result<SaleRecord, DbError> {
     let shift = db.ensure_open_shift("Kassir", 0).expect("shift");
-    db.complete_sale(CheckoutInput { cafe: None,
+    db.complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None,
         split,
         shift_id: shift.id,
         cashier_name: "Kassir".into(),

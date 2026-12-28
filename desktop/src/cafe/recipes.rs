@@ -562,7 +562,7 @@ mod tests {
 
     fn try_sell(db: &Database, items: Vec<(&str, i64)>, cafe: Option<CafeOrderMeta>) -> DbResult<SaleRecord> {
         let shift = db.ensure_open_shift("Ali", 0).expect("shift");
-        db.complete_sale(CheckoutInput {
+        db.complete_sale(CheckoutInput { price_list_id: String::new(),
             split: None,
             shift_id: shift.id,
             cashier_name: "Ali".into(),

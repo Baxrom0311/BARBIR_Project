@@ -14,6 +14,11 @@ pub(crate) struct CartLine {
     /// Kafe kombo: shu qatorning tarkibi (tanlangan almashtirishlar bilan). `None` = oddiy qator (do'konda doim),
     /// yoki tarkibi tanlanmagan kombo (skaner / stol / telefon) — u standart tarkib bilan sotiladi.
     pub(crate) combo: Option<crate::cafe::combos::ComboPick>,
+    /// Ulgurji narx (`wholesale` moduli): chekning narx ro'yxati / miqdor narxi bo'yicha shu qatorning narxi (qadoq
+    /// qatorida qadoq narxi, o'lchanadiganida 1 birlik narxi) — checkout hisoblaydigan narx bilan bir xil
+    /// (`crate::wholesale::line_unit_price`). `None` = oddiy chakana narx (oziq-ovqat do'konida doim). Cell:
+    /// `refresh_cart_ui` (o'qish uchun berilgan holat) faol chekni har yangilanishda qayta narxlaydi.
+    pub(crate) list_price: std::cell::Cell<Option<i64>>,
 }
 
 impl CartLine {
@@ -41,6 +46,9 @@ impl CartLine {
     }
 
     pub(crate) fn unit_price(&self) -> i64 {
+        if let Some(p) = self.list_price.get() {
+            return p;
+        }
         if self.is_weighed() {
             self.product.sale_price
         } else if self.sold_as_pack && self.product.pack_qty > 1 {

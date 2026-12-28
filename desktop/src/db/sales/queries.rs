@@ -72,6 +72,8 @@ impl Database {
                             card_uzs: r.get(17)?,
                             debt_uzs: r.get(18)?,
                             cafe: None,
+                            price_list_id: String::new(),
+                            price_list_name: String::new(),
                         })
                     },
                 )
@@ -110,6 +112,11 @@ impl Database {
                     .collect::<Result<Vec<_>, _>>()?;
                 sale.items = items;
                 sale.cafe = crate::cafe::orders::order_by_sale_conn(conn, sale_id).unwrap_or(None);
+                // Wholesale price list snapshot (receipt reprint); a read error keeps the receipt printable.
+                if let Ok(Some((id, name))) = crate::wholesale::sale_list_conn(conn, sale_id) {
+                    sale.price_list_id = id;
+                    sale.price_list_name = name;
+                }
             }
             Ok(sale_opt)
         })
@@ -175,6 +182,8 @@ impl Database {
                         card_uzs: r.get(17)?,
                         debt_uzs: r.get(18)?,
                         cafe: None,
+                        price_list_id: String::new(),
+                        price_list_name: String::new(),
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

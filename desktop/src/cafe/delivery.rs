@@ -16,7 +16,12 @@
 //! - The courier list syncs as `cafe_config` kind `courier`; the default fee and the MXIK code stay per kassa.
 //! - Phone -> last address is remembered locally (`cafe_delivery_addresses`) to autofill the next order.
 //!
-//! Inert for shops and with the switch off: no `delivery` meta is sent, no rows, sale payloads unchanged.
+//! Shops (not cafe mode, e.g. building materials): the same module, switched by the general `delivery` module of the
+//! business profile (`crate::modules`, opt-in: off for grocery unless the owner turns it on). The kassa attaches the
+//! details to the receipt and checkout sends a minimal `delivery` order meta (no table, no kitchen ticket), so the
+//! order number, receipt block, courier list, statuses, X / Z courier report and sync all work unchanged.
+//!
+//! Inert with the module off: no `delivery` meta is sent, no rows, sale payloads unchanged.
 use super::features::{CafeFeatures, KEY_CAFE_FEATURES};
 use crate::db::{now_iso, Database, DbError, DbResult};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -264,14 +269,24 @@ pub fn module_on(f: &CafeFeatures) -> bool {
     f.is_cafe() && f.delivery
 }
 
-/// The stored features read on an open connection (inside the checkout transaction).
+/// Shop mode (not a cafe) with the general `delivery` module on (business profile: building default, or an override).
+pub fn shop_module_on(db: &Database) -> bool {
+    !CafeFeatures::load(db).is_cafe() && crate::modules::effective_now(db).contains("delivery")
+}
+
+/// The stored features read on an open connection (inside the checkout transaction): a cafe follows its `delivery`
+/// switch (unchanged rule); any other shop follows the general `delivery` module of its business profile.
 fn module_on_conn(conn: &Connection) -> bool {
-    conn.query_row("SELECT value FROM settings WHERE key = ?1", params![KEY_CAFE_FEATURES], |r| r.get::<_, String>(0))
+    let cafe = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![KEY_CAFE_FEATURES], |r| r.get::<_, String>(0))
         .optional()
         .ok()
         .flatten()
-        .and_then(|raw| serde_json::from_str::<CafeFeatures>(&raw).ok())
-        .is_some_and(|f| matches!(f.business_type.as_str(), "fastfood" | "cafe") && f.delivery)
+        .and_then(|raw| serde_json::from_str::<CafeFeatures>(&raw).ok());
+    if let Some(f) = cafe.as_ref().filter(|f| matches!(f.business_type.as_str(), "fastfood" | "cafe")) {
+        return f.delivery;
+    }
+    crate::modules::effective_conn(conn).contains("delivery")
 }
 
 /// The delivery of a sale as it will be stored: phone normalized, texts clipped, payment `paid` | `cod`.
@@ -703,6 +718,14 @@ pub fn status_label(status: &str) -> &'static str {
         ST_DELIVERED => "Yetkazildi",
         ST_CANCELLED => "Bekor",
         _ => "Tayyorlanmoqda",
+    }
+}
+
+/// [`status_label`] for a shop (not a cafe): goods are gathered, not cooked.
+pub fn shop_status_label(status: &str) -> &'static str {
+    match status {
+        ST_COOKING => "Yig'ilmoqda",
+        other => status_label(other),
     }
 }
 

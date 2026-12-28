@@ -157,7 +157,7 @@ impl Harness {
         let st = self.state.borrow();
         let shift = st.db.open_shift_of(&self.staff_id(who)).ok().flatten().expect("open shift");
         st.db
-            .complete_sale(CheckoutInput { cafe: None,
+            .complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None,
                 split: None,
                 shift_id: shift.id,
                 cashier_name: who.into(),
@@ -386,7 +386,7 @@ fn k11_z_close_needs_a_count_a_reason_for_the_difference_and_no_waiting_receipts
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 2, marking_code: None, note: String::new(), combo: None });
+        st.active_cart_mut().push(CartLine { list_price: Default::default(), product, sold_as_pack: false, qty: 2, marking_code: None, note: String::new(), combo: None });
         crate::view::persist_carts(&st);
     }
     // ---- Z screen with a receipt still waiting
@@ -535,7 +535,7 @@ fn lines_taken_off_a_receipt_before_payment_are_audited_for_the_shift() {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None });
+        st.active_cart_mut().push(CartLine { list_price: Default::default(), product, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None });
     }
     h.ui.invoke_dec_qty(0); // 3 -> 2: one Suv off the receipt
     h.ui.invoke_remove_item(0); // the remaining 2
@@ -906,7 +906,7 @@ fn z_close_with_cash_on_delivery_still_out_needs_the_owner_pin() {
             ..Default::default()
         };
         st.db
-            .complete_sale(CheckoutInput {
+            .complete_sale(CheckoutInput { price_list_id: String::new(),
                 cafe: Some(crate::cafe::orders::CafeOrderMeta {
                     order_type: "delivery".into(),
                     delivery: Some(delivery),
@@ -978,7 +978,7 @@ fn held_receipts_keep_dish_notes_and_the_order_type_across_a_restart() {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        let line = |qty: i64, note: &str| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: note.into(), combo: None };
+        let line = |qty: i64, note: &str| CartLine { list_price: Default::default(), product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: note.into(), combo: None };
         st.carts = vec![vec![line(1, "piyozsiz"), line(2, "")], vec![line(3, "muzsiz")]];
         // the second receipt is a takeaway
         crate::callbacks::cafe::restore_held_order_types(&[(1, "takeaway".to_string())]);
@@ -1021,7 +1021,7 @@ fn held_delivery_receipt_keeps_its_phone_address_and_fee_across_a_restart() {
         let pid = h.product();
         let mut st = h.state.borrow_mut();
         let product = st.db.get_product_by_id(&pid).expect("product");
-        let line = |qty: i64| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None };
+        let line = |qty: i64| CartLine { list_price: Default::default(), product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None };
         st.carts = vec![vec![line(1)], vec![line(2)]];
         // the second receipt is a delivery with its details attached
         crate::callbacks::cafe::restore_held_order_types(&[(1, "delivery".to_string())]);

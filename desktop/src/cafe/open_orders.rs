@@ -976,7 +976,7 @@ mod tests {
 
         let shift = db.ensure_open_shift("Ali", 0).unwrap();
         let sale = db
-            .complete_sale(CheckoutInput {
+            .complete_sale(CheckoutInput { price_list_id: String::new(),
                 split: None,
                 shift_id: shift.id,
                 cashier_name: "Ali".into(),
@@ -1067,7 +1067,7 @@ mod tests {
 
         let shift = db.ensure_open_shift("Ali", 0).unwrap();
         let sell = |items: Vec<(String, i64)>| {
-            db.complete_sale(CheckoutInput {
+            db.complete_sale(CheckoutInput { price_list_id: String::new(),
                 split: None,
                 shift_id: shift.id.clone(),
                 cashier_name: "Ali".into(),

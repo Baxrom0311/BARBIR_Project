@@ -74,6 +74,8 @@ var isoShopRoutes = []string{
 	"put /api/v1/shop/features",
 	"get /api/v1/shop/modules",
 	"put /api/v1/shop/modules",
+	"get /api/v1/price-lists",
+	"get /api/v1/price-lists/{id}/prices",
 	"get /api/v1/cafe/stats",
 	"get /api/v1/cafe/calls",
 	"post /api/v1/cafe/calls/ack",
@@ -241,6 +243,9 @@ func isoSeed(v *isoTenant, extra int) []models.OutboxEvent {
 		isoEv("e-op", "cash_op", `{"id":"op-1","shift_id":"iso-sh1","kind":"out","amount_uzs":5000,"reason":"xarajat","note":"Chiqim `+m+`","created_by":"Kassir `+m+`","created_at":"`+at(-90*time.Minute)+`"}`),
 		isoEv("e-wo", "writeoff", `{"id":"wo-1","product_id":"p-1","product_name":"Cola `+m+`","qty_base":1,"total_loss":900,"reason":"Buzilgan `+m+`","created_at":"2026-12-03T00:00:00Z"}`),
 		isoEv("e-au", "inventory_audit", `{"id":"au-1","title":"Sanoq `+m+`","created_at":"2026-12-04T00:00:00Z","items":[{"product_id":"p-1","barcode":"4780000000011","expected_qty":0,"counted_qty":0}]}`),
+		isoEv("e-pl", "price_list_upsert", `{"id":"pl-1","name":"Ulgurji `+m+`","sort_order":1,"updated_at":"2026-12-01T00:00:00Z"}`),
+		isoEv("e-pp", "product_price_upsert", `{"product_id":"p-1","price_list_id":"pl-1","price":1200,"tiers":[{"min_qty":12,"price":1100}],"updated_at":"2026-12-01T00:00:00Z"}`),
+		isoEv("e-cpl", "customer_price_list", `{"customer_id":"c-1","customer_name":"Usta `+m+`","price_list_id":"pl-1","updated_at":"2026-12-01T00:00:00Z"}`),
 		isoEv("e-cd", "customer_debt_tx", fmt.Sprintf(`{"id":"cd-1","customer_name":"Mijoz %s","tx_type":"debt","amount_uzs":%d,"payment_method":"cash","created_at":"2026-12-02T00:00:00Z"}`, m, v.debt)),
 	}
 	for i := 1; i <= extra; i++ {
@@ -336,6 +341,8 @@ func isoReadCases(v *isoTenant) []isoCase {
 		{route: "get /api/v1/sessions", method: "GET", path: "/api/v1/sessions", own: v.session != ""},
 		{route: "get /api/v1/shop/features", method: "GET", path: "/api/v1/shop/features"},
 		{route: "get /api/v1/shop/modules", method: "GET", path: "/api/v1/shop/modules", check: isoCheckModules},
+		{route: "get /api/v1/price-lists", method: "GET", path: "/api/v1/price-lists", own: true},
+		{route: "get /api/v1/price-lists/{id}/prices", method: "GET", path: "/api/v1/price-lists/pl-1/prices", own: true},
 		{route: "get /api/v1/cafe/stats", method: "GET", path: "/api/v1/cafe/stats"},
 		{route: "get /api/v1/cafe/calls", method: "GET", path: "/api/v1/cafe/calls"},
 		{route: "get /api/v1/loyalty/{phone}", method: "GET", path: "/api/v1/loyalty/901234567"},

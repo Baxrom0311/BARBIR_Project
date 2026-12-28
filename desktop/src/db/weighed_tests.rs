@@ -33,7 +33,7 @@ fn weighed(db: &Database, name: &str, barcode: &str, stock_g: i64, cost: i64, sa
 
 fn sell(db: &Database, items: Vec<(&str, i64, bool)>) -> Result<SaleRecord, DbError> {
     let shift = db.ensure_open_shift("Kassir", 0).expect("shift");
-    db.complete_sale(CheckoutInput { cafe: None, split: None,
+    db.complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None, split: None,
         shift_id: shift.id,
         cashier_name: "Kassir".into(),
         payment_method: PaymentMethod::Card,

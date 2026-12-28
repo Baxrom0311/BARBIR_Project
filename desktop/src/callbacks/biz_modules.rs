@@ -36,7 +36,11 @@ pub(crate) fn apply_to_ui(ui: &MainWindow, db: &Database) {
     g.set_recipes(on.contains("recipes"));
     g.set_waiter(on.contains("waiter"));
     g.set_delivery(on.contains("delivery"));
+    g.set_wholesale(on.contains("wholesale"));
     g.set_business_type(modules::resolve_type(profile.as_ref(), &cafe).into());
+    // Delivery outside cafe mode (building materials) and the wholesale price lists follow the module switches.
+    crate::callbacks::cafe_delivery::apply_state(ui, db);
+    crate::callbacks::wholesale::apply_state(ui, db);
     APPLIED.with(|a| a.set((BusinessModules::version(), CafeFeatures::version())));
 }
 
@@ -51,9 +55,11 @@ pub(crate) fn on_timer_tick(ui: &MainWindow, st: &AppState) {
 
 fn render_draft(ui: &MainWindow, d: &BusinessModules) {
     let defaults = modules::default_modules(&d.business_type);
+    // In cafe / fast-food the delivery switch lives in the cafe list (CafeFeatures), so its general row is hidden.
+    let cafe_type = matches!(d.business_type.as_str(), "cafe" | "fastfood");
     let rows: Vec<BizModuleRow> = MODULES
         .iter()
-        .filter(|m| m.kind != ModuleKind::Cafe)
+        .filter(|m| m.kind != ModuleKind::Cafe && !(cafe_type && modules::cafe_aliased(m.code)))
         .map(|m| BizModuleRow {
             key: m.code.into(),
             title: m.title.into(),

@@ -147,6 +147,7 @@ impl Database {
         Self::migrate_product_search_in(&tx)?;
         tx.commit()?;
         crate::cafe::schema::migrate(conn)?;
+        crate::wholesale::migrate(conn)?;
         Ok(())
     }
 

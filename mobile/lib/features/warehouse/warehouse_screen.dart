@@ -12,6 +12,7 @@ import '../stocktake/stocktake_screen.dart';
 import 'delivery_session_screen.dart';
 import 'product_form_sheet.dart';
 import 'quick_price_sheet.dart';
+import 'price_lists_screen.dart';
 import 'reorder_screen.dart';
 import 'quick_intake_sheet.dart';
 import 'receipt/receipt_entry_screen.dart';
@@ -109,6 +110,17 @@ class WarehouseScreenState extends State<WarehouseScreen> {
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
         ),
         actions: [
+          // Module "wholesale" (opt-in, e.g. building materials): price lists, read-only.
+          if (c.hasModule('wholesale'))
+            IconButton(
+              tooltip: "Narx ro'yxatlari",
+              icon: const Icon(Icons.price_change_outlined, size: 22),
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => PriceListsScreen(controller: c),
+                ),
+              ),
+            ),
           // Module "reorder" off (Sozlamalar > Biznes turi va modullar): the button is hidden.
           if (c.hasModule('reorder'))
             IconButton(

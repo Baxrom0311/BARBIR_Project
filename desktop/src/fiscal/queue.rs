@@ -323,6 +323,7 @@ mod tests {
             subtotal_uzs: 1000, discount_uzs: 0, total_uzs: 1000, paid_uzs: 1000, change_uzs: 0,
             cash_uzs: 1000, card_uzs: 0, debt_uzs: 0,
             total_cost_uzs: 0, net_profit_uzs: 0, is_refund: false, created_at: now_iso(), items: vec![], kassa_no: 0, cafe: None,
+            price_list_id: String::new(), price_list_name: String::new(),
         }
     }
 
@@ -400,7 +401,7 @@ mod tests {
 
     fn sell(db: &Database, product_id: &str) -> SaleRecord {
         let shift = db.ensure_open_shift("k", 0).unwrap();
-        db.complete_sale(crate::db::sales::CheckoutInput { cafe: None, split: None,
+        db.complete_sale(crate::db::sales::CheckoutInput { price_list_id: String::new(), cafe: None, split: None,
             shift_id: shift.id,
             cashier_name: "k".into(),
             payment_method: crate::db::sales::PaymentMethod::Cash,
@@ -496,7 +497,7 @@ mod tests {
 
     fn sell_qty(db: &Database, product_id: &str, qty: i64) -> SaleRecord {
         let shift = db.ensure_open_shift("k", 0).unwrap();
-        db.complete_sale(crate::db::sales::CheckoutInput { cafe: None, split: None,
+        db.complete_sale(crate::db::sales::CheckoutInput { price_list_id: String::new(), cafe: None, split: None,
             shift_id: shift.id,
             cashier_name: "k".into(),
             payment_method: crate::db::sales::PaymentMethod::Card,

@@ -248,6 +248,10 @@ pub struct CheckoutInput {
     /// Cafe / fast-food order (order type, notes, service charge). `None` for shops: nothing changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cafe: Option<crate::cafe::CafeOrderMeta>,
+    /// Wholesale price list the receipt is rung up at (`wholesale` module). "" = Chakana (retail tiers still apply
+    /// while the module is on); prices are resolved inside the checkout transaction (`crate::wholesale`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub price_list_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,6 +335,12 @@ pub struct SaleRecord {
     /// Cafe order of this sale. Only cafe sales carry it, so shop sale payloads are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cafe: Option<crate::cafe::CafeOrderRecord>,
+    /// Wholesale price list of the sale (snapshot of its id and name; receipt line "Narx: Ulgurji"). Empty =
+    /// Chakana: omitted from the payload, so other sales are unchanged.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub price_list_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub price_list_name: String,
 }
 
 impl SaleRecord {

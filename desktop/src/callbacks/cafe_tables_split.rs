@@ -175,7 +175,7 @@ fn cart_line_for(db: &Database, line: &OpenOrderLine, qty: i64) -> Option<CartLi
     let p = db.get_product_by_id(&line.product_id).ok().filter(|p| p.is_active)?;
     let as_pack = line.sold_as_pack && !p.is_weighed && p.pack_qty > 1;
     let combo = table_combo(db, &line.product_id, &crate::cafe::combos::picks_key(&line.combo_picks), as_pack);
-    Some(CartLine {
+    Some(CartLine { list_price: Default::default(),
         product: p,
         sold_as_pack: as_pack,
         qty: qty.max(1),
@@ -745,7 +745,7 @@ mod tests {
     }
 
     fn cl(p: &crate::db::products::Product, qty: i64) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None }
+        CartLine { list_price: Default::default(), product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None }
     }
 
     #[test]

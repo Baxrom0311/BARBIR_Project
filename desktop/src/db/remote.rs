@@ -610,6 +610,9 @@ fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Va
         "cafe_config" => crate::cafe::config_sync::apply_remote(conn, &ev.payload, defer),
         "loyalty_entry" => crate::cafe::loyalty::apply_remote(conn, &ev.payload),
         "cafe_delivery_status" => crate::cafe::delivery::apply_remote_status(conn, &ev.payload),
+        "price_list_upsert" => crate::wholesale::apply_remote_list(conn, &ev.payload),
+        "product_price_upsert" => crate::wholesale::apply_remote_price(conn, &ev.payload),
+        "customer_price_list" => crate::wholesale::apply_remote_customer(conn, &ev.payload),
         // shift_open / shift_close / cash_op are for the server and the phone; unknown types must never block the cursor.
         _ => Ok(RemoteOutcome::Ignored),
     }
@@ -1376,7 +1379,7 @@ mod tests {
         assert_eq!(stock(&db, &p.id), 7);
         // the local till refuses the code
         let shift = db.ensure_open_shift("T", 0).unwrap();
-        let res = db.complete_sale(crate::db::sales::CheckoutInput {
+        let res = db.complete_sale(crate::db::sales::CheckoutInput { price_list_id: String::new(),
             split: None,
             shift_id: shift.id.clone(),
             cashier_name: "T".into(),
@@ -1587,6 +1590,7 @@ mod tests {
             subtotal_uzs: 1, discount_uzs: 0, total_uzs: 1, paid_uzs: 1, change_uzs: 0, total_cost_uzs: 0,
             cash_uzs: 1, card_uzs: 0, debt_uzs: 0,
             net_profit_uzs: 1, is_refund: false, created_at: now_iso(), items: vec![], kassa_no: 0, cafe: None,
+            price_list_id: String::new(), price_list_name: String::new(),
         };
         db.with_conn(|c| {
             let tx = c.transaction()?;
@@ -1700,7 +1704,7 @@ mod tests {
         a.set_setting(SETTING_KASSA_NO, "2").unwrap();
         let p = product(&a, "Fanta", "9100", 50);
         let shift = a.ensure_open_shift("Kassir", 0).unwrap();
-        a.complete_sale(CheckoutInput { cafe: None, split: None,
+        a.complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None, split: None,
             shift_id: shift.id.clone(),
             cashier_name: "Kassir".into(),
             payment_method: PaymentMethod::Debt,
@@ -1901,7 +1905,7 @@ mod tests {
         // The sale exists locally (its deduction was written in the same transaction): left alone.
         let shift = db.ensure_open_shift("T", 0).unwrap();
         let sale = db
-            .complete_sale(crate::db::sales::CheckoutInput {
+            .complete_sale(crate::db::sales::CheckoutInput { price_list_id: String::new(),
                 split: None,
                 shift_id: shift.id.clone(),
                 cashier_name: "T".into(),
