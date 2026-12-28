@@ -1053,3 +1053,51 @@ fn held_delivery_receipt_keeps_its_phone_address_and_fee_across_a_restart() {
     }
     reset_pin_guard();
 }
+
+/// Billing policy (docs/legal/oferta-billing-draft.md section 4): an expired subscription is a persistent banner,
+/// never a block. The license dialog does not pop up, selling stays allowed, and only cloud features (the AI
+/// assistant here) answer "subscription lapsed".
+#[test]
+fn expired_subscription_is_a_banner_and_limits_only_cloud_features() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    h.sign_in("1111");
+    assert!(h.ui.get_is_authenticated());
+    let handle = h.state.borrow().license.clone();
+    for st in [license::LicenseState::Expired { customer: "Do'kon".into() }, license::LicenseState::TrialExpired] {
+        handle.force_state_for_test(st.clone());
+        crate::callbacks::license_refresh_ui(&h.ui, &handle);
+        assert_eq!(h.ui.get_license_lapsed_banner().as_str(), license::state::LAPSED_BANNER, "{st:?}");
+        assert!(!h.ui.get_license_blocking(), "{st:?} must not block");
+        assert!(!h.ui.get_license_modal_open(), "{st:?} must not pop the dialog");
+        assert!(handle.snapshot().state.allows_sales());
+        assert!(!handle.cloud_allowed());
+    }
+
+    // the owner asks the AI assistant: refused as a cloud feature, before any network call
+    {
+        let mut st = h.state.borrow_mut();
+        let owner = st.db.get_staff(crate::db::staff::OWNER_STAFF_ID).ok().flatten();
+        st.ombor_actor = owner;
+    }
+    if h.state.borrow().ombor_owner().is_some() {
+        h.ui.set_assistant_draft("Bugun qancha sotdik?".into());
+        h.ui.invoke_assistant_send();
+        assert_eq!(h.ui.get_assistant_error().as_str(), license::CLOUD_LIMITED_MSG);
+        assert!(!h.ui.get_assistant_busy());
+    }
+
+    // renewed: the banner goes away
+    handle.force_state_for_test(license::LicenseState::Licensed { days_left: 300, customer: "Do'kon".into() });
+    crate::callbacks::license_refresh_ui(&h.ui, &handle);
+    assert_eq!(h.ui.get_license_lapsed_banner().as_str(), "");
+    assert!(handle.cloud_allowed());
+
+    // anti-piracy states still block
+    handle.force_state_for_test(license::LicenseState::Invalid("other computer"));
+    crate::callbacks::license_refresh_ui(&h.ui, &handle);
+    assert!(h.ui.get_license_blocking());
+    assert!(!handle.snapshot().state.allows_sales());
+    reset_pin_guard();
+}

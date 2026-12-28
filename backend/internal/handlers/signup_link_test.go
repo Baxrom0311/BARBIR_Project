@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Vafoyev/baribr-backend/internal/db"
+	"github.com/Vafoyev/baribr-backend/internal/entitlements"
 )
 
 // SignupStore for the in-memory account store (the real one is PostgreSQL; see TestPostgresSignup).
@@ -179,6 +180,21 @@ func TestLinkOfferClaimFlow(t *testing.T) {
 		t.Fatalf("unknown differs: %d %s", unknown.Code, unknown.Body)
 	}
 	_ = a
+}
+
+// Linking a new phone is a cloud feature: a suspended subscription gets 402, a paying one an offer.
+func TestLinkOfferIsACloudFeature(t *testing.T) {
+	_, h := authAPI(t)
+	tok, shop := newTrialToken(t, h, "1")
+	entitlements.SetCloudResolver(func(s string) bool { return s != shop })
+	t.Cleanup(func() { entitlements.SetCloudResolver(nil) })
+	if rec := offer(h, tok, "dev-1"); rec.Code != http.StatusPaymentRequired || !strings.Contains(rec.Body.String(), "subscription_required") {
+		t.Fatalf("suspended shop link offer: %d %s", rec.Code, rec.Body)
+	}
+	entitlements.SetCloudResolver(nil)
+	if rec := offer(h, tok, "dev-1"); rec.Code != http.StatusOK {
+		t.Fatalf("paying shop link offer: %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestLinkOfferRequiresAuth(t *testing.T) {

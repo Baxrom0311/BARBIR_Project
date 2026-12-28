@@ -44,4 +44,6 @@ export global SyncHealth {
     callback retry();
     // re-read the counts and the last-sync time (called when the Sinxronizatsiya section opens)
     callback refresh();
+    // "Serverdan tiklash": the next sync cycle rebuilds the shop data from the server snapshot
+    callback restore-from-server();
 }

@@ -243,6 +243,27 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         });
     }
 
+    // Owner action "Serverdan tiklash": the next sync cycle rebuilds products, stock, staff, customers, prices, ...
+    // from the server's restore snapshot and pulls on from its cursor (sync/bootstrap.rs).
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(state);
+        ui.global::<SyncHealth>().on_restore_from_server(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let Ok(mut st) = st_rc.try_borrow_mut() else { return };
+            st.touch_activity();
+            let health = ui.global::<SyncHealth>();
+            match st.db.request_snapshot_restore() {
+                Ok(()) => {
+                    st.sync_state.retry_now();
+                    health.set_status("Serverdan tiklash boshlandi: bir necha daqiqada tugaydi (internet kerak).".into());
+                }
+                Err(crate::db::DbError::Validation(m)) => health.set_status(m.into()),
+                Err(_) => health.set_status("Serverdan tiklashni boshlab bo'lmadi".into()),
+            }
+        });
+    }
+
     // Sinxronizatsiya section opened: re-read the unsent / parked counts and the last accepted event from the DB.
     {
         let weak = ui.as_weak();
@@ -293,9 +314,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
         let Some(ui) = weak.upgrade() else { return };
         let now = Instant::now();
-        let (db, online, ready) = {
+        let (db, online, ready, cloud) = {
             let Ok(st) = st_rc.try_borrow() else { return };
-            (st.db.clone(), st.sync_state.is_online(), st.sync_state.is_local_server_ready())
+            (st.db.clone(), st.sync_state.is_online(), st.sync_state.is_local_server_ready(), st.license.cloud_allowed())
         };
         let g = ui.global::<DevicesState>();
 
@@ -330,7 +351,10 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 g.set_offer_status(text.into());
                 g.set_offer_offline(offline && !online);
                 let due = first || last_req.map_or(true, |t| now.duration_since(t) >= OFFER_REFRESH);
-                if online && due && !in_flight && !db.effective_sync_token().is_empty() {
+                if !cloud {
+                    // Lapsed subscription: no new phone can be linked (cloud feature); say why instead of a QR.
+                    with(&shared, |i| i.offer_error = Some(DevicesError::SubscriptionRequired.user_message()));
+                } else if online && due && !in_flight && !db.effective_sync_token().is_empty() {
                     spawn_offer(&ui, db.clone(), ready, &shared);
                 }
             }

@@ -593,7 +593,7 @@ pub(crate) fn bump_deferred(conn: &Connection, event_id: &str, payload: &Value) 
 
 /// Applies one event. `defer` receives the payload to retry later when the event (or part of it) refers to a product
 /// this kassa does not know yet; `retry` is true when re-running an already recorded deferred event.
-fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Value>) -> DbResult<RemoteOutcome> {
+pub(crate) fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Value>) -> DbResult<RemoteOutcome> {
     match ev.event_type.as_str() {
         "product_upsert" => apply_product(conn, &ev.payload),
         "stock_intake" => apply_intake(conn, ev, defer),

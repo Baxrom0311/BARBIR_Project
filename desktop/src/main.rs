@@ -114,6 +114,9 @@ fn main() {
     } else {
         let _ = db.arm_own_recovery_if_young();
     }
+    // A young database bootstraps from the server's restore snapshot (no replay of the whole log from seq 0, so the
+    // server may prune old log rows). Evaluated once per database; an existing install keeps its incremental pull.
+    let _ = db.arm_snapshot_bootstrap_if_young();
     // Daily-ish housekeeping of the backup folders, then the 4-hourly backup timer.
     backup::prune_dir(&data_dir.join("backups"));
     if let Some(dir2) = db.get_setting(backup::SETTING_BACKUP_DIR2).ok().flatten().filter(|d| !d.trim().is_empty()) {

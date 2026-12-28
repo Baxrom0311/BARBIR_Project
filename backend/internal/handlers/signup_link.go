@@ -366,6 +366,11 @@ func (a *API) handleLinkOffer(w http.ResponseWriter, r *http.Request) {
 		authErr(w, http.StatusBadRequest, "device_id_required")
 		return
 	}
+	// Linking a NEW phone is a cloud feature: a suspended subscription answers 402 subscription_required. Devices
+	// already linked keep working, and the kassa keeps selling and syncing.
+	if !a.requireCloud(w, r) {
+		return
+	}
 	code, err := a.signup().codes.offer(shop)
 	if err != nil {
 		authErr(w, http.StatusInternalServerError, "internal_error")

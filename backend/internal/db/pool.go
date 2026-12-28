@@ -214,8 +214,14 @@ func (p *timedPool) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResult
 }
 
 func (p *timedPool) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.BeginTx(ctx, pgx.TxOptions{})
+}
+
+// BeginTx is Begin with transaction options (e.g. a REPEATABLE READ, READ ONLY snapshot read). The shop scope is
+// still set first; under REPEATABLE READ every later statement then sees that same snapshot.
+func (p *timedPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	bctx, cancel := boundCtx(ctx, p.timeout)
-	tx, err := p.Pool.Begin(bctx)
+	tx, err := p.Pool.BeginTx(bctx, opts)
 	cancel()
 	if err != nil {
 		return nil, err

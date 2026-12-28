@@ -78,6 +78,19 @@ func TestRestoreSnapshotEndpoint(t *testing.T) {
 		t.Fatalf("loyalty: %d %v", code, m)
 	}
 
+	// Bootstrap sections of a new kassa are shop-wide (no kassa_no).
+	for _, sec := range []string{"stock", "variants", "discount_rules", "price_lists", "modules", "staff"} {
+		if code, m := get("secret-token", "k1", "?section="+sec); code != 200 || m["section"] != sec {
+			t.Fatalf("%s: %d %v", sec, code, m)
+		}
+	}
+	// Staff carries PIN hashes: kassas only, never a phone.
+	for _, phone := range []string{"mob-abc", "baribiz-mob-1"} {
+		if code, m := get("secret-token", phone, "?section=staff"); code != http.StatusForbidden || m["error"] != "kassa_only_section" {
+			t.Fatalf("staff for phone %s: %d %v", phone, code, m)
+		}
+	}
+
 	// The plain JSON store has no structured state.
 	plain := &API{Store: local, SyncToken: "secret-token"}
 	rec := devReq(plain.Routes(), http.MethodGet, "/api/v1/restore/snapshot?section=sales&kassa_no=1", "secret-token", "k1", nil, nil)

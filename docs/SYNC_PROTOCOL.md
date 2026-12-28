@@ -413,7 +413,7 @@ single-shop JSON store keeps no structured customers/suppliers and has no restor
 | **Receipt config** (header/footer, paper width, printer, encoding) | NOT synced | |
 | **Held (parked) carts** | NOT synced | Lost with the kassa. |
 | Cart removals (lines taken off before payment) | `cart_removals` (event `cart_removal`, migration 031) and `sync_log` | Rows written before this version stay local. |
-| Clothing: product variants, discount rules | `product_variants`, `discount_rules` (events `product_variant_upsert`, `discount_rule_upsert`, migration 038) and `sync_log` | Not a `restore/snapshot` section yet (daily backup / `sync_log` only). |
+| Clothing: product variants, discount rules | `product_variants`, `discount_rules` (events `product_variant_upsert`, `discount_rule_upsert`, migration 038) and `sync_log` | `restore/snapshot` sections `variants`, `discount_rules` (variant stock in `stock`). |
 | Full list of local tables and their sync status | `docs/research/sync-coverage.md` | |
 | Crash logs | `crash_reports` (telemetry, not part of tenant backups) | |
 | Accounts, shop links, licences | `accounts`, `account_shops`, licence registry (JSON file) | Global, not per tenant: not in the tenant backup; back up the database / licence file with the host script. |
@@ -453,7 +453,7 @@ Events accepted before migration 007 are projected once at start-up from
   database does not respond.
 
 ## Restore snapshot: `GET /api/v1/restore/snapshot`
-Auth: shop Bearer + `X-Device-ID` (licence / device rules as for pull). Query: `section` = `products|customers|suppliers|sales|shifts|cash_ops|cafe_config|loyalty`,
+Auth: shop Bearer + `X-Device-ID` (licence / device rules as for pull). Query: `section` = `products|customers|suppliers|sales|shifts|cash_ops|cafe_config|loyalty|stock|variants|discount_rules|price_lists|modules|staff`,
 `kassa_no` (required for `sales` and `shifts`; their rows carry the kassa that issued them), `cursor` (opaque, from the previous
 page), `limit` (default 200, max 500). Reply `{"section","items":[...],"next_cursor":"","more":bool,"server_time"}`; call again
 with `next_cursor` while `more` is true. Keyset pagination: stable while new events arrive. Item shapes mirror the event
@@ -463,6 +463,29 @@ objects (`record: customer|supplier`, balance in `debt_uzs`) followed by their l
 `cafe_config` = `cafe_config` event payloads (current state per entity, deletions as `data: null`, dependency ordered).
 `loyalty` = `loyalty_entry` payloads of the whole shop (ordered by id, empty when loyalty was never used).
 A restoring kassa should apply `customers`/`suppliers` as authoritative balances (set, do not replay on top of existing data).
+
+### Snapshot bootstrap (new kassa, "Serverdan tiklash")
+A young desktop database (never pulled; no products, sales, intakes or applied remote events; evaluated once at
+start-up, setting `snapshot_bootstrap`) and the owner's Sozlamalar > Sinxronizatsiya > "Serverdan tiklash" build the
+kassa from the snapshot instead of replaying `sync_log` from seq 0, so `SYNC_LOG_RETENTION_DAYS` can prune old rows.
+- Every page carries `log_seq`: rows and `log_seq` come from ONE REPEATABLE READ snapshot, and every `sync_log` writer
+  holds the per-shop advisory lock, so the page is exactly the state after the events with seq <= `log_seq`.
+- Bootstrap sections (shop-wide, no `kassa_no`): `stock` (`record` product {id, stock_qty} / variant {id, product_id,
+  stock_qty}; up to 20 000 rows per page), `variants`, `discount_rules`, `price_lists` (`record` price_list /
+  product_price / customer_price_list), `modules` (`record` business_modules / cafe_features), `staff`
+  (`staff_upsert` payloads with `pin_hash`; 403 `kassa_only_section` for phones). Items are the pull event payloads.
+- Order: `stock` first; all its pages must share one `log_seq` = C (else re-read, up to 3 times, else retry next
+  cycle). Then `products, variants, staff, modules, discount_rules, cafe_config, customers, suppliers, price_lists,
+  loyalty`, applied through the same code as pulled events. Import is one SQLite transaction: refused while the
+  outbox has pending events; clears `applied_remote_events` and `deferred_remote_events`; stock is SET from the
+  `stock` rows only (never from `products`); pull cursor = C; own-event recovery marked done.
+- Why it is exact: stock reflects exactly seq <= C and the pull resumes after C. The other sections are read later
+  (seq >= C) and replaying (C, page seq] over them is idempotent: master data is last-writer-wins by `updated_at`,
+  ledger and loyalty lines are keyed by their own ids (party balances are rebuilt from the lines).
+- A server without the sections or without `log_seq` (400 `invalid_section`, 404, 501) falls back to the legacy
+  replay (`snapshot_bootstrap = unsupported`). While a bootstrap is pending the pull waits.
+- Not in the snapshot: settings, receipt config, held carts, local sales / shifts history (per-kassa `sales` /
+  `shifts` sections exist but are not imported by the bootstrap).
 
 ## Daily per-tenant backup and `tenantrestore`
 The server (PostgreSQL mode) writes, when `TENANT_BACKUP_DIR` is set, one file per shop per day at `TENANT_BACKUP_AT` (default

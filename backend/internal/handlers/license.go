@@ -291,6 +291,12 @@ func headerFingerprint(r *http.Request) license.Fingerprint {
 // to dodge the device binding.
 // Phones (mobile ids) are verified separately: they present the shop's token, so only signature, expiry,
 // revocation and block state are checked, not the desktop device binding.
+//
+// Billing policy (docs/legal/oferta-billing-draft.md section 4): an EXPIRED trial or license never stops a
+// kassa from syncing. Its sales must reach the server ("Sotuvlar hech qachon yo'qolmaydi va rad etilmaydi") and it
+// keeps pulling catalog changes from the shop's other devices. Only cloud features stop (requireCloud). What still
+// answers 402 is anti-piracy, not billing: a missing / forged token, a token bound to another computer or another
+// shop, and an explicitly revoked license or blocked trial.
 func (a *API) checkLicenseForSync(w http.ResponseWriter, r *http.Request) bool {
 	if !a.LicenseEnforceSync || a.License == nil {
 		return true
@@ -314,11 +320,15 @@ func (a *API) checkLicenseForSync(w http.ResponseWriter, r *http.Request) bool {
 	// token learned from the POS, so only the bearer's shop is checked (another shop's valid trial token can
 	// never stand in for a revoked shop). The legacy SYNC_TOKEN (shop "default") has no registry entry: there
 	// the token checks above are all that applies, as before.
+	if errors.Is(err, license.ErrExpired) {
+		// signature, device binding and block / revocation already passed (verifyToken checks them first)
+		err = nil
+	}
 	if err == nil && shop != db.DefaultShop {
 		if !mobile && a.License.ShopIDFor(claims) != shop {
 			err = license.ErrNotActivated
-		} else {
-			err = a.License.CheckShop(shop)
+		} else if err = a.License.CheckShop(shop); errors.Is(err, license.ErrExpired) {
+			err = nil
 		}
 	}
 	if err != nil {

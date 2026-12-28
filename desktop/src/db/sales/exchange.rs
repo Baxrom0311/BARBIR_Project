@@ -65,9 +65,7 @@ impl Database {
     pub fn complete_exchange(&self, input: ExchangeInput) -> DbResult<ExchangeResult> {
         #[cfg(not(test))]
         if !crate::license::sales_allowed() || !crate::license::current_state(self).allows_sales() {
-            return Err(DbError::Validation(
-                "Litsenziya yoki sinov muddati tugagan. Savdo uchun litsenziya kalitini kiriting.".into(),
-            ));
+            return Err(DbError::Validation(crate::license::SALES_BLOCKED_MSG.into()));
         }
         let enforce_marking = self.marking_enforced();
         let exchange_id = new_id();

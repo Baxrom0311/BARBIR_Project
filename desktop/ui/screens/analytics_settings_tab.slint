@@ -197,6 +197,8 @@ export component SettingsTab inherits Rectangle {
     in property <string> app-version: "";
     init => { root.section = ReceiptCfg.start-section; }
     private property <bool> reset-armed: false;
+    // "Serverdan tiklash" asks once more before it runs
+    private property <bool> restore-armed: false;
     private property <bool> show-print-log: false;
     // the word the owner types to confirm wiping the database
     private property <string> reset-word: "";
@@ -707,6 +709,23 @@ export component SettingsTab inherits Rectangle {
                                 font-size: 12px; color: Theme.k-muted; wrap: word-wrap;
                             }
                             if root.section == 7 && SyncHealth.failed-count > 0: BigButton { label: "QAYTA URINISH"; clicked => { SyncHealth.retry(); } }
+                            // Serverdan tiklash: rebuild products, stock, staff, customers, ... from the server snapshot.
+                            if root.section == 7: Text {
+                                text: "Serverdan tiklash: tovarlar, qoldiq, xodimlar, mijozlar va narxlar serverdagi holatga keltiriladi. Sotuvlar tarixi o'chmaydi.";
+                                font-size: 12px; color: Theme.k-muted; wrap: word-wrap;
+                            }
+                            if root.section == 7 && !root.restore-armed: BigButton {
+                                label: "SERVERDAN TIKLASH"; outline: true;
+                                clicked => { root.restore-armed = true; }
+                            }
+                            if root.section == 7 && root.restore-armed: HorizontalLayout {
+                                spacing: 10px;
+                                BigButton { horizontal-stretch: 1; label: "BEKOR QILISH"; outline: true; clicked => { root.restore-armed = false; } }
+                                BigButton {
+                                    horizontal-stretch: 1; label: "TASDIQLASH: TIKLASH";
+                                    clicked => { root.restore-armed = false; SyncHealth.restore-from-server(); }
+                                }
+                            }
                             if root.section == 7 && SyncHealth.status != "": Text {
                                 text: SyncHealth.status; font-size: 12px; font-weight: 700; color: Theme.k-green; wrap: word-wrap;
                             }

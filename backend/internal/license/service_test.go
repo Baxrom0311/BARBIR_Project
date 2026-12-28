@@ -356,3 +356,37 @@ func TestVerifyTokenBindingAndBlockedTrial(t *testing.T) {
 		t.Fatalf("blocked trial must be refused for phones too, got %v", err)
 	}
 }
+
+// A block / revocation outranks expiry, so callers that tolerate an expired token (sync keeps working for an
+// unpaid shop) still refuse a blocked trial or a revoked license.
+func TestVerifyTokenReportsBlockAndRevocationBeforeExpiry(t *testing.T) {
+	svc, clock, _ := newSvc(t, "")
+	tr, err := svc.StartTrial("1.1.1.1", "pos-1", fp("g", "b", "d"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lic, _ := svc.CreateLicense("x", 1, 1)
+	act, err := svc.Activate(lic.Key, "1.1.1.1", "pos-2", fp("g2", "b2", "d2"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*clock = clock.Add(400 * 24 * time.Hour)
+	if err := svc.VerifyClientToken(tr.Token, "pos-1", fp("g", "b", "d")); !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired trial: %v", err)
+	}
+	if err := svc.VerifyClientToken(act.Token, "pos-2", fp("g2", "b2", "d2")); !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired license: %v", err)
+	}
+	svc.fs.mu.Lock()
+	svc.fs.st.Trials[0].Blocked = true
+	svc.fs.mu.Unlock()
+	if err := svc.VerifyClientToken(tr.Token, "pos-1", fp("g", "b", "d")); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("blocked + expired trial must be ErrBlocked, got %v", err)
+	}
+	if err := svc.Revoke(lic.Key); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.VerifyShopToken(act.Token); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("revoked + expired license must be ErrRevoked, got %v", err)
+	}
+}

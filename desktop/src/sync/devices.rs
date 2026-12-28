@@ -19,6 +19,9 @@ pub enum DevicesError {
     /// 401/403: legacy shop token (no session) or a revoked/blocked one.
     Unauthorized,
     NotFound,
+    /// 402 `subscription_required` (or the local license says the subscription lapsed): linking a NEW phone is a
+    /// cloud feature. Devices already linked keep working.
+    SubscriptionRequired,
     Server(u16),
 }
 
@@ -29,6 +32,7 @@ impl DevicesError {
             Self::Offline => "Internet yo'q yoki server javob bermayapti. Keyinroq qayta urinib ko'ring.".into(),
             Self::Unauthorized => "Bu kassa eski kalit bilan ulangan, shuning uchun qurilmalarni uzib bo'lmaydi. Litsenziyani qayta faollashtiring.".into(),
             Self::NotFound => "Qurilma topilmadi (allaqachon uzilgan bo'lishi mumkin).".into(),
+            Self::SubscriptionRequired => crate::license::CLOUD_LIMITED_MSG.into(),
             Self::Server(c) => format!("Server xatosi ({c}). Keyinroq qayta urinib ko'ring."),
         }
     }
@@ -240,6 +244,7 @@ async fn call(
         200..=299 => Ok(text),
         401 | 403 => Err(DevicesError::Unauthorized),
         404 => Err(DevicesError::NotFound),
+        402 if text.contains("subscription_required") => Err(DevicesError::SubscriptionRequired),
         other => Err(DevicesError::Server(other)),
     }
 }

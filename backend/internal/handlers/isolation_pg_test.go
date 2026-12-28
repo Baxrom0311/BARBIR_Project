@@ -410,6 +410,13 @@ func isoReadCases(v *isoTenant) []isoCase {
 		snap("section=sales&kassa_no=1", true),
 		snap("section=shifts&kassa_no=1", true),
 		snap("section=cash_ops&kassa_no=1", false),
+		// bootstrap sections of a new kassa (docs/SYNC_PROTOCOL.md "Snapshot bootstrap")
+		snap("section=stock&limit=20000", false),
+		snap("section=variants", true),
+		snap("section=discount_rules", false),
+		snap("section=price_lists", false),
+		snap("section=modules", false),
+		snap("section=staff", false),
 		{route: "get /api/v1/devices", method: "GET", path: "/api/v1/devices", own: true},
 		{route: "get /api/v1/reports/today", method: "GET", path: "/api/v1/reports/today"},
 		{route: "get /api/v1/reports/reorder", method: "GET", path: "/api/v1/reports/reorder"},

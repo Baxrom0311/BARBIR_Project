@@ -37,7 +37,14 @@ func (a *API) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
 	section := strings.TrimSpace(q.Get("section"))
 	switch section {
 	case db.SectionProducts, db.SectionCustomers, db.SectionSuppliers, db.SectionSales, db.SectionShifts, db.SectionCashOps,
-		db.SectionCafeConfig, db.SectionLoyalty:
+		db.SectionCafeConfig, db.SectionLoyalty, db.SectionStock, db.SectionVariants, db.SectionDiscountRules,
+		db.SectionPriceLists, db.SectionModules:
+	case db.SectionStaff:
+		// PIN hashes go to kassas only (exactly what their sync pull already carries); a phone never needs them.
+		if isMobileDevice(deviceID) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "kassa_only_section"})
+			return
+		}
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_section"})
 		return

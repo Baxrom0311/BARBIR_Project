@@ -109,6 +109,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 if st.ombor_owner().is_none() {
                     return;
                 }
+                // Cloud feature: a lapsed subscription stops the assistant (selling is unaffected).
+                if !st.license.cloud_allowed() {
+                    ui.set_assistant_error(crate::license::CLOUD_LIMITED_MSG.into());
+                    return;
+                }
                 st.assistant_history.push(("user".into(), question.clone()));
                 st.assistant_actions.clear();
                 refresh(&ui, &st);
