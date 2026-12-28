@@ -1,4 +1,6 @@
-//! Phase 4: kitchen screen (KDS) and the "Buyurtmangiz tayyor" board. Local only (no sync events).
+//! Phase 4: kitchen screen (KDS) and the "Buyurtmangiz tayyor" board. The tickets are local; the only sync event is
+//! [`PREP_TIME_EVENT`] (`cafe_prep_time`, kitchen preparation time), queued when a ticket becomes ready while the
+//! kitchen screen module is on (`docs/superpowers/specs/2026-12-28-cafe-kitchen-times.md`).
 //!
 //! Every time something goes to the kitchen a **prep ticket** is stored: one per paper ticket, with exactly the lines
 //! the paper ticket prints (`kitchen_qty() > 0`, modifier options marked so the page shows them as `+ Pishloq x1`
@@ -9,6 +11,11 @@
 //! Prep status of a ticket: `cooking` -> `ready` -> `served` (`ready` -> `cooking` = "Qaytarish"). An order with no
 //! ticket is `new`. The status of an ORDER (kassa list, board) is the aggregate of its tickets: any `cooking` ->
 //! cooking, else any `ready` -> ready, else served.
+//!
+//! Timestamps of a ticket: `created_at` = sent to the kitchen (a ticket starts `cooking` at once; there is no separate
+//! "started" tap), `ready_at` = "Tayyor" (cleared by "Qaytarish", stamped again on the next "Tayyor"), `served_at` =
+//! "Berildi". `station` = the kitchen station (`kitchen_stations` module) of all the ticket's dishes, "" when the
+//! module is off or the dishes belong to different stations.
 //!
 //! Inert unless the business type is cafe / fast-food AND the `kds` or `order_board` module is on: no rows are written.
 use super::features::{CafeFeatures, KEY_CAFE_FEATURES};
@@ -34,6 +41,40 @@ pub const BOARD_READY_SECS: i64 = 5 * 60;
 pub const KEY_KDS_SECRET: &str = "cafe_kds_key";
 pub const KEY_BOARD_SECRET: &str = "cafe_board_key";
 const SECRET_CHARS: usize = 20;
+
+/// Sync event of a kitchen preparation time (one per "Tayyor" of a ticket; see [`PrepTimePayload`]).
+pub const PREP_TIME_EVENT: &str = "cafe_prep_time";
+/// Local settings key (this kassa serves the kitchen screen, never synced): minutes after which a cooking card turns
+/// red on the kitchen screen and a preparation counts as late in the reports.
+pub const KEY_KDS_LATE_MIN: &str = "cafe_kds_late_min";
+pub const DEFAULT_KDS_LATE_MIN: i64 = 15;
+pub const MIN_KDS_LATE_MIN: i64 = 3;
+pub const MAX_KDS_LATE_MIN: i64 = 120;
+
+/// Payload of [`PREP_TIME_EVENT`]: one kitchen ticket reached "ready". `ticket_id` is the key (a ticket undone and
+/// made ready again sends a newer event for the same ticket; the server keeps the newest `ready_at`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PrepTimePayload {
+    pub ticket_id: String,
+    /// Paid cafe order id, or the open table order id of an unpaid table round.
+    pub order_ref: String,
+    /// Sale of the paid order ("" for an unpaid table round).
+    pub sale_id: String,
+    pub order_no: i64,
+    pub order_type: String,
+    /// Kitchen station name ("" = no stations / mixed ticket).
+    pub station: String,
+    /// Dishes on the ticket (sum of the quantities, modifier options not counted).
+    pub items: i64,
+    /// Sent to the kitchen (RFC3339).
+    pub sent_at: String,
+    /// Marked ready (RFC3339).
+    pub ready_at: String,
+    /// `ready_at - sent_at` in seconds (>= 0).
+    pub prep_sec: i64,
+    /// The kassa's late threshold at that moment (seconds), so reports count "late" exactly like the red cards.
+    pub late_after_sec: i64,
+}
 
 /// Order prep status (an order with no ticket is `New`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +213,15 @@ pub fn migrate_prep(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_cafe_prep_status ON cafe_prep_tickets(status, created_at);
         CREATE INDEX IF NOT EXISTS idx_cafe_prep_ref ON cafe_prep_tickets(order_ref);",
     )?;
+    let has_station: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('cafe_prep_tickets') WHERE name = 'station')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_station {
+        conn.execute("ALTER TABLE cafe_prep_tickets ADD COLUMN station TEXT NOT NULL DEFAULT ''", [])?;
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_cafe_prep_day ON cafe_prep_tickets(order_day)")?;
     // Every start: forgotten tickets are closed and old ones deleted (the table must not grow forever). Never fails
     // the start.
     if let Err(err) = purge_old_tickets(conn, &now_iso()) {
@@ -269,6 +319,7 @@ fn insert_ticket(
     extra_round: bool,
     on_board: bool,
     lines: &[PrepLine],
+    station: &str,
 ) -> rusqlite::Result<String> {
     let id = new_id();
     let lines_json = serde_json::to_string(lines).unwrap_or_else(|_| "[]".into());
@@ -276,8 +327,8 @@ fn insert_ticket(
     let order_day = if order.order_day.trim().is_empty() { order_day_of(&created_at) } else { order.order_day.clone() };
     conn.execute(
         "INSERT INTO cafe_prep_tickets (id, order_ref, order_no, order_day, order_type, table_label, extra_round, note,
-                                        lines_json, struck_json, on_board, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '[]', ?10, 'cooking', ?11)",
+                                        lines_json, struck_json, on_board, status, created_at, station)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '[]', ?10, 'cooking', ?11, ?12)",
         params![
             id,
             order_ref,
@@ -289,7 +340,8 @@ fn insert_ticket(
             order.note.trim(),
             lines_json,
             i64::from(on_board),
-            created_at
+            created_at,
+            station
         ],
     )?;
     Ok(id)
@@ -318,12 +370,151 @@ pub(crate) fn on_paid_order_tx(conn: &Connection, order: &CafeOrderRecord, open_
             return Ok(());
         }
         let extra = order.lines.iter().any(|l| l.to_kitchen && l.kitchen_sent_qty > 0);
-        insert_ticket(conn, order, &order.id, extra, true, &lines)?;
+        let station = ticket_station(conn, &f, order, &modifiers);
+        insert_ticket(conn, order, &order.id, extra, true, &lines, &station)?;
         Ok(())
     })();
     if let Err(err) = res {
         tracing::warn!(error = %err, order = %order.id, "Oshxona ekrani uchun buyurtmani yozib bo'lmadi");
     }
+}
+
+/// Station of a ticket: the one station (or [`super::stations::DEFAULT_LABEL`] for the ordinary kitchen printer) all
+/// of its kitchen lines go to; "" when the `kitchen_stations` module is off or the lines go to different places.
+/// Read errors only make it "" (never fails the ticket).
+fn ticket_station(conn: &Connection, f: &CafeFeatures, order: &CafeOrderRecord, modifiers: &HashSet<String>) -> String {
+    use super::stations::{route_lines, KitchenStations, KEY_KITCHEN_STATIONS};
+    if !f.kitchen_stations {
+        return String::new();
+    }
+    let stations: KitchenStations = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![KEY_KITCHEN_STATIONS], |r| r.get::<_, String>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    if stations.stations.is_empty() {
+        return String::new();
+    }
+    let mut categories = std::collections::HashMap::new();
+    for l in &order.lines {
+        if categories.contains_key(&l.product_id) {
+            continue;
+        }
+        let cat: Option<Option<String>> = conn
+            .query_row("SELECT category FROM products WHERE id = ?1", params![l.product_id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(c) = cat.flatten() {
+            categories.insert(l.product_id.clone(), c);
+        }
+    }
+    let targets = route_lines(order, modifiers, &categories, &stations);
+    let mut used: Vec<Option<usize>> = Vec::new();
+    for (l, t) in order.lines.iter().zip(targets) {
+        if l.kitchen_qty() > 0 && !used.contains(&t) {
+            used.push(t);
+        }
+    }
+    match used.as_slice() {
+        [one] => stations.label(*one),
+        _ => String::new(),
+    }
+}
+
+/// The late threshold (seconds) from [`KEY_KDS_LATE_MIN`] on an open connection: default 15 min, clamped 3..=120 min.
+fn late_secs_conn(conn: &Connection) -> i64 {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![KEY_KDS_LATE_MIN], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten();
+    clamp_late_min(raw.and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(DEFAULT_KDS_LATE_MIN)) * 60
+}
+
+/// Late threshold in minutes within [`MIN_KDS_LATE_MIN`]..=[`MAX_KDS_LATE_MIN`].
+pub fn clamp_late_min(min: i64) -> i64 {
+    min.clamp(MIN_KDS_LATE_MIN, MAX_KDS_LATE_MIN)
+}
+
+/// Dishes on a ticket for the reports: quantities of the non-modifier lines.
+fn ticket_items(lines_json: &str) -> i64 {
+    let lines: Vec<PrepLine> = serde_json::from_str(lines_json).unwrap_or_default();
+    lines.iter().filter(|l| !l.modifier).map(|l| l.qty.max(0)).sum()
+}
+
+/// Queues one [`PREP_TIME_EVENT`] per ticket in `ids` (each just became ready at `now`), inside the caller's
+/// transaction. Inert unless the business type is cafe / fast-food and the kitchen screen module is on.
+fn queue_prep_times_tx(conn: &Connection, ids: &[String], now: &str) -> DbResult<usize> {
+    let f = features_conn(conn);
+    if !(f.is_cafe() && f.kds) || ids.is_empty() {
+        return Ok(0);
+    }
+    let late_after_sec = late_secs_conn(conn);
+    let ready_t = parse_ts(now).unwrap_or_else(Utc::now);
+    let mut n = 0;
+    for id in ids {
+        let row: Option<(String, i64, String, String, String, String)> = conn
+            .query_row(
+                "SELECT order_ref, order_no, order_type, station, lines_json, created_at FROM cafe_prep_tickets WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        let Some((order_ref, order_no, order_type, station, lines_json, created_at)) = row else { continue };
+        let sale_id: String = conn
+            .query_row("SELECT sale_id FROM cafe_orders WHERE id = ?1", params![order_ref], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default();
+        let payload = PrepTimePayload {
+            ticket_id: id.clone(),
+            order_ref,
+            sale_id,
+            order_no,
+            order_type,
+            station,
+            items: ticket_items(&lines_json),
+            prep_sec: age_secs(&created_at, &ready_t),
+            sent_at: created_at,
+            ready_at: now.to_string(),
+            late_after_sec,
+        };
+        crate::db::enqueue_outbox(conn, PREP_TIME_EVENT, id, &payload)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Kitchen preparation times of one day (tickets that reached ready; local, for the kassa's cafe analytics).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrepSummary {
+    pub count: i64,
+    pub avg_sec: i64,
+    /// 90th percentile (nearest rank).
+    pub p90_sec: i64,
+    /// Tickets that took at least the late threshold.
+    pub late: i64,
+    pub late_after_sec: i64,
+}
+
+/// Average / p90 / late count of `secs` (pure). Empty = all zero except the threshold.
+pub fn summarize_prep(mut secs: Vec<i64>, late_after_sec: i64) -> PrepSummary {
+    let mut out = PrepSummary { late_after_sec, ..PrepSummary::default() };
+    if secs.is_empty() {
+        return out;
+    }
+    secs.sort_unstable();
+    let count = secs.len() as i64;
+    let total: i64 = secs.iter().sum();
+    out.count = count;
+    out.avg_sec = (total + count / 2) / count;
+    // nearest rank: ceil(0.9 * n), 1-based
+    let rank = ((secs.len() * 9 + 9) / 10).max(1);
+    out.p90_sec = secs[rank - 1];
+    out.late = secs.iter().filter(|s| **s >= late_after_sec).count() as i64;
+    out
 }
 
 fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
@@ -377,6 +568,8 @@ pub struct KdsReady {
 pub struct KdsView {
     pub tickets: Vec<KdsTicket>,
     pub ready: Vec<KdsReady>,
+    /// Cards cooking at least this long are red ([`KEY_KDS_LATE_MIN`]); amber from two thirds of it.
+    pub late_sec: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -407,7 +600,8 @@ impl Database {
     /// Nothing is written when the screens are off or the round has nothing for the kitchen. Returns the ticket id.
     pub fn cafe_prep_add_round(&self, round: &CafeOrderRecord, extra_round: bool) -> DbResult<Option<String>> {
         self.with_conn(|conn| {
-            if !screens_on(&features_conn(conn)) {
+            let f = features_conn(conn);
+            if !screens_on(&f) {
                 return Ok(None);
             }
             let modifiers = modifier_ids_conn(conn)?;
@@ -415,7 +609,8 @@ impl Database {
             if lines.is_empty() {
                 return Ok(None);
             }
-            Ok(Some(insert_ticket(conn, round, &round.id, extra_round, false, &lines)?))
+            let station = ticket_station(conn, &f, round, &modifiers);
+            Ok(Some(insert_ticket(conn, round, &round.id, extra_round, false, &lines, &station)?))
         })
     }
 
@@ -492,7 +687,7 @@ impl Database {
                 });
             }
             ready.sort_by_key(|r| r.age_sec);
-            Ok(KdsView { tickets, ready })
+            Ok(KdsView { tickets, ready, late_sec: late_secs_conn(conn) })
         })
     }
 
@@ -568,6 +763,9 @@ impl Database {
             } else {
                 set_status_where(&tx, "id = ?2", ticket_id, next, &now)?;
             }
+            if action == PrepAction::Ready {
+                queue_prep_times_tx(&tx, &[ticket_id.to_string()], &now)?;
+            }
             tx.commit()?;
             Ok(true)
         })
@@ -583,12 +781,54 @@ impl Database {
         };
         let Some(next) = next_status(from, action) else { return Ok(0) };
         self.with_conn(|conn| {
-            let n = conn.execute(
+            let tx = conn.transaction()?;
+            let ids: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT id FROM cafe_prep_tickets WHERE order_ref = ?1 AND status = ?2")?;
+                let rows = stmt.query_map(params![order_ref, from], |r| r.get::<_, String>(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            let n = tx.execute(
                 &format!("UPDATE cafe_prep_tickets SET {} WHERE order_ref = ?2 AND status = ?5", status_sets()),
                 params![next, order_ref, now, PREP_READY, from],
             )?;
+            if action == PrepAction::Ready {
+                queue_prep_times_tx(&tx, &ids, &now)?;
+            }
+            tx.commit()?;
             Ok(n)
         })
+    }
+
+    /// Kitchen preparation times of the Tashkent day of `now` (tickets of that day that reached ready, including the
+    /// ones served since). Local; works whenever tickets exist (kitchen screen or board module).
+    pub fn cafe_prep_summary_day(&self, now: &str) -> DbResult<PrepSummary> {
+        let day = order_day_of(now);
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT created_at, ready_at FROM cafe_prep_tickets WHERE order_day = ?1 AND ready_at IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![day], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut secs = Vec::new();
+            for row in rows {
+                let (created, ready) = row?;
+                if let Some(t) = parse_ts(&ready) {
+                    secs.push(age_secs(&created, &t));
+                }
+            }
+            Ok(summarize_prep(secs, late_secs_conn(conn)))
+        })
+    }
+
+    /// The kitchen screen's late threshold in minutes (local setting, default 15).
+    pub fn cafe_kds_late_min(&self) -> i64 {
+        self.with_conn(|conn| Ok(late_secs_conn(conn) / 60)).unwrap_or(DEFAULT_KDS_LATE_MIN)
+    }
+
+    /// Stores the late threshold (clamped to 3..=120 minutes); returns the stored value.
+    pub fn cafe_set_kds_late_min(&self, min: i64) -> DbResult<i64> {
+        let v = clamp_late_min(min);
+        self.set_setting(KEY_KDS_LATE_MIN, &v.to_string())?;
+        Ok(v)
     }
 
     /// Aggregate prep status of an order (paid order id or open table order id).
@@ -972,6 +1212,171 @@ mod tests {
         let (k2, b2) = db.cafe_screen_keys_regenerate().unwrap();
         assert!(k2 != k1 && b2 != b1);
         assert_eq!(db.cafe_screen_keys().unwrap(), (k2, b2));
+    }
+
+    fn prep_events(db: &Database) -> Vec<PrepTimePayload> {
+        db.with_conn(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT payload FROM sync_outbox WHERE event_type = ?1 ORDER BY rowid")?;
+            let rows = stmt.query_map(params![PREP_TIME_EVENT], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for raw in rows {
+                out.push(serde_json::from_str::<PrepTimePayload>(&raw?).expect("payload"));
+            }
+            Ok(out)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn summarize_prep_average_p90_and_late() {
+        assert_eq!(summarize_prep(vec![], 900), PrepSummary { late_after_sec: 900, ..PrepSummary::default() });
+        let s = summarize_prep(vec![600, 60, 120, 1200, 300, 180, 240, 420, 480, 960], 900);
+        assert_eq!(s.count, 10);
+        assert_eq!(s.avg_sec, 456, "4560 / 10");
+        assert_eq!(s.p90_sec, 960, "nearest rank 9 of 10");
+        assert_eq!(s.late, 2, "960 and 1200 are at least 15 min");
+        assert_eq!(summarize_prep(vec![500], 900).p90_sec, 500);
+        assert_eq!(summarize_prep(vec![900], 900).late, 1, "exactly the threshold counts as late");
+        assert_eq!(clamp_late_min(0), MIN_KDS_LATE_MIN);
+        assert_eq!(clamp_late_min(999), MAX_KDS_LATE_MIN);
+        assert_eq!(ticket_items(r#"[{"name":"Burger","qty":2},{"name":"Pishloq","qty":1,"modifier":true},{"name":"Lavash","qty":1}]"#), 3);
+        assert_eq!(ticket_items("broken"), 0);
+    }
+
+    #[test]
+    fn ready_queues_one_prep_time_event_per_ticket_while_the_kitchen_screen_is_on() {
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, true, true);
+        let sent = Utc::now() - chrono::Duration::seconds(400);
+        let o = record("o1", 7, &sent.to_rfc3339(), vec![line("Lavash", 2, true, 0), line("Pishloq", 1, true, 0)]);
+        paid(&db, &o);
+        let id = db.cafe_prep_kds(&now_iso()).unwrap().tickets[0].id.clone();
+        assert!(prep_events(&db).is_empty(), "nothing queued while cooking");
+        assert!(db.cafe_prep_ticket_action(&id, PrepAction::Ready).unwrap());
+        let ev = prep_events(&db);
+        assert_eq!(ev.len(), 1);
+        let e = &ev[0];
+        assert_eq!((e.ticket_id.as_str(), e.order_ref.as_str(), e.order_no, e.order_type.as_str()), (id.as_str(), "o1", 7, "takeaway"));
+        assert_eq!(e.items, 3, "no modifier products configured: every line counts");
+        assert_eq!(e.station, "", "stations module off");
+        assert!((400..=405).contains(&e.prep_sec), "{}", e.prep_sec);
+        assert_eq!(e.late_after_sec, DEFAULT_KDS_LATE_MIN * 60);
+        assert_eq!(e.sent_at, sent.to_rfc3339());
+        assert!(parse_ts(&e.ready_at).is_some());
+
+        // undo + ready again: a newer event for the same ticket; served queues nothing
+        assert!(db.cafe_prep_ticket_action(&id, PrepAction::Undo).unwrap());
+        assert_eq!(prep_events(&db).len(), 1, "undo queues nothing");
+        assert!(db.cafe_prep_ticket_action(&id, PrepAction::Ready).unwrap());
+        assert!(db.cafe_prep_ticket_action(&id, PrepAction::Served).unwrap());
+        let ev = prep_events(&db);
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[1].ticket_id, id);
+
+        // kassa "Tayyor" on an order with two tickets: one event each
+        let mut round = record("open-9", 0, &now_iso(), vec![line("Shashlik", 4, true, 0)]);
+        round.table_label = "2".into();
+        db.cafe_prep_add_round(&round, false).unwrap().expect("t1");
+        db.cafe_prep_add_round(&round, true).unwrap().expect("t2");
+        db.cafe_set_kds_late_min(20).unwrap();
+        assert_eq!(db.cafe_prep_order_action("open-9", PrepAction::Ready).unwrap(), 2);
+        let ev = prep_events(&db);
+        assert_eq!(ev.len(), 4);
+        assert!(ev[2..].iter().all(|e| e.order_ref == "open-9" && e.sale_id.is_empty() && e.items == 4 && e.late_after_sec == 1200));
+        assert_eq!(db.cafe_prep_order_action("open-9", PrepAction::Ready).unwrap(), 0);
+        assert_eq!(prep_events(&db).len(), 4, "nothing changed, nothing queued");
+    }
+
+    #[test]
+    fn no_prep_time_events_without_the_kitchen_screen_module() {
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, false, true); // board only: the kassa taps "Tayyor"
+        paid(&db, &record("o1", 1, &now_iso(), vec![line("Burger", 1, true, 0)]));
+        assert_eq!(db.cafe_prep_order_action("o1", PrepAction::Ready).unwrap(), 1);
+        assert!(prep_events(&db).is_empty());
+        // local summary still works (times are stamped either way)
+        let s = db.cafe_prep_summary_day(&now_iso()).unwrap();
+        assert_eq!(s.count, 1);
+    }
+
+    #[test]
+    fn day_summary_counts_ready_tickets_of_today_including_served_ones() {
+        let db = Database::open_in_memory().unwrap();
+        enable(&db, true, false);
+        db.cafe_set_kds_late_min(10).unwrap();
+        let now = Utc::now();
+        let ago = |secs: i64| (now - chrono::Duration::seconds(secs)).to_rfc3339();
+        // created_at is the order time; ready is stamped now, so prep = age
+        paid(&db, &record("a", 1, &ago(300), vec![line("Somsa", 1, true, 0)]));
+        paid(&db, &record("b", 2, &ago(900), vec![line("Somsa", 1, true, 0)]));
+        paid(&db, &record("c", 3, &ago(60), vec![line("Somsa", 1, true, 0)]));
+        assert_eq!(db.cafe_prep_summary_day(&now.to_rfc3339()).unwrap().count, 0, "none ready yet");
+        db.cafe_prep_order_action("a", PrepAction::Ready).unwrap();
+        db.cafe_prep_order_action("b", PrepAction::Ready).unwrap();
+        db.cafe_prep_order_action("b", PrepAction::Served).unwrap();
+        let s = db.cafe_prep_summary_day(&now_iso()).unwrap();
+        assert_eq!(s.count, 2, "c still cooking");
+        assert!((600..=605).contains(&s.avg_sec), "{}", s.avg_sec);
+        assert_eq!(s.late, 1, "b took 15 min, threshold 10");
+        assert_eq!(s.late_after_sec, 600);
+        assert_eq!(db.cafe_prep_kds(&now_iso()).unwrap().late_sec, 600, "the kitchen screen uses the same threshold");
+        assert_eq!(db.cafe_kds_late_min(), 10);
+        assert_eq!(db.cafe_set_kds_late_min(1).unwrap(), MIN_KDS_LATE_MIN);
+    }
+
+    #[test]
+    fn ticket_station_is_the_single_station_of_its_dishes() {
+        use crate::cafe::stations::{KitchenStation, KitchenStations};
+        use crate::db::products::UpsertProductInput;
+        let db = Database::open_in_memory().unwrap();
+        let mut f = CafeFeatures::preset("fastfood");
+        f.kds = true;
+        f.kitchen_stations = true;
+        f.save(&db).unwrap();
+        KitchenStations {
+            stations: vec![KitchenStation {
+                name: "Gril".into(),
+                printer_name: "XP-80".into(),
+                categories: vec!["Grill".into()],
+                ..Default::default()
+            }],
+        }
+        .save(&db)
+        .unwrap();
+        let mk = |name: &str, barcode: &str, category: &str| {
+            db.upsert_product(UpsertProductInput {
+                id: None,
+                name: name.into(),
+                barcode: barcode.into(),
+                pack_barcode: None,
+                category: category.into(),
+                pack_qty: 1,
+                stock_qty: 10,
+                min_stock_qty: 0,
+                cost_price: 1_000,
+                sale_price: 2_000,
+                pack_sale_price: None,
+                is_marked: false,
+            })
+            .unwrap()
+            .id
+        };
+        let kebab = mk("Kabob", "4780000009101", "Grill");
+        let soup = mk("Sho'rva", "4780000009102", "Suyuq");
+        let l = |pid: &str| CafeOrderLine { product_id: pid.into(), name: pid.into(), qty: 1, note: String::new(), to_kitchen: true, kitchen_sent_qty: 0, components: Vec::new() };
+        let now = now_iso();
+        let station_of = |order: &CafeOrderRecord| {
+            let f = CafeFeatures::load(&db);
+            db.with_conn(|conn| Ok(ticket_station(conn, &f, order, &HashSet::new()))).unwrap()
+        };
+        assert_eq!(station_of(&record("g", 1, &now, vec![l(&kebab), l(&kebab)])), "Gril");
+        assert_eq!(station_of(&record("s", 2, &now, vec![l(&soup)])), crate::cafe::stations::DEFAULT_LABEL);
+        assert_eq!(station_of(&record("m", 3, &now, vec![l(&kebab), l(&soup)])), "", "mixed ticket");
+        // stored on the ticket and sent with the event
+        paid(&db, &record("g", 1, &now, vec![l(&kebab)]));
+        db.cafe_prep_order_action("g", PrepAction::Ready).unwrap();
+        assert_eq!(prep_events(&db)[0].station, "Gril");
     }
 
     #[test]

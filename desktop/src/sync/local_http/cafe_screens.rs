@@ -5,7 +5,8 @@
 //!
 //! Routes (404 for every one of them while the module is off or the business type is shop; checked BEFORE the key):
 //! - `GET  /cafe/kds?k=`               the kitchen page (HTML)
-//! - `GET  /cafe/kds/data?k=`          `{"tickets":[...],"ready":[...]}` (see `cafe::prep::KdsView`)
+//! - `GET  /cafe/kds/data?k=`          `{"tickets":[...],"ready":[...],"late_sec":900}` (see `cafe::prep::KdsView`;
+//!                                      cards cooking `late_sec` or longer turn red, amber from 2/3 of it)
 //! - `POST /cafe/kds/strike?k=&t=&i=`  toggles line `i` of ticket `t`
 //! - `POST /cafe/kds/ready?k=&t=`      cooking -> ready
 //! - `POST /cafe/kds/undo?k=&t=`       ready -> cooking
@@ -233,7 +234,8 @@ html,body{margin:0;padding:0;background:#09090B;color:#F4F4F5;font-family:Arial,
 <script>
 (function(){
 var K=(function(){var m=/[?&]k=([^&#]+)/.exec(location.search);return m?decodeURIComponent(m[1]):'';})();
-var AMBER=10*60,RED=20*60;
+var AMBER=10*60,RED=15*60;
+function late(sec){if(sec>=60){RED=sec;AMBER=Math.floor(sec*2/3);}}
 var base={},sig='',lastOk=new Date().getTime(),busy=false;
 function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
@@ -297,6 +299,7 @@ function poll(){
     busy=false;
     if(st===200&&d&&d.tickets){
       lastOk=new Date().getTime();msg('');
+      if(d.late_sec){late(d.late_sec);}
       var now=new Date().getTime(),i;
       base={};
       for(i=0;i<d.tickets.length;i++){base[d.tickets[i].id]=now-d.tickets[i].age_sec*1000;}
@@ -567,7 +570,7 @@ mod tests {
     fn kds_data_and_actions() {
         let (db, k, b) = setup(true, true);
         let empty = json_of(&get(&db, "/cafe/kds/data", &format!("k={k}")));
-        assert_eq!(empty, serde_json::json!({"tickets": [], "ready": []}));
+        assert_eq!(empty, serde_json::json!({"tickets": [], "ready": [], "late_sec": 900}));
         paid_order(&db, "o1", 5);
 
         let v = json_of(&get(&db, "/cafe/kds/data", &format!("k={k}")));
