@@ -12,6 +12,7 @@ import (
 // its recent synced events (push is idempotent, so events the backup already holds change nothing). A missing
 // row, which only a hand-edited database can have, is seeded here.
 func (s *Store) DataEpoch(ctx context.Context) (string, error) {
+	ctx = WithRLSBypass(ctx) // RLS: server-wide value
 	var epoch string
 	err := s.pool.QueryRow(ctx, `SELECT epoch FROM server_epoch WHERE id = 1`).Scan(&epoch)
 	if errors.Is(err, pgx.ErrNoRows) {

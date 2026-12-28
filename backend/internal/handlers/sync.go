@@ -127,6 +127,18 @@ type API struct {
 	MetricsToken    string
 	BackupStatusDir string
 	metricsInit     sync.Once
+
+	// Data lifecycle (lifecycle.go). ExportDir (EXPORT_DIR) is the export store: owner export ZIPs and the
+	// sync_log retention archive; empty disables both. ExportSigningKey (EXPORT_SIGNING_KEY) signs the
+	// short-lived download links (empty: a random per-process key, links then end with a restart).
+	// SyncLogRetentionDays (SYNC_LOG_RETENTION_DAYS, 0 = keep forever) enables the sync_log janitor.
+	ExportDir            string
+	ExportSigningKey     string
+	SyncLogRetentionDays int
+	exportInit           sync.Once
+	exportKey            []byte
+	exportSem            chan struct{}
+	exportNow            func() time.Time // injectable clock (tests)
 }
 
 func (a *API) Routes() http.Handler {
@@ -222,6 +234,10 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("GET /api/v1/admin/alerts", a.requireAdminToken(a.handleAdminAlerts))
 	mux.HandleFunc("POST /api/v1/admin/alerts/{id}/ack", a.requireAdminToken(a.handleAdminAckAlert))
 	mux.HandleFunc("GET /api/v1/admin/fleet", a.requireAdminToken(a.handleAdminFleet))
+	// Tenant deletion (lifecycle.go): request -> 30-day window -> purge, every step in admin_audit_log.
+	mux.HandleFunc("POST /api/v1/admin/tenants/{shop}/deletion", a.requireAdminToken(a.handleAdminTenantDeletionRequest))
+	mux.HandleFunc("DELETE /api/v1/admin/tenants/{shop}/deletion", a.requireAdminToken(a.handleAdminTenantDeletionCancel))
+	mux.HandleFunc("POST /api/v1/admin/tenants/{shop}/purge", a.requireAdminToken(a.handleAdminTenantPurge))
 
 	// Accounts (phone+password, PostgreSQL only). Register needs a shop sync token; login is public.
 	mux.HandleFunc("POST /api/v1/auth/register", a.handleAuthRegister)

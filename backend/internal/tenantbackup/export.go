@@ -126,6 +126,11 @@ func Export(ctx context.Context, pool *pgxpool.Pool, shopID string, w io.Writer)
 		return st, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// Row-Level Security (migration 040): read strictly as this one shop, even on the platform pool whose
+	// sessions bypass the policies. Transaction-local; on a database without RLS this changes nothing.
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.rls_bypass', 'off', true), set_config('app.shop_id', $1, true)`, shopID); err != nil {
+		return st, err
+	}
 
 	cw := &countingWriter{w: w}
 	names := make([]string, len(Tables))

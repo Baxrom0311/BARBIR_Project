@@ -1,12 +1,15 @@
 package handlers
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"sort"
 	"strings"
@@ -81,6 +84,9 @@ var isoShopRoutes = []string{
 	"post /api/v1/devices/diagnostics",
 	"post /api/v1/devices/{id}/diagnostics",
 	"get /api/v1/devices/{id}/diagnostics",
+	"post /api/v1/web/shops/{shop_id}/export",
+	"get /api/v1/web/shops/{shop_id}/export/{id}",
+	"get /api/v1/web/shops/{shop_id}/export/{id}/download",
 }
 
 // isoNonShopRoutes carry no shop data behind a shop token: public pages and bootstrap (trial, activation,
@@ -126,6 +132,9 @@ var isoNonShopRoutes = []string{
 	"post /api/v1/web/auth/login",
 	"post /api/v1/web/auth/logout",
 	"post /api/v1/web/device-codes/deny",
+	"post /api/v1/admin/tenants/{shop}/deletion",
+	"delete /api/v1/admin/tenants/{shop}/deletion",
+	"post /api/v1/admin/tenants/{shop}/purge",
 }
 
 func TestIsolationCoversEveryEndpoint(t *testing.T) {
@@ -408,13 +417,10 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 	if strings.Contains(url, "?") {
 		sep = "&"
 	}
-	st, err := db.Connect(ctx, url+sep+"search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	st := isoStore(t, admin, url+sep+"search_path="+schema, schema)
 	a, _ := licAPI(t, "")
 	a.Store = st
+	a.ExportDir = t.TempDir()
 	a.PublicBaseURL = "https://sync.example"
 	a.shopCheckTTL = -1
 	e := &webEnv{a: a, h: a.Routes(), now: time.Now().UTC()}
@@ -569,6 +575,7 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 			if p := pollDevice(t, e.h, dc, "iso-kassa-"+v.marker, v.marker); p.Status != "approved" || p.ShopID != v.shop {
 				t.Errorf("%s onboarding poll: %+v", v.name, p)
 			}
+			isoExport(t, v, all, run, expect)
 		}
 		logout := *v
 		logout.tok = v.logoutTok
@@ -596,5 +603,129 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 	}
 	if len(missing) > 0 {
 		t.Errorf("shop routes without an isolation case: %v", missing)
+	}
+}
+
+// isoStore is the store of the isolation test. With BARIBR_TEST_RLS=1 (the CI RLS job) the schema is migrated by
+// the owner with FORCE ROW LEVEL SECURITY (DB_RLS_FORCE=true) and the API runs as a role that owns nothing and
+// cannot bypass RLS, so every request is also checked by the database policies (migration 040).
+func isoStore(t *testing.T, admin *pgxpool.Pool, scopedURL, schema string) *db.Store {
+	t.Helper()
+	ctx := context.Background()
+	if os.Getenv("BARIBR_TEST_RLS") != "1" {
+		st, err := db.Connect(ctx, scopedURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(st.Close)
+		return st
+	}
+	owner, err := db.ConnectOpts(ctx, scopedURL, db.PoolOptions{SetRLSForce: true, RLSForce: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	const role, pass = "baribiz_rls_iso", "rls-iso-test-only"
+	if err := db.PrepareAppRole(ctx, admin, role, pass, schema); err != nil {
+		t.Fatal(err)
+	}
+	st, err := db.ConnectAsRole(ctx, scopedURL, role, pass, db.PoolOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	t.Logf("isolation test runs as non-owner role %s with FORCE ROW LEVEL SECURITY", role)
+	return st
+}
+
+type isoExportJSON struct {
+	ID          string `json:"id"`
+	Status      string `json:"status"`
+	DownloadURL string `json:"download_url"`
+}
+
+// isoExport: the owner exports the shop (async job), polls it, downloads the signed ZIP (own data only), and
+// can reach neither another shop's job nor a download through another shop's path.
+func isoExport(t *testing.T, v *isoTenant, all []*isoTenant, run func(string, *isoTenant, isoCase) *httptest.ResponseRecorder,
+	expect func(*httptest.ResponseRecorder, int, string)) {
+	t.Helper()
+	base := "/api/v1/web/shops/" + v.shop + "/export"
+	rec := run("write", v, isoCase{route: "post /api/v1/web/shops/{shop_id}/export", method: "POST", path: base, web: true})
+	expect(rec, http.StatusAccepted, "export start "+v.name)
+	var job isoExportJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil || job.ID == "" {
+		t.Errorf("export start %s: %s", v.name, rec.Body)
+		return
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for job.Status != "done" && job.Status != "failed" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		rec = run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/export/{id}", method: "GET", path: base + "/" + job.ID, web: true})
+		_ = json.Unmarshal(rec.Body.Bytes(), &job)
+	}
+	if job.Status != "done" || job.DownloadURL == "" {
+		t.Errorf("export %s did not finish: %+v", v.name, job)
+		return
+	}
+	u, err := neturl.Parse(job.DownloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/export/{id}/download", method: "GET", path: u.RequestURI(),
+		check: func(t *testing.T, v *isoTenant, body []byte) { isoCheckExportZip(t, v, all, body) }})
+	for _, o := range all {
+		if o == v || o.cookie == "" {
+			continue
+		}
+		other := "/api/v1/web/shops/" + o.shop + "/export"
+		expect(run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/export/{id}", method: "GET", path: other + "/" + job.ID, web: true}),
+			http.StatusNotFound, v.name+" reads its export through "+o.name+"'s shop")
+		expect(run("write", v, isoCase{route: "post /api/v1/web/shops/{shop_id}/export", method: "POST", path: other, web: true}),
+			http.StatusNotFound, v.name+" exports "+o.name+"'s shop")
+		forged := strings.Replace(u.RequestURI(), "/shops/"+neturl.PathEscape(v.shop)+"/", "/shops/"+neturl.PathEscape(o.shop)+"/", 1)
+		expect(run("write", v, isoCase{route: "get /api/v1/web/shops/{shop_id}/export/{id}/download", method: "GET", path: forged}),
+			http.StatusNotFound, v.name+" downloads with its link moved to "+o.name+"'s shop")
+	}
+}
+
+// isoCheckExportZip: every file of the ZIP together holds the caller's marker and no other shop's data.
+func isoCheckExportZip(t *testing.T, v *isoTenant, all []*isoTenant, body []byte) {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		t.Errorf("%s export: not a zip: %v", v.name, err)
+		return
+	}
+	var text strings.Builder
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+		rc, err := f.Open()
+		if err != nil {
+			t.Errorf("%s export %s: %v", v.name, f.Name, err)
+			continue
+		}
+		b, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		text.Write(b)
+	}
+	for _, want := range []string{"README.txt", "json/products.json", "csv/products.csv", "json/sync_log.json"} {
+		if !names[want] {
+			t.Errorf("%s export: %s missing (%v)", v.name, want, names)
+		}
+	}
+	got := text.String()
+	if !strings.Contains(got, v.marker) {
+		t.Errorf("%s export: own marker %q missing", v.name, v.marker)
+	}
+	for _, o := range all {
+		if o == v {
+			continue
+		}
+		for _, f := range o.forbid {
+			if f != "" && strings.Contains(got, f) {
+				t.Errorf("%s export leaks shop %s data (%q)", v.name, o.name, f)
+			}
+		}
 	}
 }

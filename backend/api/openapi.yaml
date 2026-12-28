@@ -2553,6 +2553,87 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "501": {$ref: "#/components/responses/AlertsNotPostgres"}
         "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/tenants/{shop}/deletion:
+    parameters:
+      - {name: shop, in: path, required: true, schema: {type: string, maxLength: 128}}
+    post:
+      tags: [Admin]
+      summary: Request deletion of a tenant's data (starts the 30-day window)
+      description: |
+        Sets the tenant `churned` with `deletion_requested_at` (an earlier request keeps its date). The data is only
+        removed by `POST .../purge` once `purge_after` has passed. Written to the admin audit log with the reason.
+      security: [{adminToken: []}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TenantLifecycleInput"}
+      responses:
+        "200":
+          description: Deletion state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TenantDeletionResult"}
+        "400": {$ref: "#/components/responses/AdminLifecycleError"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/AdminLifecycleError"}
+        "409": {$ref: "#/components/responses/AdminLifecycleError"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/AdminLifecycleError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+    delete:
+      tags: [Admin]
+      summary: Cancel a pending tenant deletion (status back to active)
+      security: [{adminToken: []}]
+      responses:
+        "200":
+          description: Deletion state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TenantDeletionResult"}
+        "400": {$ref: "#/components/responses/AdminLifecycleError"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/AdminLifecycleError"}
+        "409": {$ref: "#/components/responses/AdminLifecycleError"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/AdminLifecycleError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/tenants/{shop}/purge:
+    parameters:
+      - {name: shop, in: path, required: true, schema: {type: string, maxLength: 128}}
+    post:
+      tags: [Admin]
+      summary: Permanently delete every row of a tenant (after the 30-day window)
+      description: |
+        Irreversible. `confirm` must repeat the shop id. Refused with 409 `deletion_not_requested` or
+        `purge_window_not_over`. Deletes the shop's rows from every table with a shop_id column in one transaction,
+        plus its export ZIPs and sync_log archives; the tenants row stays as a tombstone (`purged_at`) and the audit
+        entry records the per-table counts. Backups expire on their own retention.
+      security: [{adminToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TenantLifecycleInput"}
+      responses:
+        "200":
+          description: Purged.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenant: {$ref: "#/components/schemas/TenantDeletion"}
+                  deleted:
+                    type: object
+                    additionalProperties: {type: integer, format: int64}
+        "400": {$ref: "#/components/responses/AdminLifecycleError"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/AdminLifecycleError"}
+        "409": {$ref: "#/components/responses/AdminLifecycleError"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/AdminLifecycleError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
   /api/v1/admin/fleet:
     get:
       tags: [Admin]
@@ -2799,6 +2880,76 @@ paths:
         "403": {$ref: "#/components/responses/AuthError"}
         "404": {$ref: "#/components/responses/AuthError"}
         "415": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/shops/{shop_id}/export:
+    post:
+      tags: [Web]
+      summary: Start a full export of one of the account's shops (data portability)
+      description: |
+        Starts an asynchronous job that writes a ZIP with every table of the shop: the complete NDJSON export
+        (restorable), `json/<table>.json` and `csv/<table>.csv`. Poll `GET .../export/{id}`; a finished job carries a
+        signed download link valid 15 minutes. One unfinished job per shop (409 `export_in_progress`). Finished
+        exports are deleted after 7 days. A shop that is not linked to the account answers 404. 503
+        `export_disabled` when the server has no EXPORT_DIR.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "202":
+          description: Job created.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopExport"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "409": {$ref: "#/components/responses/AuthError"}
+        "415": {$ref: "#/components/responses/AuthError"}
+        "500": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+        "503": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/shops/{shop_id}/export/{id}:
+    get:
+      tags: [Web]
+      summary: State of an export job
+      description: |
+        `download_url` (only when `status` is `done`) is freshly signed on every call and expires at
+        `download_expires_at` (15 minutes). 404 for a job of another shop or a shop not linked to the account.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: Job state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopExport"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+        "503": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/shops/{shop_id}/export/{id}/download:
+    get:
+      tags: [Web]
+      summary: Download a finished export (signed link)
+      description: |
+        The HMAC signature over (shop, job, expiry) in the query is the only credential, so the link works in a new
+        tab or on the phone without the cookie. A wrong, expired or foreign link answers 404. Supports Range.
+      security: []
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: exp, in: query, required: true, schema: {type: integer, format: int64}, description: Unix expiry.}
+        - {name: sig, in: query, required: true, schema: {type: string}, description: Hex HMAC-SHA256.}
+      responses:
+        "200":
+          description: The ZIP.
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/AuthError"}
+        "503": {$ref: "#/components/responses/AuthError"}
   /api/v1/web/sessions:
     get:
       tags: [Web]
@@ -3016,6 +3167,10 @@ components:
       required: true
       schema: {type: string}
   responses:
+    AdminLifecycleError:
+      description: "`invalid_shop`, `bad_request`, `confirm_mismatch`, `tenant_not_found`, `tenant_already_purged`, `deletion_not_requested`, `purge_window_not_over` or `tenants_require_postgresql`."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
     AnalyticsBadRequest:
       description: "`invalid_window | invalid_sort | invalid_order | invalid_status | invalid_paging | invalid_params | invalid_price | product_id_required`."
       content:
@@ -3145,6 +3300,36 @@ components:
       content:
         application/json: {schema: {$ref: "#/components/schemas/Error"}}
   schemas:
+    ShopExport:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [pending, running, done, failed]}
+        created_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time, description: The ZIP is deleted after this.}
+        bytes: {type: integer, format: int64}
+        rows: {type: integer, format: int64}
+        error: {type: string}
+        download_url: {type: string, description: Signed link (status done only).}
+        download_expires_at: {type: string, format: date-time}
+    TenantLifecycleInput:
+      type: object
+      properties:
+        reason: {type: string, maxLength: 500, description: Written to the audit log.}
+        confirm: {type: string, description: "Purge only: must equal the shop id."}
+    TenantDeletion:
+      type: object
+      properties:
+        tenant_id: {type: string}
+        status: {type: string}
+        deletion_requested_at: {type: string, format: date-time}
+        purge_after: {type: string, format: date-time}
+        purged_at: {type: string, format: date-time}
+    TenantDeletionResult:
+      type: object
+      properties:
+        tenant: {$ref: "#/components/schemas/TenantDeletion"}
     QRCall:
       type: object
       properties:

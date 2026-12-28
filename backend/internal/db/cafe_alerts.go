@@ -143,6 +143,7 @@ func (s *Store) ClaimCafeAlerts(ctx context.Context, keys []string, now time.Tim
 
 // PruneCafeAlerts implements CafeAlertStore.
 func (s *Store) PruneCafeAlerts(ctx context.Context, cutoff time.Time) error {
+	ctx = WithRLSBypass(ctx) // RLS: janitor over every shop
 	_, err := s.pool.Exec(ctx, `DELETE FROM cafe_alerts_sent WHERE sent_at < $1`, cutoff.UTC())
 	return err
 }

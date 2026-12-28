@@ -80,6 +80,7 @@ func (s *Store) CreateSession(ctx context.Context, sess Session, tokenHash []byt
 }
 
 func (s *Store) createSession(ctx context.Context, sess Session, tokenHash []byte) (Session, error) {
+	ctx = WithShop(ctx, sess.ShopID) // RLS: the new session belongs to the shop it names
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Session{}, err
@@ -145,6 +146,7 @@ func (s *Store) createSession(ctx context.Context, sess Session, tokenHash []byt
 }
 
 func (s *Store) LookupSession(ctx context.Context, id string) (Session, []byte, error) {
+	ctx = WithRLSBypass(ctx) // RLS: token resolution: the session names its shop
 	if !isUUID(id) {
 		return Session{}, nil, ErrSessionNotFound
 	}
@@ -166,6 +168,7 @@ func (s *Store) LookupSession(ctx context.Context, id string) (Session, []byte, 
 }
 
 func (s *Store) TouchSession(ctx context.Context, id, maskedIP string) error {
+	ctx = WithRLSBypass(ctx) // RLS: token resolution (by session id)
 	if !isUUID(id) {
 		return nil
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -142,6 +143,9 @@ func main() {
 		StartedAt:               time.Now(),
 		MetricsToken:            strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
 		BackupStatusDir:         backupStatusDir(),
+		ExportDir:               strings.TrimSpace(os.Getenv("EXPORT_DIR")),
+		ExportSigningKey:        strings.TrimSpace(os.Getenv("EXPORT_SIGNING_KEY")),
+		SyncLogRetentionDays:    syncLogRetentionDays(),
 	}
 	switch t := api.MetricsToken; {
 	case t == "":
@@ -154,6 +158,11 @@ func main() {
 
 	go api.RunWebJanitor(ctx)
 	go api.RunTelemetryJanitor(ctx)
+	go api.RunExportJanitor(ctx)
+	go api.RunSyncLogRetention(ctx)
+	if api.ExportDir == "" {
+		log.Printf("Eksport O'CHIQ: EXPORT_DIR berilmagan (egasi eksporti va sync_log arxivi ishlamaydi)")
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("HEARTBEAT_ALERTS")), "true") {
 		go api.RunHeartbeatAlerts(ctx)
 	}
@@ -193,8 +202,13 @@ func main() {
 }
 
 // poolOptions maps DB_QUERY_TIMEOUT / DB_STATEMENT_TIMEOUT onto the pool ("0" in the env disables a bound).
+// Row-Level Security (docs/ops/RLS-ROLLOUT.md): DB_RLS_CONTEXT=true sets app.shop_id on every shop-scoped call,
+// DB_RLS_FORCE=true also FORCEs the policies on the owning role (implies the context). DB_PLATFORM_URL is an
+// optional separate DSN for the cross-shop platform pool.
 func poolOptions(cfg config.Config) db.PoolOptions {
-	opts := db.PoolOptions{QueryTimeout: cfg.DBQueryTimeout, StatementTimeout: cfg.DBStatementTimeout}
+	opts := db.PoolOptions{QueryTimeout: cfg.DBQueryTimeout, StatementTimeout: cfg.DBStatementTimeout,
+		RLSContext: envTrue("DB_RLS_CONTEXT"), SetRLSForce: true, RLSForce: envTrue("DB_RLS_FORCE"),
+		PlatformURL: strings.TrimSpace(os.Getenv("DB_PLATFORM_URL"))}
 	if opts.QueryTimeout == 0 {
 		opts.QueryTimeout = -1
 	}
@@ -202,6 +216,24 @@ func poolOptions(cfg config.Config) db.PoolOptions {
 		opts.StatementTimeout = -1
 	}
 	return opts
+}
+
+// syncLogRetentionDays reads SYNC_LOG_RETENTION_DAYS (0 or unset = keep sync_log forever).
+func syncLogRetentionDays() int {
+	raw := strings.TrimSpace(os.Getenv("SYNC_LOG_RETENTION_DAYS"))
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		log.Printf("SYNC_LOG_RETENTION_DAYS=%q noto'g'ri: sync_log abadiy saqlanadi", raw)
+		return 0
+	}
+	if n > 0 && n < 30 {
+		log.Printf("SYNC_LOG_RETENTION_DAYS=%d juda kichik (kassa 30 kun oflayn ishlaydi): 30 ishlatiladi", n)
+		n = 30
+	}
+	return n
 }
 
 func envTrue(name string) bool {

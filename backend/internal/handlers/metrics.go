@@ -167,8 +167,16 @@ func (a *API) pgPool() *pgxpool.Pool {
 	return pp.Pool()
 }
 
+// appPoolProvider exposes the request pool (db.Store.AppPool); Pool() is the small platform pool.
+type appPoolProvider interface{ AppPool() *pgxpool.Pool }
+
 func (a *API) poolFamilies() []metrics.Family {
-	p := a.pgPool()
+	var p *pgxpool.Pool
+	if ap, ok := a.Store.(appPoolProvider); ok {
+		p = ap.AppPool()
+	} else {
+		p = a.pgPool()
+	}
 	if p == nil {
 		return nil
 	}

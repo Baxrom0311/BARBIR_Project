@@ -233,6 +233,10 @@ func (a *API) registerWebRoutes(handle func(string, func(http.ResponseWriter, *h
 	handle("GET /api/v1/web/device-codes", a.webAuth(a.handleWebDeviceCodeInfo))
 	handle("POST /api/v1/web/device-codes/approve", a.webAuth(a.handleWebDeviceCodeApprove))
 	handle("POST /api/v1/web/device-codes/deny", a.webAuth(a.handleWebDeviceCodeDeny))
+	// Data portability (lifecycle.go): the download link is signed and short-lived, it needs no cookie.
+	handle("POST /api/v1/web/shops/{shop_id}/export", a.webAuth(a.handleWebExportStart))
+	handle("GET /api/v1/web/shops/{shop_id}/export/{id}", a.webAuth(a.handleWebExportStatus))
+	handle("GET /api/v1/web/shops/{shop_id}/export/{id}/download", a.handleExportDownload)
 }
 
 type webShopJSON struct {

@@ -17,6 +17,7 @@ type SignupStore interface {
 }
 
 func (s *Store) CreateAccountWithShop(ctx context.Context, phone, passwordHash, shopID, storeName string) (Account, error) {
+	ctx = WithRLSBypass(ctx) // RLS: signup creates the account and its first shop
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Account{}, err
@@ -43,6 +44,7 @@ func (s *Store) CreateAccountWithShop(ctx context.Context, phone, passwordHash, 
 }
 
 func (s *Store) ShopStoreName(ctx context.Context, shopID string) (string, error) {
+	ctx = WithRLSBypass(ctx) // RLS: global lookup by explicit shop id
 	var name string
 	err := s.pool.QueryRow(ctx, `SELECT store_name FROM account_shops WHERE shop_id = $1 ORDER BY (store_name = ''), linked_at LIMIT 1`, shopID).Scan(&name)
 	if errors.Is(err, pgx.ErrNoRows) {

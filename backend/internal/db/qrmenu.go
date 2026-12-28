@@ -54,6 +54,7 @@ func qrMenuTokenTaken(ctx context.Context, tx pgx.Tx, shop string, cfg models.Ca
 // QRMenuByToken (PostgreSQL): token -> shop through the unique index of migration 023, then only the columns the
 // guest page needs (never cost price or suppliers; stock only to mark a dish "Hozir yo'q").
 func (s *Store) QRMenuByToken(ctx context.Context, token string) (models.QRMenuSource, bool, error) {
+	ctx = WithRLSBypass(ctx) // RLS: public QR menu: the shop comes from the unguessable menu token
 	var src models.QRMenuSource
 	if !models.ValidQRMenuToken(token) {
 		return src, false, nil
