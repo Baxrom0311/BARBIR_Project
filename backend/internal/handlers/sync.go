@@ -337,14 +337,49 @@ func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if status != http.StatusOK {
 		overall = "degraded"
 	}
-	writeJSON(w, status, map[string]any{
+	body := map[string]any{
 		"status":     overall,
 		"service":    "baribiz-server",
 		"version":    version.Version,
 		"storage":    engine,
 		"db_status":  dbStatus,
 		"uptime_sec": int64(time.Since(a.StartedAt).Seconds()),
-	})
+	}
+	if status == http.StatusOK {
+		if epoch := a.writeDataEpoch(r.Context(), w); epoch != "" {
+			body["data_epoch"] = epoch
+		}
+	}
+	writeJSON(w, status, body)
+}
+
+// dataEpochHeader carries the server data epoch on /health and /sync/push replies (same value as data_epoch).
+const dataEpochHeader = "X-Data-Epoch"
+
+// epochStore is implemented by stores that keep a server data epoch (PostgreSQL: table server_epoch).
+type epochStore interface {
+	DataEpoch(ctx context.Context) (string, error)
+}
+
+// writeDataEpoch reads the server data epoch, sets the X-Data-Epoch header and returns the value. It returns ""
+// (and sets nothing) when the store has no epoch or it cannot be read: a kassa then simply keeps the epoch it
+// knows, so an unreadable epoch never triggers a re-send.
+func (a *API) writeDataEpoch(ctx context.Context, w http.ResponseWriter) string {
+	es, ok := a.Store.(epochStore)
+	if !ok {
+		return ""
+	}
+	ectx, cancel := context.WithTimeout(ctx, healthPingTimeout)
+	defer cancel()
+	epoch, err := es.DataEpoch(ectx)
+	if err != nil {
+		log.Printf("[sync] data epoch not readable: %v", err)
+		return ""
+	}
+	if epoch != "" {
+		w.Header().Set(dataEpochHeader, epoch)
+	}
+	return epoch
 }
 
 func (a *API) handleSyncPush(w http.ResponseWriter, r *http.Request) {
@@ -378,6 +413,7 @@ func (a *API) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, models.SyncPushResponse{
 			AcceptedIDs: []string{},
 			Processed:   0,
+			DataEpoch:   a.writeDataEpoch(r.Context(), w),
 		})
 		return
 	}
@@ -419,6 +455,7 @@ func (a *API) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 		AcceptedIDs: effects.AcceptedIDs,
 		RejectedIDs: effects.RejectedIDs,
 		Processed:   len(effects.AcceptedIDs),
+		DataEpoch:   a.writeDataEpoch(r.Context(), w),
 	})
 }
 

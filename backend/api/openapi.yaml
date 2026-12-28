@@ -97,6 +97,7 @@ paths:
                   storage: {type: string, description: Store engine name, or "none"}
                   db_status: {type: string, enum: [ok, down]}
                   uptime_sec: {type: integer, format: int64}
+                  data_epoch: {type: string, description: "Server data epoch (PostgreSQL only; also the `X-Data-Epoch` header). It changes only when the database was restored from a backup: a kassa that sees a new value re-sends its synced events of the last 30 days. Omitted when unknown."}
         "503":
           description: The database does not answer (`status` degraded, `db_status` down).
           content:
@@ -2462,9 +2463,10 @@ components:
         - `inventory_audit`: InventoryAuditRecord with `items`.
         - `stock_adjust`: StockAdjustRecord, a signed correction `stock += delta_base`.
         - `customer_debt_tx`, `supplier_tx`: accepted and logged for pull, no server-side effect.
+        - `cart_removal`: CartRemoval `{id, shift_id, staff_id, cashier_name, product_id, product_name, qty_base (> 0), unit, amount, action (remove|decrease|clear|cancel), created_at}`, a receipt line taken off before payment. Stored once per `id` (table `cart_removals`), no stock effect.
 
         Stock only moves through events and is never clamped (may go negative).
-      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx]
+      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cart_removal]
     OutboxEvent:
       type: object
       required: [id, event_type, payload]
@@ -2502,6 +2504,7 @@ components:
           items: {type: string}
           description: Permanently malformed events; park them, do not retry. Omitted when empty.
         processed: {type: integer}
+        data_epoch: {type: string, description: "Server data epoch, same value as in /health and the `X-Data-Epoch` header. Omitted when the store has none."}
     PullEvent:
       type: object
       properties:

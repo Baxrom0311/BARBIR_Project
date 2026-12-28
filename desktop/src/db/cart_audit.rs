@@ -2,9 +2,11 @@
 //! the receipt cancelled). Scanning goods and then removing them is a classic cash-theft pattern, so the owner sees
 //! these rows in Smenalar.
 //!
-//! LOCAL ONLY for now: these rows are NOT written to `sync_outbox` and never reach the server or Telegram.
+//! Every row is also queued in `sync_outbox` (event `cart_removal`, payload = [`CartRemovalRow`]) in the same
+//! transaction, so the cloud keeps the audit too (server table `cart_removals`).
 #![allow(unused_imports)]
 use super::*;
+use serde::{Deserialize, Serialize};
 
 /// What the cashier did. Stored as these codes; [`action_label`] gives the Uzbek text.
 pub const ACTION_REMOVE: &str = "remove";
@@ -36,8 +38,8 @@ pub struct CartRemoval {
     pub amount: i64,
 }
 
-/// A stored audit row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A stored audit row; also the `cart_removal` sync payload (field names match the server's `cartRemoval`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CartRemovalRow {
     pub id: String,
     pub shift_id: String,
@@ -53,8 +55,8 @@ pub struct CartRemovalRow {
 }
 
 impl Database {
-    /// Stores the removals of one cart change (one transaction). Rows with a non-positive quantity are skipped.
-    /// Returns how many rows were written.
+    /// Stores the removals of one cart change (one transaction, each row with its `cart_removal` outbox event).
+    /// Rows with a non-positive quantity are skipped. Returns how many rows were written.
     pub fn record_cart_removals(
         &self,
         shift_id: &str,
@@ -68,24 +70,38 @@ impl Database {
             let tx = conn.transaction()?;
             let mut written = 0usize;
             for r in removals.iter().filter(|r| r.qty_base > 0) {
+                let row = CartRemovalRow {
+                    id: new_id(),
+                    shift_id: shift_id.to_string(),
+                    staff_id: staff_id.to_string(),
+                    cashier_name: cashier_name.to_string(),
+                    product_id: r.product_id.clone(),
+                    product_name: r.product_name.clone(),
+                    qty_base: r.qty_base,
+                    unit: r.unit.clone(),
+                    amount: r.amount.max(0),
+                    action: action.to_string(),
+                    created_at: now.clone(),
+                };
                 tx.execute(
                     "INSERT INTO cart_removals
                         (id, shift_id, staff_id, cashier_name, product_id, product_name, qty_base, unit, amount, action, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
-                        new_id(),
-                        shift_id,
-                        staff_id,
-                        cashier_name,
-                        r.product_id,
-                        r.product_name,
-                        r.qty_base,
-                        r.unit,
-                        r.amount.max(0),
-                        action,
-                        now
+                        row.id,
+                        row.shift_id,
+                        row.staff_id,
+                        row.cashier_name,
+                        row.product_id,
+                        row.product_name,
+                        row.qty_base,
+                        row.unit,
+                        row.amount,
+                        row.action,
+                        row.created_at
                     ],
                 )?;
+                enqueue_outbox(&tx, "cart_removal", &row.id, &row)?;
                 written += 1;
             }
             tx.commit()?;
@@ -132,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn removals_are_stored_per_shift_in_order_and_not_queued_for_sync() {
+    fn removals_are_stored_per_shift_in_order_and_queued_for_sync() {
         let db = Database::open_in_memory().unwrap();
         let outbox_before: i64 = db.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0))?)).unwrap();
         let n = db.record_cart_removals("s1", "st1", "Dilnoza", ACTION_REMOVE, &[removal("Cola", 2), removal("Zero", 0)]).unwrap();
@@ -149,7 +165,31 @@ mod tests {
         assert!(db.list_cart_removals("nope").unwrap().is_empty());
 
         let outbox_after: i64 = db.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0))?)).unwrap();
-        assert_eq!(outbox_before, outbox_after, "local only: nothing is synced yet");
+        assert_eq!(outbox_after - outbox_before, 3, "one cart_removal event per stored row, none for the zero line");
+
+        // Each event carries the stored row under the row's own id (the server keys cart_removals by it).
+        let events: Vec<(String, String, String, String)> = db
+            .with_conn(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT event_type, entity_id, payload, status FROM sync_outbox
+                      WHERE event_type = 'cart_removal' ORDER BY rowid",
+                )?;
+                let out = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(out)
+            })
+            .unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|e| e.0 == "cart_removal" && e.3 == "pending"));
+        let first: CartRemovalRow = serde_json::from_str(&events[0].2).unwrap();
+        assert_eq!(first, rows[0], "the payload is the stored row");
+        assert_eq!(events[0].1, rows[0].id, "entity id = audit row id");
+        let second: serde_json::Value = serde_json::from_str(&events[1].2).unwrap();
+        assert_eq!(second["action"], ACTION_CLEAR);
+        assert_eq!(second["qty_base"], 1);
+        assert_eq!(second["amount"], 1_000);
+        assert_eq!(second["shift_id"], "s1");
     }
 
     #[test]

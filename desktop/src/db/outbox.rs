@@ -2,7 +2,79 @@
 #![allow(unused_imports)]
 use super::*;
 
+/// Settings key of the server data epoch this kassa last saw (absent / empty = never saw one).
+pub const SERVER_EPOCH_KEY: &str = "server_data_epoch";
+
+/// How far back a server restore makes us re-send synced events. Equals the prune window of
+/// [`Database::prune_synced_queues`]: older synced rows are gone anyway.
+pub const EPOCH_RESEND_DAYS: i64 = 30;
+
+/// Longest epoch value accepted from a server (a UUID is 36 characters); anything longer is ignored.
+const MAX_EPOCH_LEN: usize = 128;
+
+/// What to do with the data epoch a server reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EpochAction {
+    /// Nothing: same epoch, or the server sent none (an old server, the single-shop JSON store, a proxy).
+    Ignore,
+    /// First epoch ever seen (fresh install or first contact with an epoch-aware server): just store it.
+    Remember,
+    /// The epoch changed: the server was restored from a backup (or this kassa now talks to another server).
+    /// Re-send the recent synced events; push is idempotent, so what the server still has changes nothing.
+    Resend,
+}
+
+/// Decides what a reported epoch means, given the stored one. Pure, so the rule is unit-tested on its own.
+pub fn epoch_action(stored: &str, seen: &str) -> EpochAction {
+    let stored = stored.trim();
+    let seen = seen.trim();
+    if seen.is_empty() || seen.len() > MAX_EPOCH_LEN || seen == stored {
+        EpochAction::Ignore
+    } else if stored.is_empty() {
+        EpochAction::Remember
+    } else {
+        EpochAction::Resend
+    }
+}
+
 impl Database {
+    /// Applies a data epoch reported by the server (in `/health` or a push reply). When it differs from the stored
+    /// non-empty one, every outbox row synced within the last [`EPOCH_RESEND_DAYS`] days goes back to `pending`
+    /// (fresh attempt counter) so it is pushed again in its original order; the new epoch is stored in the SAME
+    /// transaction, so a crash can never re-queue twice or lose the switch. Returns how many events were re-queued
+    /// (0 when nothing changed). `failed` rows are left alone (they wait for the owner's "Qayta urinish").
+    pub fn apply_server_epoch(&self, seen: &str) -> DbResult<i64> {
+        let seen = seen.trim();
+        let cutoff = (Utc::now() - Duration::days(EPOCH_RESEND_DAYS)).to_rfc3339();
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let stored: String = tx
+                .query_row("SELECT value FROM settings WHERE key = ?1", params![SERVER_EPOCH_KEY], |row| row.get::<_, String>(0))
+                .optional()?
+                .unwrap_or_default();
+            let action = epoch_action(&stored, seen);
+            if action == EpochAction::Ignore {
+                return Ok(0);
+            }
+            let requeued = if action == EpochAction::Resend {
+                tx.execute(
+                    "UPDATE sync_outbox SET status = 'pending', attempts = 0, last_error = NULL, synced_at = NULL
+                     WHERE status = 'synced' AND synced_at IS NOT NULL AND synced_at >= ?1",
+                    params![cutoff],
+                )? as i64
+            } else {
+                0
+            };
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![SERVER_EPOCH_KEY, seen],
+            )?;
+            tx.commit()?;
+            Ok(requeued)
+        })
+    }
+
     /// Prunes already-synced outbox/crash/idempotency records older than 30 days so local DB stays compact.
     pub fn prune_synced_queues(&self) -> DbResult<()> {
         let cutoff = (Utc::now() - Duration::days(30)).to_rfc3339();
@@ -269,5 +341,104 @@ mod order_tests {
         assert!(err.to_string().contains("zaxira yaratilmadi"), "{err}");
         assert_eq!(db.list_suppliers().expect("list").len(), 1, "data untouched");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod epoch_tests {
+    use super::*;
+
+    #[test]
+    fn epoch_decision_rule() {
+        // No epoch from the server (old server, JSON store, proxy page): never act on it.
+        assert_eq!(epoch_action("", ""), EpochAction::Ignore);
+        assert_eq!(epoch_action("e1", ""), EpochAction::Ignore);
+        assert_eq!(epoch_action("e1", "   "), EpochAction::Ignore);
+        // Same epoch (surrounding whitespace is not a change).
+        assert_eq!(epoch_action("e1", "e1"), EpochAction::Ignore);
+        assert_eq!(epoch_action("e1", " e1 "), EpochAction::Ignore);
+        // First epoch ever seen: only remembered, nothing is re-sent.
+        assert_eq!(epoch_action("", "e1"), EpochAction::Remember);
+        assert_eq!(epoch_action("  ", "e1"), EpochAction::Remember);
+        // A different epoch after a known one: the server was restored.
+        assert_eq!(epoch_action("e1", "e2"), EpochAction::Resend);
+        // Absurd values are ignored, never stored.
+        assert_eq!(epoch_action("e1", &"x".repeat(MAX_EPOCH_LEN + 1)), EpochAction::Ignore);
+        assert_eq!(epoch_action("e1", &"x".repeat(MAX_EPOCH_LEN)), EpochAction::Resend);
+    }
+
+    fn seed(db: &Database, rows: &[(&str, &str, Option<String>)]) {
+        db.with_conn(|conn| {
+            conn.execute("DELETE FROM sync_outbox", [])?;
+            for (id, status, synced_at) in rows {
+                conn.execute(
+                    "INSERT INTO sync_outbox (id, event_type, entity_id, payload, status, attempts, last_error, created_at, synced_at)
+                     VALUES (?1, 'sale', ?1, '{}', ?2, 2, 'old error', '2026-12-01T10:00:00+00:00', ?3)",
+                    params![id, status, synced_at],
+                )?;
+            }
+            Ok(())
+        })
+        .expect("seed");
+    }
+
+    fn status_of(db: &Database, id: &str) -> (String, i64, Option<String>, Option<String>) {
+        db.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT status, attempts, last_error, synced_at FROM sync_outbox WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?)
+        })
+        .expect("status")
+    }
+
+    #[test]
+    fn a_changed_epoch_requeues_recent_synced_events_once_and_in_order() {
+        let db = Database::open_in_memory().expect("db");
+        let recent = (Utc::now() - Duration::days(2)).to_rfc3339();
+        let edge = (Utc::now() - Duration::days(EPOCH_RESEND_DAYS - 1)).to_rfc3339();
+        let old = (Utc::now() - Duration::days(EPOCH_RESEND_DAYS + 5)).to_rfc3339();
+        seed(
+            &db,
+            &[
+                ("e1-sale", "synced", Some(recent)),
+                ("e2-refund", "synced", Some(edge)),
+                ("e3-old", "synced", Some(old)),
+                ("e4-pending", "pending", None),
+                ("e5-failed", "failed", None),
+                ("e6-synced-no-time", "synced", None),
+            ],
+        );
+
+        // First contact: remembered, nothing re-sent.
+        assert_eq!(db.apply_server_epoch("epoch-a").expect("apply"), 0);
+        assert_eq!(db.get_setting(SERVER_EPOCH_KEY).expect("get").as_deref(), Some("epoch-a"));
+        assert_eq!(status_of(&db, "e1-sale").0, "synced");
+        // Same epoch again: nothing.
+        assert_eq!(db.apply_server_epoch("epoch-a").expect("apply"), 0);
+        // A server without an epoch never clears the stored one.
+        assert_eq!(db.apply_server_epoch("").expect("apply"), 0);
+        assert_eq!(db.get_setting(SERVER_EPOCH_KEY).expect("get").as_deref(), Some("epoch-a"));
+
+        // Restored server: the two synced rows of the last 30 days go back to pending with a fresh counter.
+        assert_eq!(db.apply_server_epoch("epoch-b").expect("apply"), 2);
+        assert_eq!(db.get_setting(SERVER_EPOCH_KEY).expect("get").as_deref(), Some("epoch-b"));
+        assert_eq!(status_of(&db, "e1-sale"), ("pending".to_string(), 0, None, None));
+        assert_eq!(status_of(&db, "e2-refund").0, "pending");
+        assert_eq!(status_of(&db, "e3-old").0, "synced", "older than the resend window");
+        assert_eq!(status_of(&db, "e5-failed").0, "failed", "parked rows wait for the owner");
+        assert_eq!(status_of(&db, "e6-synced-no-time").0, "synced");
+        assert_eq!(status_of(&db, "e4-pending"), ("pending".to_string(), 2, Some("old error".to_string()), None));
+
+        // They go out again in their original insertion order, together with the rows that were still pending.
+        let ids: Vec<String> = db.fetch_pending_outbox(10).expect("fetch").into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec!["e1-sale", "e2-refund", "e4-pending"]);
+        assert_eq!(db.pending_outbox_count().expect("count"), 3);
+
+        // Seeing epoch-b again (the next health check) re-queues nothing a second time.
+        db.mark_outbox_synced(&["e1-sale".to_string(), "e2-refund".to_string()]).expect("synced");
+        assert_eq!(db.apply_server_epoch("epoch-b").expect("apply"), 0);
+        assert_eq!(status_of(&db, "e1-sale").0, "synced");
     }
 }

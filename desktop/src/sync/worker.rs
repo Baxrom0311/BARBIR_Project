@@ -24,6 +24,8 @@ pub struct SyncState {
     push_backoff_streak: Arc<AtomicU32>,
     /// Unix seconds of the last push the server answered healthily (0 = never in this run).
     last_push_ok_unix: Arc<AtomicI64>,
+    /// Events re-queued because the server's data epoch changed (server restored), not yet announced on screen.
+    restore_resent: Arc<AtomicI64>,
     notify: Arc<Notify>,
 }
 
@@ -40,6 +42,7 @@ impl SyncState {
             push_backoff_until: Arc::new(AtomicI64::new(0)),
             push_backoff_streak: Arc::new(AtomicU32::new(0)),
             last_push_ok_unix: Arc::new(AtomicI64::new(0)),
+            restore_resent: Arc::new(AtomicI64::new(0)),
             notify: Arc::new(Notify::new()),
         }
     }
@@ -105,6 +108,11 @@ impl SyncState {
         last > 0 && chrono::Utc::now().timestamp() - last <= 30 * 60
     }
 
+    /// Takes the number of events re-queued after a server restore that the UI has not announced yet (0 = none).
+    pub fn take_restore_resent(&self) -> i64 {
+        self.restore_resent.swap(0, Ordering::Relaxed)
+    }
+
     pub fn catalog_revision(&self) -> u64 {
         self.catalog_revision.load(Ordering::Relaxed)
     }
@@ -147,6 +155,51 @@ struct SyncPushResponse {
     /// Permanently malformed events the server refused (parked locally as `failed`).
     #[serde(default)]
     rejected_ids: Vec<String>,
+    /// Server data epoch (see [`note_server_epoch`]); empty from servers that do not send one.
+    #[serde(default)]
+    data_epoch: String,
+}
+
+/// The part of the `/health` reply the kassa reads.
+#[derive(Debug, Deserialize)]
+struct HealthReply {
+    #[serde(default)]
+    data_epoch: String,
+}
+
+/// Header carrying the server data epoch on `/health` and push replies (same value as `data_epoch`).
+const DATA_EPOCH_HEADER: &str = "X-Data-Epoch";
+
+fn epoch_header(headers: &reqwest::header::HeaderMap) -> String {
+    headers
+        .get(DATA_EPOCH_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Applies a data epoch the server reported. When the server was restored from a backup (the epoch changed), the
+/// outbox rows synced in the last 30 days are re-queued so the cloud gets them back, and the UI announces how many.
+/// Never fails the sync cycle: a database error is only logged.
+fn note_server_epoch(db: &Database, state: &SyncState, seen: &str) {
+    if seen.trim().is_empty() {
+        return;
+    }
+    match db.apply_server_epoch(seen) {
+        Ok(0) => {}
+        Ok(n) => {
+            warn!(
+                count = n,
+                epoch = %seen.trim(),
+                "Server ma'lumotlari tiklangan (data epoch o'zgardi): oxirgi 30 kunlik hodisalar qayta yuboriladi"
+            );
+            state.restore_resent.fetch_add(n, Ordering::Relaxed);
+            if let Ok(pending) = db.pending_outbox_count() {
+                state.pending_count.store(pending, Ordering::Relaxed);
+            }
+        }
+        Err(err) => warn!(error = %err, "Server data epoch saqlanmadi"),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -265,12 +318,19 @@ async fn run_sync_cycle(
 
     // Step 1: Fast health check for external/cloud Go server
     let health_url = format!("{base_url}/health");
-    let reachable = client
-        .get(&health_url)
-        .send()
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false);
+    let (reachable, health_epoch) = match client.get(&health_url).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            // The epoch comes in a header and in the body; the body is only read when the header is missing.
+            let from_header = epoch_header(resp.headers());
+            let epoch = if from_header.is_empty() {
+                resp.json::<HealthReply>().await.map(|h| h.data_epoch).unwrap_or_default()
+            } else {
+                from_header
+            };
+            (true, epoch)
+        }
+        _ => (false, String::new()),
+    };
 
     if !reachable {
         // The "online" light means the CLOUD answers. The built-in Wi-Fi server keeps the phones synced while the
@@ -297,6 +357,8 @@ async fn run_sync_cycle(
         // Trigger immediate OTA update check as soon as we come online
         updater.trigger_check();
     }
+    // Before pushing: a restored server gets the recent events back first (they keep their original order).
+    note_server_epoch(db, state, &health_epoch);
 
     // Step 2: Drain all pending sync_outbox batches (up to 10 batches * 50 = 500 events per cycle)
     let push_rounds = if state.push_backoff_active() { 0 } else { 10 };
@@ -326,9 +388,11 @@ async fn run_sync_cycle(
                 // Only ids the server explicitly accepted are marked synced. A 200 whose body is not our
                 // server's JSON (captive portal, transparent proxy) or lists nothing is NOT a success:
                 // the queue stays intact and is retried next cycle.
-                let (accepted, rejected) = match resp.json::<SyncPushResponse>().await {
+                let header_epoch = epoch_header(resp.headers());
+                let (accepted, rejected, push_epoch) = match resp.json::<SyncPushResponse>().await {
                     Ok(body) if !(body.accepted_ids.is_empty() && body.rejected_ids.is_empty()) => {
-                        (body.accepted_ids, body.rejected_ids)
+                        let epoch = if body.data_epoch.trim().is_empty() { header_epoch } else { body.data_epoch };
+                        (body.accepted_ids, body.rejected_ids, epoch)
                     }
                     _ => {
                         warn!("Server javobi noto'g'ri (accepted_ids yo'q) — navbat saqlandi, keyin qayta uriniladi");
@@ -347,6 +411,8 @@ async fn run_sync_cycle(
                     let _ = db.mark_outbox_rejected(&rejected, "Server rad etdi (noto'g'ri payload)");
                 }
                 info!(count = accepted.len(), "Outbox muvaffaqiyatli sinxronlandi");
+                // The server may have been restored between the health check and this push.
+                note_server_epoch(db, state, &push_epoch);
             }
             Ok(resp) => {
                 let status = resp.status();
@@ -869,6 +935,52 @@ async fn isolate_failed_batch(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn data_epoch_is_read_from_the_header_and_the_bodies() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(epoch_header(&headers), "");
+        headers.insert("x-data-epoch", reqwest::header::HeaderValue::from_static(" e1 "));
+        assert_eq!(epoch_header(&headers), "e1", "header name is case-insensitive, value trimmed");
+
+        let old: SyncPushResponse = serde_json::from_str(r#"{"accepted_ids":["a"],"processed":1}"#).expect("old reply");
+        assert_eq!(old.data_epoch, "", "servers without an epoch still parse");
+        let new: SyncPushResponse =
+            serde_json::from_str(r#"{"accepted_ids":["a"],"processed":1,"data_epoch":"e2"}"#).expect("new reply");
+        assert_eq!(new.data_epoch, "e2");
+        let health: HealthReply = serde_json::from_str(r#"{"status":"ok","data_epoch":"e3"}"#).expect("health");
+        assert_eq!(health.data_epoch, "e3");
+        let old_health: HealthReply = serde_json::from_str(r#"{"status":"ok"}"#).expect("old health");
+        assert_eq!(old_health.data_epoch, "");
+    }
+
+    #[test]
+    fn a_new_server_epoch_requeues_synced_events_and_is_announced_once() {
+        let db = Database::open_in_memory().expect("db");
+        let state = SyncState::new(0);
+        db.with_conn(|conn| {
+            conn.execute("DELETE FROM sync_outbox", [])?;
+            conn.execute(
+                "INSERT INTO sync_outbox (id, event_type, entity_id, payload, status, created_at, synced_at)
+                 VALUES ('e1', 'sale', 'e1', '{}', 'synced', ?1, ?1)",
+                rusqlite::params![chrono::Utc::now().to_rfc3339()],
+            )?;
+            Ok(())
+        })
+        .expect("seed");
+
+        note_server_epoch(&db, &state, ""); // a server without an epoch: nothing
+        note_server_epoch(&db, &state, "epoch-a"); // first contact: only remembered
+        assert_eq!(state.take_restore_resent(), 0);
+        assert_eq!(db.pending_outbox_count().expect("count"), 0);
+
+        note_server_epoch(&db, &state, "epoch-b"); // restored server
+        assert_eq!(state.pending_count(), 1);
+        assert_eq!(state.take_restore_resent(), 1);
+        assert_eq!(state.take_restore_resent(), 0, "the toast is shown once");
+        note_server_epoch(&db, &state, "epoch-b");
+        assert_eq!(state.take_restore_resent(), 0);
+    }
 
     fn page_product(id: &str) -> Product {
         serde_json::from_value(serde_json::json!({

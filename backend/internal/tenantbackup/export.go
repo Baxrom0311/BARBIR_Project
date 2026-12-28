@@ -50,6 +50,7 @@ var Tables = []Table{
 	{"stock_adjustments", "id"},
 	{"inventory_audits", "id"},
 	{"inventory_audit_items", "id"},
+	{"cart_removals", "id"},
 	{"devices", "device_id"},
 	{"sync_events", "id"},
 	{"sync_log", "seq"},
