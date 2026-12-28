@@ -277,10 +277,19 @@ pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
     let bonus = crate::callbacks::cafe_loyalty::bonus_for(state, subtotal - discount);
     let discount = discount + bonus;
     // Kafe: xizmat haqi jamiga qo'shiladi (do'konda 0).
-    let total = subtotal - discount + crate::callbacks::cafe::service_charge_at(&state.db, state.active_slot, subtotal - discount)
-        // Kafe yetkazish: narxi jamiga qo'shiladi (do'kon / boshqa tur -> 0).
-        + crate::callbacks::cafe_delivery::fee_at(state);
+    let service = crate::callbacks::cafe::service_charge_at(&state.db, state.active_slot, subtotal - discount);
+    // Kafe yetkazish: narxi jamiga qo'shiladi (do'kon / boshqa tur -> 0).
+    let delivery = crate::callbacks::cafe_delivery::fee_at(state);
+    let total = subtotal - discount + service + delivery;
     ui.set_total_text(format_uzs(total).into());
+    // Mijoz ekrani: the receipt goes to the in-memory snapshot the Wi-Fi page polls (nothing at all while off).
+    if crate::customer_display::HUB.is_enabled() {
+        let extras = crate::customer_display::Extras { discount: discount - bonus, bonus, service, delivery, total };
+        crate::customer_display::HUB.publish_cart(
+            crate::customer_display::cart_view(state.active_cart(), extras),
+            state.active_cart_signature(),
+        );
+    }
     crate::callbacks::cafe::refresh_cart_side(ui, state, subtotal - discount);
     crate::callbacks::cafe_loyalty::refresh_ui(ui, state, bonus);
     crate::callbacks::cafe_delivery::refresh_ui(ui, state);
