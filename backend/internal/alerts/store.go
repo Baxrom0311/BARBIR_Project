@@ -193,14 +193,21 @@ func (s *Store) SalesByDay(ctx context.Context, since time.Time) (map[string]map
 	return out, rows.Err()
 }
 
-// TenantShops returns the shop ids of the tenants table, or ok=false when that table (or its shop_id column)
-// does not exist yet (migration 029 keys tenants by id, so orphan_shop stays off until a shop_id column exists).
+// TenantShops returns the shop ids of the tenants table, or ok=false when that table does not exist yet.
+// Migration 029 keys tenants by id (= shop_id); a shop_id column is used instead if one is ever added.
 func (s *Store) TenantShops(ctx context.Context) (map[string]bool, bool, error) {
 	cols, err := s.columns(ctx, "tenants")
-	if err != nil || cols["shop_id"] == "" {
+	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT shop_id::text FROM tenants`)
+	col := "id"
+	switch {
+	case cols["shop_id"] != "":
+		col = "shop_id"
+	case cols["id"] == "":
+		return nil, false, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+col+`::text FROM tenants`)
 	if err != nil {
 		return nil, false, err
 	}
