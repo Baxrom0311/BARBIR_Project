@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Vafoyev/baribr-backend/internal/models"
 )
@@ -273,5 +274,49 @@ func TestPostgresCafeDelivery(t *testing.T) {
 	}
 	if sh.Orders != 2 || sh.Delivery != 1 || sh.DeliveryFeeUZS != 10000 {
 		t.Fatalf("shift stats = %+v", sh)
+	}
+}
+
+// Runs only when BARIBR_TEST_DATABASE_URL points at a disposable PostgreSQL database.
+func TestPostgresCafeDeliveryStatus(t *testing.T) {
+	st, ctx := pgTestStore(t)
+	if _, err := st.pool.Exec(ctx, `TRUNCATE cafe_orders, cafe_order_lines, shop_features`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `DELETE FROM sales WHERE id IN ('pds1','pds2','pdt1')`); err != nil {
+		t.Fatal(err)
+	}
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		ev("pdss1", "sale", cafeSale("pds1", "pdsh", 60000, "", deliveryOrder("pdso1", "pds1", 1, 10000, "cod"))),
+		ev("pdss2", "sale", cafeSale("pds2", "pdsh", 50000, "", deliveryOrder("pdso2", "pds2", 2, 5000, "paid"))),
+		ev("pdss3", "sale", cafeSale("pdt1", "pdsh", 30000, "", cafeOrder("pdto1", "pdt1", "takeaway", 3, 0))),
+		deliveryStatusEv("pde1", "pds1", "on_way", "Ali", "2026-12-28T10:00:00Z"),
+		deliveryStatusEv("pde2", "pds1", "delivered", "", "2026-12-28T10:30:00Z"),
+		deliveryStatusEv("pde3", "pds1", "on_way", "Vali", "2026-12-28T10:40:00Z"),
+		deliveryStatusEv("pde4", "nope", "delivered", "", "2026-12-28T10:00:00Z"),
+		deliveryStatusEv("pde5", "pdt1", "delivered", "", "2026-12-28T10:00:00Z"),
+		deliveryStatusEv("pde6", "pds2", "on_way", "Ali", "2026-12-28T10:00:00Z"),
+		deliveryStatusEv("pde7", "pds2", "cancelled", "", "2026-12-28T09:00:00Z"),
+		ev("pdbad", "cafe_delivery_status", `{"sale_id":"pds1","status":"lost","updated_at":"2026-12-28T10:00:00Z"}`),
+	})
+	if err != nil || strings.Join(eff.RejectedIDs, ",") != "pdbad" {
+		t.Fatalf("push: %+v %v", eff, err)
+	}
+	var status, courier string
+	var delivered *time.Time
+	if err := st.pool.QueryRow(ctx, `SELECT delivery_status, delivery_courier, delivered_at FROM cafe_orders WHERE id = 'pdso1'`).Scan(&status, &courier, &delivered); err != nil {
+		t.Fatal(err)
+	}
+	if status != "delivered" || courier != "Ali" || delivered == nil || !delivered.Equal(time.Date(2026, 12, 28, 10, 30, 0, 0, time.UTC)) {
+		t.Fatalf("pdso1 = %s %s %v", status, courier, delivered)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT delivery_status, delivery_courier, delivered_at FROM cafe_orders WHERE id = 'pdso2'`).Scan(&status, &courier, &delivered); err != nil {
+		t.Fatal(err)
+	}
+	if status != "cancelled" || courier != "Ali" || delivered != nil {
+		t.Fatalf("pdso2 = %s %s %v (cancel keeps the courier)", status, courier, delivered)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT delivery_status FROM cafe_orders WHERE id = 'pdto1'`).Scan(&status); err != nil || status != "" {
+		t.Fatalf("takeaway status = %q %v", status, err)
 	}
 }

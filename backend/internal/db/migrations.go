@@ -47,6 +47,8 @@ var schemaMigrations = []migration{
 	{"023", "qr_menu", qrMenuSQL},
 	{"024", "qr_calls", qrCallsSQL},
 	{"025", "cafe_delivery", cafeDeliverySQL},
+	// 026 is taken by a parallel branch (merged separately); the gap check in reconcile_test passes once it lands.
+	{"027", "cafe_delivery_status", cafeDeliveryStatusSQL},
 }
 
 // migrationLockKey is the session advisory lock that serializes migrations across server instances.

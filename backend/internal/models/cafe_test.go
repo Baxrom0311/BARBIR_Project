@@ -289,3 +289,61 @@ func TestCafeDeliveryParsesAndNormalizes(t *testing.T) {
 		t.Fatal("nil order fee")
 	}
 }
+
+func TestParseCafeDeliveryStatus(t *testing.T) {
+	ds, err := ParseCafeDeliveryStatus([]byte(`{"sale_id":" s1 ","order_id":"o1","status":"on_way","courier":" Ali ","updated_at":"2026-12-28T15:00:00+05:00"}`))
+	if err != nil || ds.SaleID != "s1" || ds.Status != DeliveryOnWay || ds.Courier != "Ali" || !ds.UpdatedAt.Equal(time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("parsed = %+v %v", ds, err)
+	}
+	for _, bad := range []string{
+		`[]`,
+		`{"sale_id":"","status":"on_way","updated_at":"2026-12-28T10:00:00Z"}`,
+		`{"sale_id":"s1","status":"cooking","updated_at":"2026-12-28T10:00:00Z"}`,
+		`{"sale_id":"s1","status":"lost","updated_at":"2026-12-28T10:00:00Z"}`,
+		`{"sale_id":"s1","status":"delivered","updated_at":"kecha"}`,
+		`{"sale_id":"` + strings.Repeat("s", 101) + `","status":"delivered","updated_at":"2026-12-28T10:00:00Z"}`,
+	} {
+		if _, err := ParseCafeDeliveryStatus([]byte(bad)); err == nil {
+			t.Errorf("%.60s accepted", bad)
+		}
+	}
+}
+
+func TestDeliveryStatusWins(t *testing.T) {
+	t1 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(5 * time.Minute)
+	cases := []struct {
+		cur   string
+		curAt *time.Time
+		next  string
+		at    time.Time
+		want  bool
+	}{
+		{"", nil, DeliveryOnWay, t1, true},
+		{DeliveryOnWay, &t1, DeliveryOnWay, t2, true},
+		{DeliveryOnWay, &t2, DeliveryOnWay, t1, false},
+		{DeliveryOnWay, &t1, DeliveryOnWay, t1, true},
+		{DeliveryDelivered, &t1, DeliveryOnWay, t2, false},
+		{DeliveryDelivered, &t2, DeliveryCancelled, t1, true},
+		{DeliveryCancelled, &t1, DeliveryDelivered, t2, false},
+	}
+	for i, c := range cases {
+		if got := DeliveryStatusWins(c.cur, c.curAt, c.next, c.at); got != c.want {
+			t.Errorf("%d: %+v = %v", i, c, got)
+		}
+	}
+}
+
+func TestCafeOrderNormalizeClearsDeliveryStatus(t *testing.T) {
+	o := CafeOrder{ID: "o1", OrderNo: 1, OrderType: OrderDelivery, Delivery: &CafeDelivery{Phone: "+998 90 123 45 67", Address: "A"},
+		DeliveryStatus: "delivered", DeliveryCourier: "Ali", DeliveryStatusAt: "x", DeliveredAt: "y"}
+	if err := o.Normalize("s1", "2026-12-28T10:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if o.DeliveryStatus != "" || o.DeliveryCourier != "" || o.DeliveryStatusAt != "" || o.DeliveredAt != "" {
+		t.Fatalf("a sale payload must not set the delivery status: %+v", o)
+	}
+	if o.EffectiveDeliveryStatus() != DeliveryCooking {
+		t.Fatal("no event yet = cooking")
+	}
+}

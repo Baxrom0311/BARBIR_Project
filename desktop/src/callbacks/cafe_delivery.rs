@@ -255,7 +255,8 @@ fn row_of(r: &delivery::DeliveryRow) -> CafeDeliveryRow {
         sale_id: r.sale_id.clone().into(),
         order_no: if r.order_no > 0 { format!("#{}", r.order_no) } else { "—".to_string() }.into(),
         time_text: crate::callbacks::shift_screens::hhmm(&r.created_at).into(),
-        phone_text: d.phone.clone().into(),
+        // Boshqa kassada sotilgan: vozvrat (Bekor) o'sha kassada qilinadi.
+        phone_text: if r.remote { format!("{} · boshqa kassa", d.phone) } else { d.phone.clone() }.into(),
         address_text: address.into(),
         note_text: d.note.clone().into(),
         total_text: format!("{} so'm", format_uzs(r.total_uzs)).into(),
@@ -265,6 +266,7 @@ fn row_of(r: &delivery::DeliveryRow) -> CafeDeliveryRow {
         status_text: delivery::status_label(&r.status).into(),
         status_variant: status_variant(&r.status),
         courier: r.courier.clone().into(),
+        remote: r.remote,
     }
 }
 

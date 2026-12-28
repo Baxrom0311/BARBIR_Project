@@ -332,3 +332,68 @@ func TestLocalCafeConfigCourierLastWriterWins(t *testing.T) {
 		t.Fatalf("relayed = %v", ids)
 	}
 }
+
+// deliveryOrder is a delivery cafe order payload (fee, payment cod|paid).
+func deliveryOrder(id, saleID string, no, fee int, payment string) string {
+	o := cafeOrder(id, saleID, "delivery", no, 0)
+	return strings.TrimSuffix(o, "}") + `,"delivery":{"phone":"+998 90 123 45 67","address":"Chilonzor 9","landmark":"","note":"","fee_uzs":` +
+		itoa(fee) + `,"payment":"` + payment + `"}}`
+}
+
+func deliveryStatusEv(id, saleID, status, courier, ts string) models.OutboxEvent {
+	return ev(id, "cafe_delivery_status", `{"sale_id":"`+saleID+`","order_id":"","status":"`+status+`","courier":"`+courier+`","updated_at":"`+ts+`"}`)
+}
+
+func TestLocalCafeDeliveryStatus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ds.json")
+	st, err := OpenLocal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// a sale payload that tries to carry a status: cleared (status comes from events only)
+	sneaky := strings.TrimSuffix(deliveryOrder("o2", "d2", 2, 5000, "paid"), "}") + `,"delivery_status":"delivered"}`
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		ev("s1", "sale", cafeSale("d1", "sh1", 60000, "", deliveryOrder("o1", "d1", 1, 10000, "cod"))),
+		ev("s2", "sale", cafeSale("d2", "sh1", 50000, "", sneaky)),
+		ev("s3", "sale", cafeSale("t1", "sh1", 30000, "", cafeOrder("o3", "t1", "takeaway", 3, 0))),
+		deliveryStatusEv("e1", "d1", "on_way", "Ali", "2026-12-28T10:00:00Z"),
+		deliveryStatusEv("e2", "d1", "delivered", "Ali", "2026-12-28T10:30:00Z"),
+		deliveryStatusEv("e3", "d1", "on_way", "Vali", "2026-12-28T10:40:00Z"), // delivered only yields to cancelled
+		deliveryStatusEv("e4", "nope", "delivered", "", "2026-12-28T10:00:00Z"), // unknown order
+		deliveryStatusEv("e5", "t1", "delivered", "", "2026-12-28T10:00:00Z"),   // not a delivery
+		deliveryStatusEv("e6", "d2", "cancelled", "", "2026-12-28T09:00:00Z"),
+		ev("bad", "cafe_delivery_status", `{"sale_id":"d1","status":"lost","updated_at":"2026-12-28T10:00:00Z"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(eff.RejectedIDs, ",") != "bad" || len(eff.AcceptedIDs) != 9 {
+		t.Fatalf("accepted=%v rejected=%v", eff.AcceptedIDs, eff.RejectedIDs)
+	}
+	st2, err := OpenLocal(path) // persisted
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := st2.data.Sales["d1"].Cafe
+	if c.DeliveryStatus != "delivered" || c.DeliveryCourier != "Ali" || c.DeliveredAt != "2026-12-28T10:30:00Z" {
+		t.Fatalf("d1 = %+v", c)
+	}
+	if c := st2.data.Sales["d2"].Cafe; c.DeliveryStatus != "cancelled" || c.DeliveredAt != "" {
+		t.Fatalf("d2 = %+v", c)
+	}
+	if c := st2.data.Sales["t1"].Cafe; c.DeliveryStatus != "" {
+		t.Fatalf("takeaway got a delivery status: %+v", c)
+	}
+	pull, err := st2.PullEvents(ctx, "k2", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range pull.Events {
+		ids = append(ids, e.EventID)
+	}
+	if strings.Join(ids, ",") != "s1,s2,s3,e1,e2,e6" {
+		t.Fatalf("relayed = %v (losing / unknown statuses are not relayed)", ids)
+	}
+}

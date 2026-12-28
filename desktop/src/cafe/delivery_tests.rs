@@ -405,3 +405,138 @@ fn couriers_saved_before_sync_are_sent_with_the_next_edit() {
     assert_eq!(courier_events(&db).len(), 4, "already sent couriers are not queued again");
     assert_eq!(DeliverySettings::load(&db).default_fee, 5_000, "the fee stays local and untouched");
 }
+
+// ---- status sync (event `cafe_delivery_status`) ----
+
+fn status_events(db: &Database) -> Vec<serde_json::Value> {
+    db.fetch_pending_outbox(1_000)
+        .expect("outbox")
+        .into_iter()
+        .filter(|e| e.event_type == STATUS_EVENT)
+        .map(|e| e.payload)
+        .collect()
+}
+
+fn remote_status(db: &Database, sale_id: &str) -> (String, String) {
+    db.with_conn(|c| {
+        Ok(c.query_row("SELECT status, courier FROM cafe_remote_deliveries WHERE sale_id = ?1", [sale_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?)
+    })
+    .unwrap()
+}
+
+fn apply_status(db: &Database, payload: serde_json::Value) -> Result<crate::db::remote::RemoteOutcome, DbError> {
+    db.with_conn(|c| apply_remote_status(c, &payload))
+}
+
+#[test]
+fn status_merge_rule() {
+    let (t1, t2) = ("2026-12-28T10:00:00Z", "2026-12-28T10:05:00+00:00");
+    assert!(status_wins(ST_COOKING, t1, ST_ON_WAY, t2));
+    assert!(!status_wins(ST_ON_WAY, t2, ST_ON_WAY, t1), "older loses");
+    assert!(status_wins(ST_ON_WAY, t1, ST_ON_WAY, t1), "equal stamp applies (idempotent replay)");
+    assert!(!status_wins(ST_DELIVERED, t1, ST_ON_WAY, t2), "delivered only yields to cancelled");
+    assert!(status_wins(ST_DELIVERED, t2, ST_CANCELLED, t1), "cancel beats everything, even older");
+    assert!(!status_wins(ST_CANCELLED, t1, ST_DELIVERED, t2), "cancelled is final");
+    assert!(status_wins(ST_COOKING, "", ST_ON_WAY, t1), "unparsable current stamp loses");
+    assert!(!status_wins(ST_COOKING, t1, ST_ON_WAY, "kecha"));
+}
+
+#[test]
+fn status_changes_are_queued_with_the_change() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let pid = product(&db, 25_000);
+    let a = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    assert!(status_events(&db).is_empty(), "a new delivery is cooking: the sale itself carries it");
+    db.delivery_set_status(&a.id, ST_ON_WAY, "Ali").unwrap();
+    assert!(db.delivery_set_status(&a.id, ST_DELIVERED, "").is_ok());
+    let ev = status_events(&db);
+    assert_eq!(ev.len(), 2);
+    assert_eq!((ev[0]["sale_id"].as_str(), ev[0]["status"].as_str(), ev[0]["courier"].as_str()), (Some(a.id.as_str()), Some(ST_ON_WAY), Some("Ali")));
+    assert_eq!((ev[1]["status"].as_str(), ev[1]["courier"].as_str()), (Some(ST_DELIVERED), Some("Ali")));
+    assert!(!ev[0]["order_id"].as_str().unwrap_or("").is_empty());
+    assert!(parse_ts(ev[1]["updated_at"].as_str().unwrap_or("")) >= parse_ts(ev[0]["updated_at"].as_str().unwrap_or("")));
+    // a refused change queues nothing
+    assert!(db.delivery_set_status(&a.id, ST_ON_WAY, "Vali").is_err());
+    assert_eq!(status_events(&db).len(), 2);
+    // a refund of an ordinary (non-delivery) sale queues no delivery event
+    let plain = sell(&db, &pid, None, meta("takeaway", None)).unwrap();
+    db.refund_sale(&plain.id, "Ali").unwrap();
+    assert_eq!(status_events(&db).len(), 2);
+    // the refund of a delivered order still cancels it (and says so)
+    db.refund_sale(&a.id, "Ali").unwrap();
+    let ev = status_events(&db);
+    assert_eq!((ev.len(), ev[2]["status"].as_str(), ev[2]["courier"].as_str()), (3, Some(ST_CANCELLED), Some("Ali")));
+}
+
+#[test]
+fn status_syncs_to_the_other_kassa_and_back() {
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    enable(&a, true);
+    enable(&b, true);
+    let pid = product(&a, 25_000);
+    let s1 = sell(&a, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    let s2 = sell(&a, &pid, None, meta("delivery", Some(info(5_000, "paid")))).unwrap();
+
+    // b pulls a's sales: both deliveries are in b's list (mirror rows), oldest open first
+    replay(&a, &b, 1);
+    let rows = b.delivery_rows(50).unwrap();
+    assert_eq!(rows.iter().map(|r| (r.sale_id.clone(), r.remote)).collect::<Vec<_>>(), vec![(s1.id.clone(), true), (s2.id.clone(), true)]);
+    assert_eq!((rows[0].total_uzs, rows[0].info.payment.as_str(), rows[0].info.address.as_str()), (60_000, PAY_COD, "Chilonzor 9-kvartal, 12-uy"));
+    assert!(rows[0].order_no > 0);
+    assert_eq!(b.delivery_active_count().unwrap(), 2);
+    assert!(a.delivery_rows(50).unwrap().iter().all(|r| !r.remote), "own deliveries are not mirrored");
+
+    // a sends the courier; b sees it
+    a.delivery_set_status(&s1.id, ST_ON_WAY, "Ali").unwrap();
+    replay(&a, &b, 100);
+    assert_eq!(remote_status(&b, &s1.id), (ST_ON_WAY.to_string(), "Ali".to_string()));
+
+    // the courier comes back to kassa b: b marks it delivered, a's own row and shift summary follow
+    let b_before = status_events(&b).len();
+    b.delivery_set_status(&s1.id, ST_DELIVERED, "").unwrap();
+    assert_eq!(status_events(&b).len(), b_before + 1);
+    replay(&b, &a, 1);
+    assert_eq!(status_of(&a, &s1.id), (ST_DELIVERED.to_string(), "Ali".to_string()));
+    let shift = a.get_open_shift().unwrap().unwrap();
+    let sum = a.delivery_shift_summary(&shift.id).unwrap();
+    assert_eq!((sum[0].courier.as_str(), sum[0].cod_handed, sum[0].cod_pending), ("Ali", 60_000, 0));
+    assert!(status_events(&a).iter().all(|e| e["status"] != ST_DELIVERED), "applied events are never queued again");
+
+    // a late, older "on the way" cannot reopen a delivered order
+    let stale = serde_json::json!({"sale_id": s1.id, "order_id": "", "status": "on_way", "courier": "Vali", "updated_at": "2020-01-01T00:00:00Z"});
+    assert_eq!(apply_status(&a, stale).unwrap(), crate::db::remote::RemoteOutcome::Ignored);
+    assert_eq!(status_of(&a, &s1.id).0, ST_DELIVERED);
+
+    // the refund on a cancels the mirror on b
+    a.refund_sale(&s2.id, "Ali").unwrap();
+    replay(&a, &b, 200);
+    assert_eq!(remote_status(&b, &s2.id).0, ST_CANCELLED);
+    assert_eq!(b.delivery_active_count().unwrap(), 0);
+
+    // unknown delivery: nothing to change; bad payloads are malformed
+    let unknown = serde_json::json!({"sale_id": "nope", "status": "delivered", "updated_at": "2030-01-01T00:00:00Z"});
+    assert_eq!(apply_status(&b, unknown).unwrap(), crate::db::remote::RemoteOutcome::Ignored);
+    for bad in [
+        serde_json::json!({"sale_id": s1.id, "status": "lost", "updated_at": "2030-01-01T00:00:00Z"}),
+        serde_json::json!({"sale_id": s1.id, "status": "cooking", "updated_at": "2030-01-01T00:00:00Z"}),
+        serde_json::json!({"sale_id": "", "status": "delivered", "updated_at": "2030-01-01T00:00:00Z"}),
+        serde_json::json!({"sale_id": s1.id, "status": "delivered", "updated_at": "kecha"}),
+    ] {
+        assert!(apply_status(&b, bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn shop_sales_are_not_mirrored() {
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    let pid = product(&a, 25_000);
+    sell(&a, &pid, None, None).unwrap();
+    replay(&a, &b, 1);
+    assert!(b.delivery_rows(50).unwrap().is_empty());
+    assert!(status_events(&a).is_empty());
+}

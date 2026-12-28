@@ -20,6 +20,7 @@ export struct CafeDeliveryRow {
     status-text: string,
     status-variant: int,    // StatusBadge: 0 yashil, 1 sariq, 2 qizil, 3 ko'k
     courier: string,
+    remote: bool,           // boshqa kassada sotilgan (sinxron nusxa): Kuryer / Yetkazildi bor, Bekor (vozvrat) yo'q
 }
 
 export global CafeDelivery {
@@ -524,8 +525,8 @@ export component CafeDeliveryList inherits Rectangle {
                                 width: 88px;
                                 height: 48px;
                                 y: (parent.height - self.height) / 2;
-                                enabled: r.status == "cooking" || r.status == "on_way";
-                                label: r.status == "on_way" ? "Kuryer" : "Bekor";
+                                enabled: r.status == "on_way" || (r.status == "cooking" && !r.remote);
+                                label: r.status == "on_way" ? "Kuryer" : (r.remote ? "—" : "Bekor");
                                 font-px: 13px;
                                 clicked => {
                                     if (r.status == "on_way") { CafeDelivery.on-way(r.sale-id); } else { CafeDelivery.cancel(r.sale-id); }

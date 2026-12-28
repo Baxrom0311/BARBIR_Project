@@ -9,8 +9,11 @@
 //!   A `cod` sale is a plain cash sale (the shift expects its cash) whose money is still with the courier until the
 //!   order is marked `delivered` (= the courier came back and handed it over). The X/Z report lists per courier what
 //!   was handed over and what is still out, so a cash count during open deliveries can be explained.
-//! - Local status (never synced): `cooking` -> `on_way` (courier assigned) -> `delivered`; any open order becomes
-//!   `cancelled` only through a refund (Vozvrat, owner PIN), which also gives the money back.
+//! - Status: `cooking` -> `on_way` (courier assigned) -> `delivered`; any open order becomes `cancelled` only through
+//!   a refund (Vozvrat, owner PIN), which also gives the money back. Every change is synced as a
+//!   `cafe_delivery_status` event (other kassas of the shop + server); another kassa's deliveries are mirrored from its
+//!   pulled sales (`cafe_remote_deliveries`), so any kassa can send the courier or mark the order delivered.
+//! - The courier list syncs as `cafe_config` kind `courier`; the default fee and the MXIK code stay per kassa.
 //! - Phone -> last address is remembered locally (`cafe_delivery_addresses`) to autofill the next order.
 //!
 //! Inert for shops and with the switch off: no `delivery` meta is sent, no rows, sale payloads unchanged.
@@ -21,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 /// Highest delivery fee one order may carry (so'm).
 pub const MAX_DELIVERY_FEE: i64 = 1_000_000;
-/// Local settings (default fee, couriers): one JSON document, this kassa only.
+/// Settings (default fee, couriers): one JSON document. The couriers sync (`courier` entities), the fee is local.
 pub const KEY_DELIVERY_SETTINGS: &str = "cafe_delivery";
 /// MXIK code of the "Yetkazib berish" fiscal line (same rules as the service charge MXIK).
 pub const DELIVERY_MXIK_KEY: &str = "cafe_delivery_mxik";
@@ -340,6 +343,27 @@ pub fn migrate_delivery(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_cafe_deliveries_status ON cafe_deliveries(status, created_at);
 
+        -- Deliveries sold on ANOTHER kassa of the shop (from its pulled sale's `cafe.delivery`): shown in this
+        -- kassa's list so any kassa can send the courier / mark it delivered. No FK: the sale lives on the other kassa.
+        CREATE TABLE IF NOT EXISTS cafe_remote_deliveries (
+            sale_id TEXT PRIMARY KEY,
+            order_id TEXT NOT NULL DEFAULT '',
+            order_no INTEGER NOT NULL DEFAULT 0,
+            order_day TEXT NOT NULL DEFAULT '',
+            phone TEXT NOT NULL DEFAULT '',
+            address TEXT NOT NULL DEFAULT '',
+            landmark TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            fee_uzs INTEGER NOT NULL DEFAULT 0,
+            payment TEXT NOT NULL DEFAULT 'paid',
+            total_uzs INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'cooking',
+            courier TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cafe_remote_deliveries_status ON cafe_remote_deliveries(status, created_at);
+
         CREATE TABLE IF NOT EXISTS cafe_delivery_addresses (
             phone TEXT PRIMARY KEY,
             address TEXT NOT NULL,
@@ -387,11 +411,192 @@ pub(crate) fn info_for_sale_conn(conn: &Connection, sale_id: &str) -> rusqlite::
 }
 
 /// Refund (Vozvrat) of a sale, in its transaction: its delivery (if any) is `cancelled`. No-op for other sales.
-pub(crate) fn refund_tx(conn: &Connection, sale_id: &str, now: &str) -> rusqlite::Result<()> {
+/// The cancellation is queued as a `cafe_delivery_status` event (other kassas and the server see it).
+pub(crate) fn refund_tx(conn: &Connection, sale_id: &str, _now: &str) -> DbResult<()> {
+    let Some(cur) = status_row(conn, Table::Local, sale_id)? else { return Ok(()) };
+    if cur.status == ST_CANCELLED {
+        return Ok(());
+    }
+    write_status_tx(conn, Table::Local, &cur, ST_CANCELLED, &cur.courier)
+}
+
+// ------------------------------------------------------------------ status sync (event `cafe_delivery_status`)
+//
+// Every manual status change ("Yo'lda" + courier, "Yetkazildi") and the refund cancel is queued in the same transaction
+// as `cafe_delivery_status` `{sale_id, order_id, status, courier, updated_at}` (entity id = sale id). Other kassas
+// apply it to their own row (`cafe_deliveries`, when they sold it) or to their mirror of the other kassa's delivery
+// (`cafe_remote_deliveries`, filled from the pulled sale). Merge rule ([`status_wins`], same as the server's
+// `models.DeliveryStatusWins`): `cancelled` is final and beats everything, `delivered` only yields to `cancelled`,
+// otherwise the newer `updated_at` wins (an equal stamp applies: replays are idempotent).
+
+pub const STATUS_EVENT: &str = "cafe_delivery_status";
+/// Mirror rows of other kassas' deliveries older than this are deleted (the list shows open + today's only).
+const REMOTE_KEEP_DAYS: i64 = 30;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Table {
+    Local,
+    Remote,
+}
+
+impl Table {
+    fn name(self) -> &'static str {
+        match self {
+            Table::Local => "cafe_deliveries",
+            Table::Remote => "cafe_remote_deliveries",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StatusRow {
+    sale_id: String,
+    order_id: String,
+    status: String,
+    courier: String,
+    updated_at: String,
+}
+
+fn status_row(conn: &Connection, table: Table, sale_id: &str) -> DbResult<Option<StatusRow>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT sale_id, order_id, status, courier, updated_at FROM {} WHERE sale_id = ?1", table.name()),
+            params![sale_id],
+            |r| {
+                Ok(StatusRow {
+                    sale_id: r.get(0)?,
+                    order_id: r.get(1)?,
+                    status: r.get(2)?,
+                    courier: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// The row of a delivery: this kassa's own first, then the mirror of another kassa's.
+fn find_row(conn: &Connection, sale_id: &str) -> DbResult<Option<(Table, StatusRow)>> {
+    if let Some(r) = status_row(conn, Table::Local, sale_id)? {
+        return Ok(Some((Table::Local, r)));
+    }
+    Ok(status_row(conn, Table::Remote, sale_id)?.map(|r| (Table::Remote, r)))
+}
+
+fn parse_ts(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(raw.trim()).ok().map(|d| d.with_timezone(&chrono::Utc))
+}
+
+/// Merge rule of two status versions (see the section comment). A missing / unparsable current stamp loses.
+pub fn status_wins(cur_status: &str, cur_at: &str, new_status: &str, new_at: &str) -> bool {
+    if cur_status == ST_CANCELLED {
+        return false;
+    }
+    if new_status == ST_CANCELLED {
+        return true;
+    }
+    if cur_status == ST_DELIVERED {
+        return false;
+    }
+    match (parse_ts(cur_at), parse_ts(new_at)) {
+        (Some(c), Some(n)) => n >= c,
+        (None, _) => true,
+        (Some(_), None) => false,
+    }
+}
+
+/// Writes a LOCAL change (this kassa's own action) and queues its event. Stamp = now, or 1 ms after the row's
+/// current version when the clock is behind it (a local action must win over what this kassa already holds).
+fn write_status_tx(conn: &Connection, table: Table, cur: &StatusRow, status: &str, courier: &str) -> DbResult<()> {
+    let now = chrono::Utc::now();
+    let stamp = match parse_ts(&cur.updated_at) {
+        Some(v) if v >= now => v + chrono::Duration::milliseconds(1),
+        _ => now,
+    };
+    let updated_at = stamp.to_rfc3339();
     conn.execute(
-        "UPDATE cafe_deliveries SET status = 'cancelled', updated_at = ?2 WHERE sale_id = ?1 AND status <> 'cancelled'",
-        params![sale_id, now],
+        &format!("UPDATE {} SET status = ?2, courier = ?3, updated_at = ?4 WHERE sale_id = ?1", table.name()),
+        params![cur.sale_id, status, courier, updated_at],
     )?;
+    let payload = serde_json::json!({
+        "sale_id": cur.sale_id,
+        "order_id": cur.order_id,
+        "status": status,
+        "courier": courier,
+        "updated_at": updated_at,
+    });
+    crate::db::enqueue_outbox(conn, STATUS_EVENT, &cur.sale_id, &payload)
+}
+
+/// Pulled `cafe_delivery_status` of another kassa: applied to this kassa's row (own or mirror) by [`status_wins`];
+/// never queues anything. A delivery this kassa does not know (its sale was not pulled / older kassa) changes nothing.
+/// A bad payload is a validation error (malformed: skipped with a WARN).
+pub(crate) fn apply_remote_status(conn: &Connection, payload: &serde_json::Value) -> DbResult<crate::db::remote::RemoteOutcome> {
+    use crate::db::remote::RemoteOutcome;
+    let s = |k: &str| payload.get(k).and_then(serde_json::Value::as_str).map(str::trim).unwrap_or("").to_string();
+    let (sale_id, status, updated_at) = (s("sale_id"), s("status"), s("updated_at"));
+    if sale_id.is_empty() || sale_id.chars().count() > 100 {
+        return Err(DbError::Validation("cafe_delivery_status: sale_id".into()));
+    }
+    if !matches!(status.as_str(), ST_ON_WAY | ST_DELIVERED | ST_CANCELLED) {
+        return Err(DbError::Validation(format!("cafe_delivery_status: noma'lum holat {status:?}")));
+    }
+    if parse_ts(&updated_at).is_none() {
+        return Err(DbError::Validation("cafe_delivery_status: updated_at RFC3339 emas".into()));
+    }
+    let courier = clip(&s("courier"), MAX_COURIER_CHARS);
+    let Some((table, cur)) = find_row(conn, &sale_id)? else { return Ok(RemoteOutcome::Ignored) };
+    if !status_wins(&cur.status, &cur.updated_at, &status, &updated_at) {
+        return Ok(RemoteOutcome::Ignored);
+    }
+    // Keep the courier when the event carries none (a cancel of an order still cooking).
+    let courier = if courier.is_empty() { cur.courier } else { courier };
+    conn.execute(
+        &format!("UPDATE {} SET status = ?2, courier = ?3, updated_at = ?4 WHERE sale_id = ?1", table.name()),
+        params![sale_id, status, courier, updated_at],
+    )?;
+    Ok(RemoteOutcome::Applied { catalog_changed: false, warnings: Vec::new() })
+}
+
+/// Pulled `sale` of another kassa that carries `cafe.delivery` (not a refund): mirrored into
+/// `cafe_remote_deliveries` (`cooking`), once. Called by `db::remote::apply_sale` before its stock work. Old mirror
+/// rows are pruned here. Payloads without a usable delivery are ignored (never an error: the sale must apply).
+pub(crate) fn mirror_remote_sale_tx(conn: &Connection, sale: &serde_json::Value) -> DbResult<()> {
+    let Some(cafe) = sale.get("cafe").filter(|c| c.is_object()) else { return Ok(()) };
+    let Some(d) = cafe.get("delivery").filter(|d| d.is_object()) else { return Ok(()) };
+    if sale.get("is_refund").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Ok(());
+    }
+    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
+    let i = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_i64).unwrap_or(0);
+    let sale_id = s(sale, "id");
+    if sale_id.is_empty() {
+        return Ok(());
+    }
+    let created_at = Some(s(cafe, "created_at")).filter(|t| parse_ts(t).is_some()).unwrap_or_else(|| s(sale, "created_at"));
+    let created_at = if parse_ts(&created_at).is_some() { created_at } else { now_iso() };
+    let payment = if s(d, "payment") == PAY_COD { PAY_COD } else { PAY_PAID };
+    conn.execute(
+        "INSERT OR IGNORE INTO cafe_remote_deliveries (sale_id, order_id, order_no, order_day, phone, address, landmark,
+             note, fee_uzs, payment, total_uzs, status, courier, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'cooking', '', ?12, ?12)",
+        params![
+            sale_id,
+            s(cafe, "id"),
+            i(cafe, "order_no"),
+            s(cafe, "order_day"),
+            clip(&s(d, "phone"), 40),
+            clip(&s(d, "address"), MAX_ADDRESS_CHARS),
+            clip(&s(d, "landmark"), MAX_LANDMARK_CHARS),
+            clip(&s(d, "note"), MAX_NOTE_CHARS),
+            i(d, "fee_uzs").max(0),
+            payment,
+            i(sale, "total_uzs"),
+            created_at
+        ],
+    )?;
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(REMOTE_KEEP_DAYS)).to_rfc3339();
+    conn.execute("DELETE FROM cafe_remote_deliveries WHERE created_at < ?1", params![cutoff])?;
     Ok(())
 }
 
@@ -454,6 +659,8 @@ pub struct DeliveryRow {
     pub courier: String,
     /// The sale's receipt total (fee included): what a `cod` courier collects.
     pub total_uzs: i64,
+    /// Sold on another kassa of the shop (mirror row): courier / delivered work here, "Bekor" (refund) does not.
+    pub remote: bool,
 }
 
 /// Per-courier money of one shift (X / Z report). `courier` "" = not assigned yet.
@@ -525,7 +732,8 @@ impl Database {
     pub fn delivery_active_count(&self) -> DbResult<i64> {
         self.with_conn(|conn| {
             Ok(conn.query_row(
-                "SELECT COUNT(*) FROM cafe_deliveries WHERE status IN ('cooking', 'on_way')",
+                "SELECT (SELECT COUNT(*) FROM cafe_deliveries WHERE status IN ('cooking', 'on_way'))
+                      + (SELECT COUNT(*) FROM cafe_remote_deliveries WHERE status IN ('cooking', 'on_way'))",
                 [],
                 |r| r.get(0),
             )?)
@@ -533,19 +741,29 @@ impl Database {
     }
 
     /// Open deliveries (any day, oldest first) followed by today's finished ones (newest first), at most `limit`.
+    /// Includes the deliveries sold on other kassas of the shop (`remote = true`, mirrored from their pulled sales).
     pub fn delivery_rows(&self, limit: i64) -> DbResult<Vec<DeliveryRow>> {
         let today = super::orders::order_day_of(&now_iso());
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT d.sale_id, COALESCE(o.order_no, 0), COALESCE(o.order_day, ''), d.created_at, d.phone, d.address,
-                        d.landmark, d.note, d.fee_uzs, d.payment, d.status, d.courier, COALESCE(s.total_uzs, 0)
-                 FROM cafe_deliveries d
-                 LEFT JOIN cafe_orders o ON o.sale_id = d.sale_id
-                 LEFT JOIN sales s ON s.id = d.sale_id
-                 WHERE d.status IN ('cooking', 'on_way') OR o.order_day = ?1
-                 ORDER BY CASE WHEN d.status IN ('cooking', 'on_way') THEN 0 ELSE 1 END,
-                          CASE WHEN d.status IN ('cooking', 'on_way') THEN d.created_at END ASC,
-                          d.created_at DESC
+                "SELECT * FROM (
+                    SELECT d.sale_id, COALESCE(o.order_no, 0), COALESCE(o.order_day, ''), d.created_at AS created_at,
+                           d.phone, d.address, d.landmark, d.note, d.fee_uzs, d.payment, d.status AS status, d.courier,
+                           COALESCE(s.total_uzs, 0), 0 AS remote
+                    FROM cafe_deliveries d
+                    LEFT JOIN cafe_orders o ON o.sale_id = d.sale_id
+                    LEFT JOIN sales s ON s.id = d.sale_id
+                    WHERE d.status IN ('cooking', 'on_way') OR o.order_day = ?1
+                    UNION ALL
+                    SELECT r.sale_id, r.order_no, r.order_day, r.created_at, r.phone, r.address, r.landmark, r.note,
+                           r.fee_uzs, r.payment, r.status, r.courier, r.total_uzs, 1 AS remote
+                    FROM cafe_remote_deliveries r
+                    WHERE (r.status IN ('cooking', 'on_way') OR r.order_day = ?1)
+                          AND r.sale_id NOT IN (SELECT sale_id FROM cafe_deliveries)
+                 ) AS x
+                 ORDER BY CASE WHEN x.status IN ('cooking', 'on_way') THEN 0 ELSE 1 END,
+                          CASE WHEN x.status IN ('cooking', 'on_way') THEN x.created_at END ASC,
+                          x.created_at DESC
                  LIMIT ?2",
             )?;
             let rows = stmt
@@ -566,6 +784,7 @@ impl Database {
                         status: r.get(10)?,
                         courier: r.get(11)?,
                         total_uzs: r.get(12)?,
+                        remote: r.get::<_, i64>(13)? != 0,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -577,35 +796,26 @@ impl Database {
     /// a missing courier or an unknown order.
     pub fn delivery_set_status(&self, sale_id: &str, status: &str, courier: &str) -> DbResult<()> {
         let courier = clip(courier, MAX_COURIER_CHARS);
-        let now = now_iso();
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
-            let cur: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT status, courier FROM cafe_deliveries WHERE sale_id = ?1",
-                    params![sale_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((from, old_courier)) = cur else {
+            let Some((table, cur)) = find_row(&tx, sale_id)? else {
                 return Err(DbError::NotFound("Yetkazma topilmadi".into()));
             };
-            if !transition_ok(&from, status) {
-                return Err(DbError::Validation(match from.as_str() {
+            let from = cur.status.as_str();
+            if !transition_ok(from, status) {
+                return Err(DbError::Validation(match from {
                     ST_DELIVERED => "Bu buyurtma allaqachon yetkazilgan".to_string(),
                     ST_CANCELLED => "Bu buyurtma bekor qilingan".to_string(),
                     _ if status == ST_DELIVERED => "Avval kuryerni tanlang (Yo'lda)".to_string(),
-                    _ => format!("Holatni o'zgartirib bo'lmaydi: {} -> {}", status_label(&from), status_label(status)),
+                    _ => format!("Holatni o'zgartirib bo'lmaydi: {} -> {}", status_label(from), status_label(status)),
                 }));
             }
-            let next_courier = if status == ST_ON_WAY { courier } else { old_courier };
+            let next_courier = if status == ST_ON_WAY { courier } else { cur.courier.clone() };
             if next_courier.is_empty() {
                 return Err(DbError::Validation("Kuryerni tanlang".into()));
             }
-            tx.execute(
-                "UPDATE cafe_deliveries SET status = ?2, courier = ?3, updated_at = ?4 WHERE sale_id = ?1",
-                params![sale_id, status, next_courier, now],
-            )?;
+            // Same transaction: the change and its `cafe_delivery_status` event (other kassas + server).
+            write_status_tx(&tx, table, &cur, status, &next_courier)?;
             tx.commit()?;
             Ok(())
         })
