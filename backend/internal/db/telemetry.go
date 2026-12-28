@@ -182,6 +182,7 @@ func (s *Store) ListDeviceCommands(ctx context.Context, deviceID string, limit i
 
 // CleanupTelemetry implements TelemetryStore (every shop).
 func (s *Store) CleanupTelemetry(ctx context.Context) (int64, error) {
+	ctx = WithRLSBypass(ctx) // RLS: janitor over every shop
 	var n int64
 	err := s.pool.QueryRow(ctx, `SELECT cleanup_device_telemetry()`).Scan(&n)
 	return n, err

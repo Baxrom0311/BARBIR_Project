@@ -54,8 +54,18 @@ type Restorer interface {
 	Snapshot(ctx context.Context, section string, kassaNo int, cursor string, limit int) (*SnapshotPage, error)
 }
 
-// Pool exposes the connection pool to the backup / restore tooling.
-func (s *Store) Pool() *pgxpool.Pool { return s.pool.Pool }
+// Pool exposes the cross-shop platform pool (app.rls_bypass = 'on' on every session) to the backup / restore
+// tooling, the vendor alert engine, metrics and janitors. Code that serves one shop goes through the Store
+// methods instead (their calls set app.shop_id).
+func (s *Store) Pool() *pgxpool.Pool {
+	if s.platform != nil {
+		return s.platform
+	}
+	return s.pool.Pool
+}
+
+// AppPool exposes the request pool itself (pool statistics for /metrics). Never query through it directly.
+func (s *Store) AppPool() *pgxpool.Pool { return s.pool.Pool }
 
 type snapCursor struct {
 	O  int    `json:"o"`

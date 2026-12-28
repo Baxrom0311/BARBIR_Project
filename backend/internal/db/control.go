@@ -116,6 +116,7 @@ func (c *batchCounter) queue(stat *int64, sql string, args ...any) {
 // transaction. When auditActor is not empty and a tenant or license row changed, one admin_audit_log entry
 // records the counts (never keys or fingerprints).
 func (s *Store) ImportLicenseRegistry(ctx context.Context, snap license.Snapshot, auditActor string) (LicenseImportStats, error) {
+	ctx = WithRLSBypass(ctx) // RLS: vendor control plane
 	var st LicenseImportStats
 	var c batchCounter
 	shopIDs := make([]string, 0, len(snap.Licenses)+len(snap.Trials))
@@ -236,6 +237,7 @@ func queueDevices(c *batchCounter, stat *int64, licenseID string, devs []deviceR
 
 // AppendAdminAudit adds one entry to the append-only admin audit log. tenantID may be empty (global action).
 func (s *Store) AppendAdminAudit(ctx context.Context, actor, action, tenantID string, details any) error {
+	ctx = WithRLSBypass(ctx) // RLS: vendor audit trail
 	return appendAdminAudit(ctx, s.pool, actor, action, tenantID, details)
 }
 

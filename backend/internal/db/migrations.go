@@ -61,6 +61,7 @@ var schemaMigrations = []migration{
 	{"037", "billing", billingSQL},
 	{"038", "clothing_modules", clothingModulesSQL},
 	{"039", "wholesale", wholesaleSQL},
+	{"040", "rls_lifecycle", rlsLifecycleSQL},
 }
 
 // migrationLockKey is the session advisory lock that serializes migrations across server instances.
@@ -90,7 +91,9 @@ func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 
 	// Migrations may rewrite big tables: lift the pool's statement / idle-in-transaction timeouts for this
 	// dedicated session only (it is closed afterwards, so the setting never reaches the pool).
-	if _, err := conn.Exec(ctx, `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0`); err != nil {
+	// app.rls_bypass: migrations backfill and rewrite rows of every shop, also once FORCE ROW LEVEL SECURITY
+	// makes the owning role subject to the shop_isolation policies (migration 040).
+	if _, err := conn.Exec(ctx, `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0; SET app.rls_bypass = 'on'`); err != nil {
 		return fmt.Errorf("migration session timeouts: %w", err)
 	}
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {

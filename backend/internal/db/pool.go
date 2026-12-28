@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -30,7 +31,24 @@ type PoolOptions struct {
 	StatementTimeout time.Duration
 	// MaxConns caps the pool (default 25).
 	MaxConns int32
+	// RLSContext makes every shop-scoped Store call run in a short transaction that first sets app.shop_id
+	// (or app.rls_bypass) with set_config(..., true), so the RLS policies of migration 040 see the caller's
+	// shop (DB_RLS_CONTEXT=true; always on with RLSForce). Off: statements run exactly as before.
+	RLSContext bool
+	// SetRLSForce makes Connect manage the FORCE flag of every shop table (the server: always): FORCE ROW
+	// LEVEL SECURITY when RLSForce (DB_RLS_FORCE=true), NO FORCE otherwise, so the owning role keeps
+	// bypassing the policies (the default: production unchanged). Without it the flags stay as found.
+	SetRLSForce bool
+	RLSForce    bool
+	// SkipMigrations connects without applying migrations, the tenant backfill or the RLS mode: for a role
+	// that owns nothing (the CI RLS job's non-owner role; a future baribiz_app DSN).
+	SkipMigrations bool
+	// PlatformURL is an optional separate DSN for the platform pool (Store.Pool: backups, alerts engine,
+	// metrics, tenant purge), e.g. a BYPASSRLS role (DB_PLATFORM_URL). Empty: the main DSN.
+	PlatformURL string
 }
+
+func (o PoolOptions) rlsContext() bool { return o.RLSContext || o.RLSForce }
 
 func (o PoolOptions) queryTimeout() time.Duration {
 	switch {
@@ -82,9 +100,36 @@ func applyPoolOptions(cfg *pgxpool.Config, o PoolOptions) {
 // timedPool is the Store's view of the pool: every call gets a deadline of at most timeout (the caller's own
 // deadline wins when it is earlier), so no request path can hang on PostgreSQL. Rows / Row / BatchResults
 // release their deadline when they are closed or scanned. Transactions get the same per-statement bound.
+//
+// With rls set, every call whose context carries a shop (WithShop) or the platform bypass (WithRLSBypass) runs
+// inside its own short transaction that starts with set_config('app.shop_id' | 'app.rls_bypass', ..., true).
+// The setting is transaction-local: it ends with COMMIT / ROLLBACK, so it can never leak to the next user of
+// the pooled connection. Unscoped calls run as plain statements (and see no shop rows once RLS is enforced).
 type timedPool struct {
 	*pgxpool.Pool
 	timeout time.Duration
+	rls     bool
+}
+
+// scope returns the RLS setting a call with ctx needs (ok=false: run the statement as is).
+func (p *timedPool) scope(ctx context.Context) (name, value string, ok bool) {
+	if !p.rls {
+		return "", "", false
+	}
+	return rlsSetting(ctx)
+}
+
+// beginScoped opens the per-call transaction and applies the RLS setting.
+func (p *timedPool) beginScoped(ctx context.Context, name, value string) (pgx.Tx, error) {
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, setLocalSQL, name, value); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
 }
 
 func noCancel() {}
@@ -99,27 +144,73 @@ func boundCtx(ctx context.Context, d time.Duration) (context.Context, context.Ca
 func (p *timedPool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	ctx, cancel := boundCtx(ctx, p.timeout)
 	defer cancel()
-	return p.Pool.Exec(ctx, sql, args...)
+	name, value, scoped := p.scope(ctx)
+	if !scoped {
+		return p.Pool.Exec(ctx, sql, args...)
+	}
+	tx, err := p.beginScoped(ctx, name, value)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	tag, err := tx.Exec(ctx, sql, args...)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return tag, err
+	}
+	return tag, tx.Commit(ctx)
 }
 
 func (p *timedPool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	ctx, cancel := boundCtx(ctx, p.timeout)
-	rows, err := p.Pool.Query(ctx, sql, args...)
+	name, value, scoped := p.scope(ctx)
+	if !scoped {
+		rows, err := p.Pool.Query(ctx, sql, args...)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		return &timedRows{Rows: rows, cancel: cancel}, nil
+	}
+	tx, err := p.beginScoped(ctx, name, value)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	return &timedRows{Rows: rows, cancel: cancel}, nil
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		cancel()
+		return nil, err
+	}
+	return &txRows{Rows: rows, tx: tx, ctx: ctx, cancel: cancel}, nil
 }
 
 func (p *timedPool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	ctx, cancel := boundCtx(ctx, p.timeout)
-	return &timedRow{row: p.Pool.QueryRow(ctx, sql, args...), cancel: cancel}
+	name, value, scoped := p.scope(ctx)
+	if !scoped {
+		return &timedRow{row: p.Pool.QueryRow(ctx, sql, args...), cancel: cancel}
+	}
+	tx, err := p.beginScoped(ctx, name, value)
+	if err != nil {
+		cancel()
+		return errRow{err: err}
+	}
+	return &txRow{row: tx.QueryRow(ctx, sql, args...), tx: tx, ctx: ctx, cancel: cancel}
 }
 
 func (p *timedPool) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	ctx, cancel := boundCtx(ctx, p.timeout)
-	return &timedBatch{BatchResults: p.Pool.SendBatch(ctx, b), cancel: cancel}
+	name, value, scoped := p.scope(ctx)
+	if !scoped {
+		return &timedBatch{BatchResults: p.Pool.SendBatch(ctx, b), cancel: cancel}
+	}
+	tx, err := p.beginScoped(ctx, name, value)
+	if err != nil {
+		cancel()
+		return errBatch{err: err}
+	}
+	return &txBatch{BatchResults: tx.SendBatch(ctx, b), tx: tx, ctx: ctx, cancel: cancel}
 }
 
 func (p *timedPool) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -128,6 +219,17 @@ func (p *timedPool) Begin(ctx context.Context) (pgx.Tx, error) {
 	cancel()
 	if err != nil {
 		return nil, err
+	}
+	if name, value, scoped := p.scope(ctx); scoped {
+		sctx, scancel := boundCtx(ctx, p.timeout)
+		_, err := tx.Exec(sctx, setLocalSQL, name, value)
+		scancel()
+		if err != nil {
+			rctx, rcancel := boundCtx(context.WithoutCancel(ctx), p.timeout)
+			_ = tx.Rollback(rctx)
+			rcancel()
+			return nil, err
+		}
 	}
 	return &timedTx{Tx: tx, timeout: p.timeout}, nil
 }
@@ -232,3 +334,102 @@ func (b *timedBatch) Close() error {
 	defer b.cancel()
 	return b.BatchResults.Close()
 }
+
+// txRows are the rows of a scoped Query: the per-call transaction ends (COMMIT, or ROLLBACK after an error)
+// once the result set is exhausted or closed.
+type txRows struct {
+	pgx.Rows
+	tx     pgx.Tx
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   bool
+	err    error
+}
+
+func (r *txRows) Next() bool {
+	if r.Rows.Next() {
+		return true
+	}
+	r.finish()
+	return false
+}
+
+func (r *txRows) Close() { r.finish() }
+
+func (r *txRows) Err() error {
+	if err := r.Rows.Err(); err != nil {
+		return err
+	}
+	return r.err
+}
+
+func (r *txRows) finish() {
+	if r.done {
+		return
+	}
+	r.done = true
+	r.Rows.Close()
+	if r.Rows.Err() != nil {
+		_ = r.tx.Rollback(r.ctx)
+	} else if err := r.tx.Commit(r.ctx); err != nil {
+		r.err = err
+	}
+	r.cancel()
+}
+
+// txRow is the row of a scoped QueryRow: Scan, then COMMIT (a write with RETURNING is only done once the
+// commit succeeded, so its error is returned).
+type txRow struct {
+	row    pgx.Row
+	tx     pgx.Tx
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (r *txRow) Scan(dest ...any) error {
+	defer r.cancel()
+	err := r.row.Scan(dest...)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		_ = r.tx.Rollback(r.ctx)
+		return err
+	}
+	if cerr := r.tx.Commit(r.ctx); cerr != nil {
+		return cerr
+	}
+	return err
+}
+
+// errRow is a QueryRow that failed before the statement ran.
+type errRow struct{ err error }
+
+func (r errRow) Scan(...any) error { return r.err }
+
+// txBatch is a scoped SendBatch: Close ends the per-call transaction.
+type txBatch struct {
+	pgx.BatchResults
+	tx     pgx.Tx
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   bool
+}
+
+func (b *txBatch) Close() error {
+	if b.done {
+		return nil
+	}
+	b.done = true
+	defer b.cancel()
+	if err := b.BatchResults.Close(); err != nil {
+		_ = b.tx.Rollback(b.ctx)
+		return err
+	}
+	return b.tx.Commit(b.ctx)
+}
+
+// errBatch is a SendBatch that failed before any statement ran.
+type errBatch struct{ err error }
+
+func (b errBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, b.err }
+func (b errBatch) Query() (pgx.Rows, error)         { return nil, b.err }
+func (b errBatch) QueryRow() pgx.Row                { return errRow{err: b.err} }
+func (b errBatch) Close() error                     { return b.err }

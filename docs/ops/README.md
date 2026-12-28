@@ -254,3 +254,28 @@ suite before going live. Admin API (`LICENSE_ADMIN_TOKEN`, every change in `admi
 `GET /api/v1/admin/billing/subscriptions`, `GET /api/v1/admin/billing/invoices`,
 `POST /api/v1/admin/billing/invoices/{id}/mark-paid`, `POST /api/v1/admin/billing/shops/{shop}/invoices|trial|plan`.
 `billing_events` is the append-only billing trail. Public offer draft: `docs/legal/oferta-billing-draft.md`.
+
+## Row-Level Security and data lifecycle (migration 040, env)
+
+Migration 040 puts the `shop_isolation` policy on every table with a `shop_id` column and ENABLEs RLS, but the
+server's own (owning) role keeps bypassing it until `DB_RLS_FORCE=true`. The rollout steps are in
+[RLS-ROLLOUT.md](./RLS-ROLLOUT.md). Nothing changes on deploy with the defaults below.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DB_RLS_CONTEXT` | off | `true`: every shop-scoped query runs in a short transaction that first sets `app.shop_id` (`set_config(..., true)`, transaction-local). Use it on staging/production first to measure the extra round trips before forcing. Switched on automatically when `DB_RLS_FORCE=true` or when the database already enforces RLS on the connecting role. |
+| `DB_RLS_FORCE` | off | `true`: at every start the server runs `ALTER TABLE ... FORCE ROW LEVEL SECURITY` on all shop tables; otherwise `NO FORCE` (so flipping the flag back really turns enforcement off). Has no effect for a superuser or `BYPASSRLS` role (logged as a warning). |
+| `DB_PLATFORM_URL` | `DATABASE_URL` | Optional separate DSN for the small cross-shop pool (tenant backup/export, vendor alerts, metrics, janitors). Its sessions always set `app.rls_bypass = 'on'`. |
+| `EXPORT_DIR` | empty (off) | Export store: owner export ZIPs (`shops/<shop>/<id>.zip`, kept 7 days) and the sync_log archive (`sync_log_archive/<shop>/<first>-<last>.ndjson.gz`). Directories 0700, files 0600. Empty disables owner exports (503 `export_disabled`) and sync_log retention. Copy it off the machine like `TENANT_BACKUP_DIR`. |
+| `EXPORT_SIGNING_KEY` | random per start | HMAC key for the 15-minute download links. Set it (32+ random characters) when several instances serve the API or links must survive a restart. Never commit it. |
+| `SYNC_LOG_RETENTION_DAYS` | `0` (keep forever) | > 0 starts the janitor (every 6 h): sync_log rows older than this are written to `EXPORT_DIR` (gzip NDJSON, fsynced) and only then deleted, never above the lowest pull cursor of the shop's kassas (`devices.pull_cursor`, recorded by `/sync/pull`). Values below 30 are raised to 30. **Caution:** a brand-new desktop kassa still bootstraps by replaying sync_log from cursor 0, so with retention on it only receives the remaining history. Keep it at 0 until desktop bootstraps from `/restore/snapshot`. |
+
+Owner export: `POST /api/v1/web/shops/{shop_id}/export` (website cookie) starts a job; `GET .../export/{id}` shows its
+state and a signed `download_url`. The ZIP holds the full NDJSON export (restorable with `tenantrestore`), plus
+`json/` and `csv/` per table.
+
+Tenant deletion (admin token): `POST /api/v1/admin/tenants/{shop}/deletion` (status `churned`, 30-day window),
+`DELETE` on the same path cancels, `POST /api/v1/admin/tenants/{shop}/purge` with `{"confirm":"<shop>"}` deletes every
+row of the shop after the window (one transaction) plus its export files and sync_log archive, and leaves the
+`tenants` row with `purged_at`. Every step is in `admin_audit_log`. Before purging, revoke the shop's licenses so
+legacy `bz1` tokens cannot push data back; copies inside backups disappear with the backup retention.

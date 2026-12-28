@@ -50,6 +50,7 @@ type WebStore interface {
 }
 
 func (s *Store) CreateWebSession(ctx context.Context, ws WebSession, tokenHash []byte) (WebSession, error) {
+	ctx = WithRLSBypass(ctx) // RLS: website sessions belong to an account, not a shop
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return WebSession{}, err
@@ -76,6 +77,7 @@ func (s *Store) CreateWebSession(ctx context.Context, ws WebSession, tokenHash [
 }
 
 func (s *Store) LookupWebSession(ctx context.Context, tokenHash []byte) (WebSession, []byte, error) {
+	ctx = WithRLSBypass(ctx) // RLS: website sessions belong to an account, not a shop
 	var ws WebSession
 	var hash []byte
 	err := s.pool.QueryRow(ctx, `
@@ -90,6 +92,7 @@ func (s *Store) LookupWebSession(ctx context.Context, tokenHash []byte) (WebSess
 }
 
 func (s *Store) ExtendWebSession(ctx context.Context, id string, lastSeen, expiresAt time.Time) error {
+	ctx = WithRLSBypass(ctx) // RLS: website sessions belong to an account, not a shop
 	if !isUUID(id) {
 		return nil
 	}
@@ -99,6 +102,7 @@ func (s *Store) ExtendWebSession(ctx context.Context, id string, lastSeen, expir
 }
 
 func (s *Store) ListWebSessions(ctx context.Context, accountID string, now time.Time) ([]WebSession, error) {
+	ctx = WithRLSBypass(ctx) // RLS: website sessions belong to an account, not a shop
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, account_id::text, created_at, last_seen, expires_at, ip_masked, ua_short
 		FROM web_sessions WHERE account_id = $1::uuid AND revoked_at IS NULL AND expires_at > $2
@@ -119,6 +123,7 @@ func (s *Store) ListWebSessions(ctx context.Context, accountID string, now time.
 }
 
 func (s *Store) RevokeWebSession(ctx context.Context, accountID, id string, now time.Time) (bool, error) {
+	ctx = WithRLSBypass(ctx) // RLS: website sessions belong to an account, not a shop
 	if !isUUID(id) {
 		return false, nil
 	}
@@ -131,6 +136,7 @@ func (s *Store) RevokeWebSession(ctx context.Context, accountID, id string, now 
 }
 
 func (s *Store) PurgeWebSessions(ctx context.Context, cutoff time.Time) (int, error) {
+	ctx = WithRLSBypass(ctx) // RLS: website sessions belong to an account, not a shop
 	tag, err := s.pool.Exec(ctx, `DELETE FROM web_sessions WHERE expires_at < $1 OR revoked_at < $1`, cutoff)
 	if err != nil {
 		return 0, err
@@ -139,6 +145,7 @@ func (s *Store) PurgeWebSessions(ctx context.Context, cutoff time.Time) (int, er
 }
 
 func (s *Store) ShopDeviceCount(ctx context.Context, shopID string) (int, error) {
+	ctx = WithShop(ctx, shopID) // RLS: scoped to the shop named explicitly
 	const sql = `
 		SELECT COUNT(*) FROM (
 			SELECT device_id FROM device_sessions WHERE shop_id = $1 AND revoked_at IS NULL
@@ -151,6 +158,7 @@ func (s *Store) ShopDeviceCount(ctx context.Context, shopID string) (int, error)
 }
 
 func (s *Store) CountAccountShopsSince(ctx context.Context, accountID string, since time.Time) (int, error) {
+	ctx = WithRLSBypass(ctx) // RLS: website sessions belong to an account, not a shop
 	var n int
 	err := s.pool.QueryRow(ctx, `
 		SELECT COUNT(*) FROM account_shops WHERE account_id = $1::uuid AND linked_at > $2

@@ -41,6 +41,40 @@ jobs:
       # -p 1: the PostgreSQL tests of different packages share one database and TRUNCATE common tables.
       - run: go test -p 1 ./...
 
+  backend-rls:
+    # Row-Level Security proof (migration 040, docs/ops/RLS-ROLLOUT.md): the schema is migrated by the owner with
+    # FORCE ROW LEVEL SECURITY (DB_RLS_FORCE=true) and the tests run the API as a NON-owner role created in test
+    # setup (db.PrepareAppRole), so the policies, not only the WHERE shop_id filters, keep shops apart.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: baribr
+          POSTGRES_PASSWORD: baribr
+          POSTGRES_DB: baribr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U baribr -d baribr_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BARIBR_TEST_DATABASE_URL: postgres://baribr:baribr@localhost:5432/baribr_test?sslmode=disable
+      BARIBR_TEST_RLS: "1"
+      DB_RLS_FORCE: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - run: go test -p 1 -count=1 -v -run 'RLS|Isolation|SyncLogRetention|TenantPurge' ./internal/db/ ./internal/handlers/
+
   desktop:
     # Windows is the real target platform (winspool printer, registry fingerprint).
     runs-on: windows-latest

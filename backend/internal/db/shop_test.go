@@ -94,6 +94,10 @@ func TestStoreFailsClosedWithoutShop(t *testing.T) {
 	_, got["TakeDeviceCommands"] = s.TakeDeviceCommands(ctx, "d")
 	got["CompleteDiagnostics"] = s.CompleteDiagnostics(ctx, "d", "c", []byte(`{}`))
 	_, got["ListDeviceCommands"] = s.ListDeviceCommands(ctx, "d", 5)
+	_, got["CreateShopExport"] = s.CreateShopExport(ctx, "acc", now)
+	_, got["GetShopExport"] = s.GetShopExport(ctx, "00000000-0000-0000-0000-000000000000")
+	got["SetShopExportRunning"] = s.SetShopExportRunning(ctx, "id")
+	got["FinishShopExport"] = s.FinishShopExport(ctx, "id", true, "f", 1, 1, "", now)
 	for name, err := range got {
 		if !errors.Is(err, ErrShopContextMissing) {
 			t.Errorf("%s without shop: %v, want ErrShopContextMissing", name, err)
@@ -155,5 +159,26 @@ func TestTimedPoolBoundsContext(t *testing.T) {
 	plain := context.Background()
 	if c, _ := boundCtx(plain, 0); c != plain {
 		t.Fatal("a zero timeout must not wrap the context")
+	}
+}
+
+// The RLS setting of one call: the explicit bypass wins over a shop, no shop and no bypass = unscoped.
+func TestRLSSetting(t *testing.T) {
+	ctx := context.Background()
+	if _, _, ok := rlsSetting(ctx); ok {
+		t.Error("unscoped context must not set anything")
+	}
+	if n, v, ok := rlsSetting(WithShop(ctx, "s1")); !ok || n != "app.shop_id" || v != "s1" {
+		t.Errorf("shop: %s=%s %v", n, v, ok)
+	}
+	if n, v, ok := rlsSetting(WithRLSBypass(WithShop(ctx, "s1"))); !ok || n != "app.rls_bypass" || v != "on" {
+		t.Errorf("bypass: %s=%s %v", n, v, ok)
+	}
+	p := &timedPool{}
+	if _, _, ok := p.scope(WithShop(ctx, "s1")); ok {
+		t.Error("a pool without the RLS context must run statements as is")
+	}
+	if !(PoolOptions{RLSForce: true}).rlsContext() || (PoolOptions{}).rlsContext() {
+		t.Error("RLSForce implies the per-call context; the default is off")
 	}
 }

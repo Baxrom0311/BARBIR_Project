@@ -131,6 +131,7 @@ func NormalizeAdminEmail(raw string) string {
 }
 
 func (s *Store) CreateAdminUser(ctx context.Context, u AdminUser) (AdminUser, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	email := NormalizeAdminEmail(u.Email)
 	if email == "" || AdminRoleRank(u.Role) == 0 || u.PasswordHash == "" {
 		return AdminUser{}, fmt.Errorf("create admin: invalid email, role or password hash")
@@ -146,6 +147,7 @@ func (s *Store) CreateAdminUser(ctx context.Context, u AdminUser) (AdminUser, er
 }
 
 func (s *Store) AdminUserByEmail(ctx context.Context, email string) (AdminUser, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	e := NormalizeAdminEmail(email)
 	if e == "" {
 		return AdminUser{}, ErrAdminNotFound
@@ -154,6 +156,7 @@ func (s *Store) AdminUserByEmail(ctx context.Context, email string) (AdminUser, 
 }
 
 func (s *Store) AdminUserByID(ctx context.Context, id string) (AdminUser, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(id) {
 		return AdminUser{}, ErrAdminNotFound
 	}
@@ -161,6 +164,7 @@ func (s *Store) AdminUserByID(ctx context.Context, id string) (AdminUser, error)
 }
 
 func (s *Store) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	rows, err := s.pool.Query(ctx, `SELECT `+adminUserCols+` FROM admin_users ORDER BY disabled, created_at, email`)
 	if err != nil {
 		return nil, err
@@ -180,6 +184,7 @@ func (s *Store) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
 // UpdateAdminUser applies upd in one transaction with its audit entry. Disabling an admin (or resetting the
 // password) revokes all of their sessions. The last enabled owner can be neither demoted nor disabled.
 func (s *Store) UpdateAdminUser(ctx context.Context, id string, upd AdminUserUpdate, actor string, details map[string]any) (AdminUser, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(id) {
 		return AdminUser{}, ErrAdminNotFound
 	}
@@ -253,6 +258,7 @@ const adminLockKey int64 = 7461590291
 
 // SetAdminTOTPSecret stores a new (sealed) pending secret; TOTP stays off until EnableAdminTOTP.
 func (s *Store) SetAdminTOTPSecret(ctx context.Context, id, sealed string) error {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(id) {
 		return ErrAdminNotFound
 	}
@@ -265,6 +271,7 @@ func (s *Store) SetAdminTOTPSecret(ctx context.Context, id, sealed string) error
 
 // EnableAdminTOTP switches TOTP on after the first verified code (that step becomes the last used one).
 func (s *Store) EnableAdminTOTP(ctx context.Context, id string, step int64) error {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(id) {
 		return ErrAdminNotFound
 	}
@@ -277,6 +284,7 @@ func (s *Store) EnableAdminTOTP(ctx context.Context, id string, step int64) erro
 
 // UseAdminTOTPStep consumes a TOTP step: false when that step (or a newer one) was already used (replay).
 func (s *Store) UseAdminTOTPStep(ctx context.Context, id string, step int64) (bool, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(id) {
 		return false, ErrAdminNotFound
 	}
@@ -288,6 +296,7 @@ func (s *Store) UseAdminTOTPStep(ctx context.Context, id string, step int64) (bo
 }
 
 func (s *Store) TouchAdminLogin(ctx context.Context, id string, at time.Time) error {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(id) {
 		return nil
 	}
@@ -296,6 +305,7 @@ func (s *Store) TouchAdminLogin(ctx context.Context, id string, at time.Time) er
 }
 
 func (s *Store) CreateAdminSession(ctx context.Context, sess AdminSession, tokenHash []byte) (string, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(sess.AdminID) || len(tokenHash) != 32 {
 		return "", fmt.Errorf("create admin session: invalid admin id or token hash")
 	}
@@ -310,6 +320,7 @@ func (s *Store) CreateAdminSession(ctx context.Context, sess AdminSession, token
 // LookupAdminSession returns the session of a token hash with its admin (revoked / expired sessions are returned
 // too; the caller decides).
 func (s *Store) LookupAdminSession(ctx context.Context, tokenHash []byte) (AdminSession, AdminUser, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	var sess AdminSession
 	var u AdminUser
 	err := s.pool.QueryRow(ctx, `
@@ -328,6 +339,7 @@ func (s *Store) LookupAdminSession(ctx context.Context, tokenHash []byte) (Admin
 }
 
 func (s *Store) TouchAdminSession(ctx context.Context, id string, at time.Time) error {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(id) {
 		return nil
 	}
@@ -336,6 +348,7 @@ func (s *Store) TouchAdminSession(ctx context.Context, id string, at time.Time) 
 }
 
 func (s *Store) RevokeAdminSession(ctx context.Context, id string, at time.Time) error {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	if !isUUID(id) {
 		return nil
 	}
@@ -345,6 +358,7 @@ func (s *Store) RevokeAdminSession(ctx context.Context, id string, at time.Time)
 
 // CleanupAdminSessions deletes sessions that expired (or were revoked) before the given time.
 func (s *Store) CleanupAdminSessions(ctx context.Context, before time.Time) (int64, error) {
+	ctx = WithRLSBypass(ctx) // RLS: admin accounts / sessions / audit are platform data, not shop data
 	tag, err := s.pool.Exec(ctx, `DELETE FROM admin_sessions WHERE expires_at < $1 OR revoked_at < $1`, before)
 	if err != nil {
 		return 0, err
@@ -466,6 +480,7 @@ func likePattern(q string) string {
 }
 
 func (s *Store) ListTenants(ctx context.Context, f TenantFilter) ([]TenantRow, error) {
+	ctx = WithRLSBypass(ctx) // RLS: vendor admin panel, reads / changes any shop by design
 	limit := f.Limit
 	if limit <= 0 || limit > 5000 {
 		limit = 5000
@@ -488,6 +503,7 @@ func (s *Store) ListTenants(ctx context.Context, f TenantFilter) ([]TenantRow, e
 }
 
 func (s *Store) GetTenant(ctx context.Context, shopID string) (TenantRow, error) {
+	ctx = WithRLSBypass(ctx) // RLS: vendor admin panel, reads / changes any shop by design
 	if strings.TrimSpace(shopID) == "" {
 		return TenantRow{}, ErrTenantNotFound
 	}
@@ -504,6 +520,7 @@ func (s *Store) GetTenant(ctx context.Context, shopID string) (TenantRow, error)
 // UpdateTenant changes status / plan / notes of a known shop in one transaction with its audit entry. A shop
 // that has data but no tenants row yet gets one first. Returns the row before and after.
 func (s *Store) UpdateTenant(ctx context.Context, shopID string, upd TenantUpdate, actor string, details map[string]any) (TenantRow, TenantRow, error) {
+	ctx = WithRLSBypass(ctx) // RLS: vendor admin panel, reads / changes any shop by design
 	before, err := s.GetTenant(ctx, shopID)
 	if err != nil {
 		return TenantRow{}, TenantRow{}, err
@@ -577,6 +594,7 @@ type TenantLicense struct {
 }
 
 func (s *Store) TenantLicenses(ctx context.Context, shopID string) ([]TenantLicense, error) {
+	ctx = WithRLSBypass(ctx) // RLS: vendor admin panel, reads / changes any shop by design
 	rows, err := s.pool.Query(ctx, `
 		SELECT l.id, l.kind, COALESCE(l.plan_code, ''), l.status, l.starts_at, l.expires_at, l.device_limit,
 		       (SELECT COUNT(*) FROM license_devices ld WHERE ld.license_id = l.id), l.key_last4, l.notes, l.created_at
@@ -605,6 +623,7 @@ type SyncRejection struct {
 }
 
 func (s *Store) TenantSyncRejections(ctx context.Context, shopID string, limit int) ([]SyncRejection, error) {
+	ctx = WithRLSBypass(ctx) // RLS: vendor admin panel, reads / changes any shop by design
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -635,6 +654,7 @@ type Plan struct {
 }
 
 func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
+	ctx = WithRLSBypass(ctx) // RLS: vendor admin panel, reads / changes any shop by design
 	rows, err := s.pool.Query(ctx, `SELECT code, name, price_uzs, period_days FROM plans ORDER BY price_uzs, code`)
 	if err != nil {
 		return nil, err
@@ -673,6 +693,7 @@ type AuditFilter struct {
 }
 
 func (s *Store) ListAdminAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error) {
+	ctx = WithRLSBypass(ctx) // RLS: vendor admin panel, reads / changes any shop by design
 	limit := f.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 100

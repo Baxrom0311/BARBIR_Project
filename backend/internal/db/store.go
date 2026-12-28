@@ -127,6 +127,9 @@ var billingSQL string
 //go:embed migrations/039_wholesale.sql
 var wholesaleSQL string
 
+//go:embed migrations/040_rls_lifecycle.sql
+var rlsLifecycleSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -139,6 +142,9 @@ func todayRangeISO() (string, string) {
 
 type Store struct {
 	pool *timedPool
+	// platform is the cross-shop pool (Pool()): every connection runs with app.rls_bypass = 'on' at session
+	// level. Only platform code uses it (tenant backup / export / purge, vendor alerts, metrics, janitors).
+	platform *pgxpool.Pool
 }
 
 type SyncEffects struct {
@@ -183,18 +189,76 @@ func ConnectOpts(ctx context.Context, databaseURL string, opts PoolOptions) (*St
 		pool.Close()
 		return nil, fmt.Errorf("pgxpool.Ping: %w", err)
 	}
-	if err := applyMigrations(ctx, pool); err != nil {
+	if !opts.SkipMigrations {
+		if err := applyMigrations(ctx, pool); err != nil {
+			pool.Close()
+			return nil, err
+		}
+		rep, err := ApplyRLSMode(ctx, pool, opts.SetRLSForce, opts.RLSForce)
+		if err != nil {
+			pool.Close()
+			return nil, err
+		}
+		logRLSReport(rep)
+	}
+	// Set app.shop_id per call when asked to, or whenever the database enforces the policies on this role
+	// (FORCEd tables, or tables this role does not own): a tool connecting to a FORCEd database keeps working.
+	rlsOn := opts.rlsContext()
+	if !rlsOn {
+		applies, err := rlsApplies(ctx, pool)
+		if err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("rls: %w", err)
+		}
+		rlsOn = applies
+	}
+	platform, err := newPlatformPool(ctx, databaseURL, opts)
+	if err != nil {
 		pool.Close()
 		return nil, err
 	}
-	if err := backfillTenantState(ctx, pool); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("backfill tenant state: %w", err)
+	if !opts.SkipMigrations {
+		if err := backfillTenantState(ctx, platform); err != nil {
+			platform.Close()
+			pool.Close()
+			return nil, fmt.Errorf("backfill tenant state: %w", err)
+		}
 	}
-	return &Store{pool: &timedPool{Pool: pool, timeout: opts.queryTimeout()}}, nil
+	return &Store{pool: &timedPool{Pool: pool, timeout: opts.queryTimeout(), rls: rlsOn}, platform: platform}, nil
+}
+
+// platformMaxConns caps the cross-shop pool (background jobs and admin views only).
+const platformMaxConns = 5
+
+// newPlatformPool opens the small cross-shop pool: every session sets app.rls_bypass = 'on' once, right after
+// connecting, so platform code (which filters by shop itself, or deliberately reads all shops) keeps working
+// when RLS is enforced. PoolOptions.PlatformURL may point at a separate (e.g. BYPASSRLS) role.
+func newPlatformPool(ctx context.Context, databaseURL string, opts PoolOptions) (*pgxpool.Pool, error) {
+	u := databaseURL
+	if strings.TrimSpace(opts.PlatformURL) != "" {
+		u = opts.PlatformURL
+	}
+	cfg, err := pgxpool.ParseConfig(u)
+	if err != nil {
+		return nil, fmt.Errorf("platform pool: %w", err)
+	}
+	applyPoolOptions(cfg, PoolOptions{QueryTimeout: opts.QueryTimeout, StatementTimeout: opts.StatementTimeout, MaxConns: platformMaxConns})
+	cfg.MinConns = 0
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, `SELECT set_config('app.rls_bypass', 'on', false)`)
+		return err
+	}
+	p, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("platform pool: %w", err)
+	}
+	return p, nil
 }
 
 func (s *Store) Close() {
+	if s.platform != nil {
+		s.platform.Close()
+	}
 	if s.pool != nil {
 		s.pool.Close()
 	}
@@ -1427,6 +1491,14 @@ func (s *Store) PullEventsOpts(ctx context.Context, deviceID string, cursor int6
 	rows.Close()
 	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM sync_log WHERE shop_id = $1`, ShopFrom(ctx)).Scan(&out.LatestSeq); err != nil {
 		return nil, err
+	}
+	// sync_log retention (SYNC_LOG_RETENTION_DAYS): remember the cursor this device has applied, so the janitor
+	// never removes a row a kassa still has to pull. A no-op UPDATE while the cursor is unchanged; best effort.
+	if strings.TrimSpace(deviceID) != "" {
+		if _, err := s.pool.Exec(ctx, `UPDATE devices SET pull_cursor = $3, pull_cursor_at = NOW()
+			WHERE shop_id = $1 AND device_id = $2 AND pull_cursor IS DISTINCT FROM $3`, ShopFrom(ctx), deviceID, cursor); err != nil {
+			log.Printf("[sync] pull cursor of %s not recorded: %v", deviceID, err)
+		}
 	}
 	return out, nil
 }

@@ -46,6 +46,7 @@ func newQRCallID() (string, error) {
 
 // QRCallTarget (PostgreSQL).
 func (s *Store) QRCallTarget(ctx context.Context, token, ref string) (models.QRCallTarget, bool, error) {
+	ctx = WithRLSBypass(ctx) // RLS: public QR page: the shop comes from the unguessable menu token
 	var t models.QRCallTarget
 	if !models.ValidQRMenuToken(token) || !models.ValidQRTableRef(ref) {
 		return t, false, nil
@@ -107,6 +108,7 @@ func (s *Store) CreateQRCall(ctx context.Context, t models.QRCallTarget, kind, i
 	if !models.ValidQRCallKind(kind) || !models.ValidQRTableRef(models.QRTableRef(t.Token, t.Table.ID)) {
 		return false, errors.New("qr call: bad kind or table")
 	}
+	ctx = WithShop(ctx, t.ShopID) // RLS: written into the shop the menu token resolved to
 	id, err := newQRCallID()
 	if err != nil {
 		return false, err

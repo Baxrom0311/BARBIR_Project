@@ -91,6 +91,7 @@ func scanDeviceCode(row pgx.Row) (DeviceCode, error) {
 }
 
 func (s *Store) CreateDeviceCode(ctx context.Context, dc DeviceCode, deviceCodeHash []byte) (DeviceCode, error) {
+	ctx = WithRLSBypass(ctx) // RLS: device onboarding: the code is found before any shop is known
 	row := s.pool.QueryRow(ctx, `
 INSERT INTO device_codes (device_code_hash, user_code, device_id, device_name, kind, fingerprint_hash, ip_masked, created_at, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -105,10 +106,12 @@ RETURNING `+deviceCodeCols,
 }
 
 func (s *Store) DeviceCodeByHash(ctx context.Context, deviceCodeHash []byte) (DeviceCode, error) {
+	ctx = WithRLSBypass(ctx) // RLS: device onboarding: the code is found before any shop is known
 	return scanDeviceCode(s.pool.QueryRow(ctx, `SELECT `+deviceCodeCols+` FROM device_codes WHERE device_code_hash = $1`, deviceCodeHash))
 }
 
 func (s *Store) LiveDeviceCode(ctx context.Context, userCode string, now time.Time) (DeviceCode, error) {
+	ctx = WithRLSBypass(ctx) // RLS: device onboarding: the code is found before any shop is known
 	return scanDeviceCode(s.pool.QueryRow(ctx, `SELECT `+deviceCodeCols+` FROM device_codes
 		WHERE user_code = $1 AND status = 'pending' AND expires_at > $2`, userCode, now))
 }
@@ -128,6 +131,7 @@ func auditDeviceCode(ctx context.Context, tx pgx.Tx, actor, action, tenant strin
 }
 
 func (s *Store) ApproveDeviceCode(ctx context.Context, id string, d DeviceCodeDecision, now time.Time) (bool, error) {
+	ctx = WithRLSBypass(ctx) // RLS: device onboarding: the code is found before any shop is known
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -168,6 +172,7 @@ ON CONFLICT (id) DO UPDATE SET
 }
 
 func (s *Store) DenyDeviceCode(ctx context.Context, id, accountID, actor, ipMasked string, now time.Time) (bool, error) {
+	ctx = WithRLSBypass(ctx) // RLS: device onboarding: the code is found before any shop is known
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -193,6 +198,7 @@ RETURNING device_id`, id, accountID, now).Scan(&deviceID)
 }
 
 func (s *Store) ConsumeDeviceCode(ctx context.Context, id string, now time.Time) (bool, error) {
+	ctx = WithRLSBypass(ctx) // RLS: device onboarding: the code is found before any shop is known
 	tag, err := s.pool.Exec(ctx, `UPDATE device_codes SET status = 'consumed', consumed_at = $2
 		WHERE id = $1::uuid AND status = 'approved'`, id, now)
 	if err != nil {
@@ -202,12 +208,14 @@ func (s *Store) ConsumeDeviceCode(ctx context.Context, id string, now time.Time)
 }
 
 func (s *Store) UnconsumeDeviceCode(ctx context.Context, id string) error {
+	ctx = WithRLSBypass(ctx) // RLS: device onboarding: the code is found before any shop is known
 	_, err := s.pool.Exec(ctx, `UPDATE device_codes SET status = 'approved', consumed_at = NULL
 		WHERE id = $1::uuid AND status = 'consumed'`, id)
 	return err
 }
 
 func (s *Store) PurgeDeviceCodes(ctx context.Context, cutoff time.Time) (int, error) {
+	ctx = WithRLSBypass(ctx) // RLS: janitor over every shop
 	tag, err := s.pool.Exec(ctx, `DELETE FROM device_codes WHERE expires_at < $1`, cutoff)
 	if err != nil {
 		return 0, err

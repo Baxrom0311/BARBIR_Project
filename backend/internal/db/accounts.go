@@ -36,6 +36,7 @@ type AccountStore interface {
 }
 
 func (s *Store) FindAccountByPhone(ctx context.Context, phone string) (Account, error) {
+	ctx = WithRLSBypass(ctx) // RLS: global login lookup (before any shop is known)
 	var a Account
 	err := s.pool.QueryRow(ctx, `SELECT id::text, phone, password_hash FROM accounts WHERE phone = $1`, phone).
 		Scan(&a.ID, &a.Phone, &a.PasswordHash)
@@ -46,6 +47,7 @@ func (s *Store) FindAccountByPhone(ctx context.Context, phone string) (Account, 
 }
 
 func (s *Store) CreateAccount(ctx context.Context, phone, passwordHash string) (Account, error) {
+	ctx = WithRLSBypass(ctx) // RLS: global account bootstrap
 	a := Account{Phone: phone, PasswordHash: passwordHash}
 	err := s.pool.QueryRow(ctx, `INSERT INTO accounts (phone, password_hash) VALUES ($1, $2) RETURNING id::text`,
 		phone, passwordHash).Scan(&a.ID)
@@ -57,6 +59,7 @@ func (s *Store) CreateAccount(ctx context.Context, phone, passwordHash string) (
 }
 
 func (s *Store) LinkShop(ctx context.Context, accountID, shopID, storeName string) error {
+	ctx = WithRLSBypass(ctx) // RLS: account <-> shop link names the shop explicitly
 	_, err := s.pool.Exec(ctx, `
 INSERT INTO account_shops (account_id, shop_id, store_name) VALUES ($1::uuid, $2, $3)
 ON CONFLICT (account_id, shop_id) DO UPDATE
@@ -66,6 +69,7 @@ SET store_name = CASE WHEN EXCLUDED.store_name <> '' THEN EXCLUDED.store_name EL
 }
 
 func (s *Store) ListAccountShops(ctx context.Context, accountID string) ([]AccountShop, error) {
+	ctx = WithRLSBypass(ctx) // RLS: an account's shops, across shops by design
 	rows, err := s.pool.Query(ctx, `SELECT shop_id, store_name FROM account_shops WHERE account_id = $1::uuid ORDER BY linked_at, shop_id`, accountID)
 	if err != nil {
 		return nil, err
