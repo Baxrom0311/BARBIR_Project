@@ -31,6 +31,15 @@ pub(crate) const SETTING_TOKEN: &str = "license_token";
 pub(crate) const SETTING_GUARD: &str = "license_guard";
 pub(crate) const SETTING_KEY: &str = "license_key";
 
+/// Why a sale was refused. Only anti-piracy states block (see `LicenseState::allows_sales`): an expired
+/// subscription never does.
+pub(crate) const SALES_BLOCKED_MSG: &str =
+    "Bu kompyuter uchun litsenziya tasdiqlanmadi (internetga ulaning va soatni tekshiring). Savdo vaqtincha bloklangan.";
+
+/// A cloud feature (AI assistant, linking a new phone) refused because the subscription lapsed.
+pub(crate) const CLOUD_LIMITED_MSG: &str =
+    "Obuna muddati tugagan: bu bulut xizmati cheklangan. Savdo davom etadi.";
+
 static SALES_ALLOWED: AtomicBool = AtomicBool::new(true);
 
 /// Cheap process-wide gate re-checked at several independent points (UI callback and DB layer).

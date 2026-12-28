@@ -48,7 +48,11 @@ fn trial_counts_down_then_expires() {
     assert_eq!(evaluate(Some(&t), &pk, &f, 1000), LicenseState::Trial { days_left: 15 });
     assert_eq!(evaluate(Some(&t), &pk, &f, 1000 + 14 * DAY + 5), LicenseState::Trial { days_left: 1 });
     assert_eq!(evaluate(Some(&t), &pk, &f, 1000 + 15 * DAY), LicenseState::TrialExpired);
-    assert!(!evaluate(Some(&t), &pk, &f, 1000 + 16 * DAY).allows_sales());
+    // billing policy: an expired trial keeps selling; only cloud features stop
+    let after = evaluate(Some(&t), &pk, &f, 1000 + 16 * DAY);
+    assert!(after.allows_sales());
+    assert!(!after.allows_cloud());
+    assert!(after.is_lapsed());
 }
 
 #[test]
@@ -102,12 +106,50 @@ fn license_refresh_grace_and_expiry() {
     // offline past the refresh window: grace
     assert!(matches!(evaluate(Some(&t), &pk, &f, 8 * DAY), LicenseState::Grace { .. }));
     assert!(evaluate(Some(&t), &pk, &f, 8 * DAY).allows_sales());
-    // grace over without contacting the server: locked
+    // grace over without contacting the server: expired, but the kassa keeps selling (cloud features stop)
     assert!(matches!(evaluate(Some(&t), &pk, &f, 15 * DAY), LicenseState::Expired { .. }));
-    assert!(!evaluate(Some(&t), &pk, &f, 15 * DAY).allows_sales());
+    assert!(evaluate(Some(&t), &pk, &f, 15 * DAY).allows_sales());
+    assert!(!evaluate(Some(&t), &pk, &f, 15 * DAY).allows_cloud());
     // license end
     let ends = sign(&sk, &claims("license", &f, 0, 5 * DAY, 5 * DAY, 5 * DAY));
     assert!(matches!(evaluate(Some(&ends), &pk, &f, 6 * DAY), LicenseState::Expired { .. }));
+}
+
+/// Billing policy (docs/legal/oferta-billing-draft.md section 4): expiry never blocks selling; only the
+/// anti-piracy states do. This table is the single place that documents exactly what still blocks.
+#[test]
+fn only_anti_piracy_states_block_selling() {
+    let c = || "Do'kon".to_string();
+    let table: Vec<(LicenseState, bool, bool, bool)> = vec![
+        // state, sells, cloud, lapsed banner
+        (LicenseState::Trial { days_left: 3 }, true, true, false),
+        (LicenseState::Licensed { days_left: 90, customer: c() }, true, true, false),
+        (LicenseState::Grace { days_left: 2, customer: c() }, true, true, false),
+        (LicenseState::TrialExpired, true, false, true),
+        (LicenseState::Expired { customer: c() }, true, false, true),
+        // anti-piracy: never registered, forged / copied token, clock rolled back
+        (LicenseState::Unregistered, false, false, false),
+        (LicenseState::Invalid("other computer"), false, false, false),
+        (LicenseState::Invalid("bad signature"), false, false, false),
+        (LicenseState::ClockTampered, false, false, false),
+    ];
+    for (st, sells, cloud, lapsed) in table {
+        assert_eq!(st.allows_sales(), sells, "allows_sales {st:?}");
+        assert_eq!(st.allows_cloud(), cloud, "allows_cloud {st:?}");
+        assert_eq!(st.is_lapsed(), lapsed, "is_lapsed {st:?}");
+    }
+}
+
+/// A token copied to another computer stays invalid even after it expired (expiry must not become a way
+/// around the device binding).
+#[test]
+fn expired_token_on_another_computer_is_still_invalid() {
+    let (sk, pk) = keys(1);
+    let mine = fp("guid-1111", "bios-1111", "disk-1111");
+    let other = fp("guid-9999", "bios-9999", "disk-9999");
+    let t = sign(&sk, &claims("license", &mine, 0, 5 * DAY, 5 * DAY, 5 * DAY));
+    assert!(evaluate(Some(&t), &pk, &mine, 30 * DAY).allows_sales());
+    assert!(!evaluate(Some(&t), &pk, &other, 30 * DAY).allows_sales());
 }
 
 #[test]

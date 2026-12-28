@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -24,11 +25,35 @@ const (
 	// SectionLoyalty: the shop's loyalty ledger (cafe bonus / cashback), items shaped exactly like the loyalty_entry
 	// event payload. Empty for shops that never used loyalty; a kassa INSERT-OR-IGNOREs them (balances = SUM(delta)).
 	SectionLoyalty = "loyalty"
+
+	// The sections below exist so a new kassa can bootstrap from the snapshot instead of replaying sync_log from
+	// seq 0 (which SYNC_LOG_RETENTION_DAYS would make incomplete). Their items are the event payloads the kassa
+	// already applies from pull, plus "record" where one section carries several shapes.
+
+	// SectionStock: the current stock of every product ({record: product, id, stock_qty}) then of every clothing
+	// variant ({record: variant, id, product_id, stock_qty}). Pages may be large (MaxStockSnapshotLimit) so a whole
+	// shop normally fits one page: stock is only exact together with the page's log_seq (see SnapshotPage).
+	SectionStock = "stock"
+	// SectionVariants: product_variant_upsert payloads (clothing sizes / colours; stock_qty is ignored by kassas).
+	SectionVariants = "variants"
+	// SectionDiscountRules: discount_rule_upsert payloads (seasonal discounts).
+	SectionDiscountRules = "discount_rules"
+	// SectionPriceLists: price_list_upsert payloads (record: price_list), then product_price_upsert (record:
+	// product_price), then customer_price_list (record: customer_price_list).
+	SectionPriceLists = "price_lists"
+	// SectionModules: the business_modules payload (record: business_modules) and the cafe_features payload
+	// (record: cafe_features) of the shop, each at most once.
+	SectionModules = "modules"
+	// SectionStaff: staff_upsert payloads INCLUDING pin_hash, so a kassa served only to kassa devices (the
+	// handler refuses phones). This is exactly what the kassa already receives from sync pull.
+	SectionStaff = "staff"
 )
 
 const (
 	DefaultSnapshotLimit = 200
 	MaxSnapshotLimit     = 500
+	// MaxStockSnapshotLimit: the stock section rows are tiny, so one page holds a whole shop (see SectionStock).
+	MaxStockSnapshotLimit = 20000
 )
 
 var (
@@ -44,6 +69,11 @@ type SnapshotPage struct {
 	NextCursor string            `json:"next_cursor"`
 	More       bool              `json:"more"`
 	ServerTime string            `json:"server_time"`
+	// LogSeq is the shop's highest sync_log seq as seen by the SAME snapshot as Items (one REPEATABLE READ
+	// transaction; every sync_log writer holds the per-shop lock, so seqs commit in order). The page therefore
+	// reflects exactly the events with seq <= LogSeq: a kassa that bootstraps from it continues pulling with
+	// cursor = LogSeq without applying any event twice.
+	LogSeq int64 `json:"log_seq"`
 }
 
 // Restorer is implemented by the PostgreSQL store only (the single-shop JSON store keeps no structured
@@ -86,7 +116,7 @@ func decodeCursor(s string) (snapCursor, error) {
 		return snapCursor{}, ErrInvalidCursor
 	}
 	var c snapCursor
-	if err := json.Unmarshal(raw, &c); err != nil || c.O < 0 || c.O > 1 {
+	if err := json.Unmarshal(raw, &c); err != nil || c.O < 0 || c.O > 2 {
 		return snapCursor{}, ErrInvalidCursor
 	}
 	return c, nil
@@ -158,8 +188,8 @@ var snapshotSQL = map[string]string{
 		FROM shifts WHERE shop_id = $1 AND kassa_no = $2::int AND (0, id) > ($3::int, $4::text)
 		ORDER BY id LIMIT $5`,
 
-	// Cash operations of the kassa's shifts (the kassa of the shift decides). Staff is deliberately NOT a
-	// section: it carries PIN hashes and reaches the kassas through the sync pull (staff_upsert) only.
+	// Cash operations of the kassa's shifts (the kassa of the shift decides). Staff (PIN hashes) is its own
+	// kassa-only section (SectionStaff).
 	SectionCashOps: `
 		SELECT 0 AS ord, o.id, jsonb_build_object(
 			'id', o.id, 'shift_id', o.shift_id, 'kind', o.kind, 'amount_uzs', o.amount_uzs, 'reason', o.reason,
@@ -205,6 +235,66 @@ var snapshotSQL = map[string]string{
 		FROM loyalty_entries WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
 		ORDER BY id LIMIT $5`,
 
+	SectionStock: `
+		SELECT ord, id, j FROM (
+			SELECT 0 AS ord, id, jsonb_build_object('record', 'product', 'id', id, 'stock_qty', stock_qty)::text AS j
+			FROM products WHERE shop_id = $1 AND $2::int >= 0
+			UNION ALL
+			SELECT 1, id, jsonb_build_object('record', 'variant', 'id', id, 'product_id', product_id,
+				'stock_qty', stock_qty)::text
+			FROM product_variants WHERE shop_id = $1
+		) u WHERE (ord, id) > ($3::int, $4::text) ORDER BY ord, id LIMIT $5`,
+
+	SectionVariants: `
+		SELECT 0 AS ord, id, jsonb_build_object(
+			'id', id, 'product_id', product_id, 'size', size, 'color', color, 'sku', sku, 'barcode', barcode,
+			'sale_price', sale_price, 'stock_qty', stock_qty, 'is_active', is_active, 'created_at', created_at,
+			'updated_at', updated_at)::text
+		FROM product_variants WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
+		ORDER BY id LIMIT $5`,
+
+	SectionDiscountRules: `
+		SELECT 0 AS ord, id, jsonb_build_object(
+			'id', id, 'name', name, 'percent', percent, 'starts_on', starts_on, 'ends_on', ends_on, 'scope', scope,
+			'categories', categories, 'product_ids', product_ids, 'is_active', is_active, 'created_at', created_at,
+			'updated_at', updated_at)::text
+		FROM discount_rules WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
+		ORDER BY id LIMIT $5`,
+
+	SectionPriceLists: `
+		SELECT ord, id, j FROM (
+			SELECT 0 AS ord, id, jsonb_build_object('record', 'price_list', 'id', id, 'name', name,
+				'sort_order', sort_order, 'deleted', deleted, 'updated_at', updated_at)::text AS j
+			FROM price_lists WHERE shop_id = $1 AND $2::int >= 0
+			UNION ALL
+			SELECT 1, product_id || ':' || price_list_id, jsonb_build_object('record', 'product_price',
+				'product_id', product_id, 'price_list_id', price_list_id, 'price', price, 'tiers', tiers,
+				'updated_at', updated_at)::text
+			FROM product_prices WHERE shop_id = $1
+			UNION ALL
+			SELECT 2, customer_id, jsonb_build_object('record', 'customer_price_list', 'customer_id', customer_id,
+				'customer_name', customer_name, 'phone', phone, 'price_list_id', price_list_id,
+				'updated_at', updated_at)::text
+			FROM customer_price_lists WHERE shop_id = $1
+		) u WHERE (ord, id) > ($3::int, $4::text) ORDER BY ord, id LIMIT $5`,
+
+	SectionModules: `
+		SELECT ord, id, j FROM (
+			SELECT 0 AS ord, 'business_modules' AS id, jsonb_build_object('record', 'business_modules',
+				'business_type', business_type, 'modules', modules, 'updated_at', updated_at)::text AS j
+			FROM shop_modules WHERE shop_id = $1 AND $2::int >= 0
+			UNION ALL
+			SELECT 1, 'cafe_features', (features || jsonb_build_object('record', 'cafe_features'))::text
+			FROM shop_features WHERE shop_id = $1 AND jsonb_typeof(features) = 'object'
+		) u WHERE (ord, id) > ($3::int, $4::text) ORDER BY ord, id LIMIT $5`,
+
+	SectionStaff: `
+		SELECT 0 AS ord, id, jsonb_build_object(
+			'id', id, 'full_name', full_name, 'role', role, 'pin_hash', pin_hash, 'active', active,
+			'updated_at', updated_at, 'phone', phone, 'max_discount_pct', max_discount_pct)::text
+		FROM staff WHERE shop_id = $1 AND $2::int >= 0 AND (0, id) > ($3::int, $4::text)
+		ORDER BY id LIMIT $5`,
+
 	SectionSuppliers: `
 		SELECT ord, id, j FROM (
 			SELECT 0 AS ord, id, jsonb_build_object(
@@ -237,15 +327,36 @@ func (s *Store) Snapshot(ctx context.Context, section string, kassaNo int, curso
 	if limit < 1 {
 		limit = DefaultSnapshotLimit
 	}
-	if limit > MaxSnapshotLimit {
-		limit = MaxSnapshotLimit
+	maxLimit := MaxSnapshotLimit
+	if section == SectionStock {
+		maxLimit = MaxStockSnapshotLimit
 	}
-	rows, err := s.pool.Query(ctx, q, ShopFrom(ctx), kassaNo, cur.O, cur.ID, limit+1)
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	// One REPEATABLE READ snapshot for the rows AND log_seq (see SnapshotPage.LogSeq).
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("snapshot %s: %w", section, err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	page, err := snapshotPage(ctx, tx, q, section, kassaNo, cur, limit)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM sync_log WHERE shop_id = $1`, ShopFrom(ctx)).Scan(&page.LogSeq); err != nil {
+		return nil, fmt.Errorf("snapshot %s log_seq: %w", section, err)
+	}
+	return page, nil
+}
+
+func snapshotPage(ctx context.Context, tx pgx.Tx, q, section string, kassaNo int, cur snapCursor, limit int) (*SnapshotPage, error) {
+	rows, err := tx.Query(ctx, q, ShopFrom(ctx), kassaNo, cur.O, cur.ID, limit+1)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot %s: %w", section, err)
 	}
 	defer rows.Close()
-	page := &SnapshotPage{Section: section, Items: make([]json.RawMessage, 0, limit), ServerTime: utcNowISO()}
+	page := &SnapshotPage{Section: section, Items: make([]json.RawMessage, 0, min(limit, MaxSnapshotLimit)), ServerTime: utcNowISO()}
 	var lastOrd int
 	var lastID string
 	for rows.Next() {

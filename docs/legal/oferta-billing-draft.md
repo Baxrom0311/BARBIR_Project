@@ -77,9 +77,14 @@ boshlanadi. Bu vaqtda hamma narsa avvalgidek ishlaydi; kabinetda va kassada esla
 {{SAQLASH_MUDDATI}} davomida saqlanadi, so'ng sizga oldindan xabar berib o'chiriladi.
 [YURIST TEKSHIRSIN: shaxsiy ma'lumotlarni saqlash muddati, "Shaxsga doir ma'lumotlar to'g'risida"gi Qonun.]
 4.6. Litsenziya: kassa dasturining litsenziyasi to'langan davr oxiri + imtiyozli muddatgacha uzaytiriladi.
-[TEXNIK ESLATMA: kassa dasturining hozirgi versiyasi litsenziya muddati tugaganda savdoni cheklashi mumkin; bu
-bandga to'liq mos kelishi uchun kassa dasturi "muddati tugagan" holatda ham sotishni davom ettiradigan qilib
-yangilanishi kerak. Bu matn e'lon qilinishidan oldin shu o'zgarish chiqarilgan bo'lishi shart.]
+[TEXNIK ESLATMA: kassa dasturi "muddati tugagan" (sinov yoki to'langan davr) holatda ham sotish, qaytarish,
+smena va X/Z hisobotlarni davom ettiradi, sotuvlarni serverga yuboradi va faqat bulut xizmatlarini (AI yordamchi,
+yangi telefon ulash) cheklaydi; kassada "Obuna muddati tugagan: bulut xizmatlari cheklangan. Savdo davom etadi."
+degan bloklamaydigan eslatma turadi. Server ham muddati tugagan tokenli kassaning sinxronini rad etmaydi. Savdoni
+faqat qaroqchilikka qarshi holatlar to'xtatadi: hech qachon serverda ro'yxatdan o'tmagan o'rnatish, soxta yoki boshqa
+kompyuterdan ko'chirilgan litsenziya, orqaga surilgan soat. Operator litsenziyani bekor qilsa (masalan, firibgarlik),
+server sinxronni rad etadi, sotuvlar esa kassada navbatda saqlanib turadi. Bu matn
+e'lon qilinishidan oldin shu o'zgarishli kassa versiyasi barcha do'konlarga chiqarilgan bo'lishi shart.]
 
 ## 5. Sinov muddati
 

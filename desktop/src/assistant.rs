@@ -22,6 +22,8 @@ pub enum AssistantError {
     Busy,
     /// HTTP 402 / the provider says the AI account has no balance.
     NoBalance,
+    /// HTTP 402 `subscription_required`: the shop's subscription lapsed (cloud features stop, selling goes on).
+    SubscriptionRequired,
     /// HTTP 401, or 403 that is not the plan check: the AI key is wrong.
     BadKey,
     Timeout,
@@ -39,6 +41,7 @@ impl AssistantError {
             Self::DailyLimit => "Bugungi so'rovlar limiti tugadi. Ertaga davom eting.".into(),
             Self::Busy => "AI hozir band. Birozdan keyin qayta urinib ko'ring.".into(),
             Self::NoBalance => "AI hisobida mablag' qolmagan.".into(),
+            Self::SubscriptionRequired => crate::license::CLOUD_LIMITED_MSG.into(),
             Self::BadKey => "AI kaliti noto'g'ri, egasi yangilashi kerak.".into(),
             Self::Timeout => "AI javob bermadi.".into(),
             Self::Server(c) => format!("Server xatosi ({c}). Keyinroq qayta urinib ko'ring."),
@@ -94,6 +97,7 @@ pub fn classify_failure(status: u16, body: &str) -> AssistantError {
         "ai_key_invalid" => return AssistantError::BadKey,
         "ai_rate_limited" => return AssistantError::RateLimited,
         "ai_timeout" => return AssistantError::Timeout,
+        "subscription_required" => return AssistantError::SubscriptionRequired,
         _ => {}
     }
     match status {
@@ -348,6 +352,10 @@ mod tests {
     #[test]
     fn failures_map_to_the_real_reason() {
         assert_eq!(classify_failure(402, ""), AssistantError::NoBalance);
+        assert_eq!(
+            classify_failure(402, r#"{"error":"subscription_required"}"#),
+            AssistantError::SubscriptionRequired
+        );
         assert_eq!(classify_failure(401, ""), AssistantError::BadKey);
         assert_eq!(classify_failure(403, r#"{"error":"plan_required"}"#), AssistantError::PlanRequired);
         assert_eq!(classify_failure(403, ""), AssistantError::BadKey);

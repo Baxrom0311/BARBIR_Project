@@ -46,12 +46,42 @@ pub(crate) enum LicenseState {
     ClockTampered,
 }
 
+/// Shown under the top bar while the subscription is expired (never blocks anything).
+pub(crate) const LAPSED_BANNER: &str = "Obuna muddati tugagan: bulut xizmatlari cheklangan. Savdo davom etadi.";
+
 impl LicenseState {
+    /// May the kassa sell, refund, open/close shifts and print X/Z reports?
+    ///
+    /// Billing policy (docs/legal/oferta-billing-draft.md section 4): an unpaid / expired shop KEEPS SELLING
+    /// offline, so `TrialExpired` and `Expired` allow sales. What still blocks is anti-piracy, not billing:
+    /// - `Unregistered`: the install never reached the license server (no trial token yet), so the server-owned
+    ///   trial clock could be dodged by reinstalling offline;
+    /// - `Invalid`: forged / malformed token, or a token (database) copied from another computer;
+    /// - `ClockTampered`: the clock was rolled back or the local guard was edited (receipts would carry false
+    ///   times).
     pub(crate) fn allows_sales(&self) -> bool {
+        matches!(
+            self,
+            LicenseState::Trial { .. }
+                | LicenseState::Licensed { .. }
+                | LicenseState::Grace { .. }
+                | LicenseState::TrialExpired
+                | LicenseState::Expired { .. }
+        )
+    }
+
+    /// Cloud features (AI assistant, pairing NEW phones / devices) need a live subscription. Syncing sales is
+    /// not a cloud feature: the sync worker never consults this.
+    pub(crate) fn allows_cloud(&self) -> bool {
         matches!(
             self,
             LicenseState::Trial { .. } | LicenseState::Licensed { .. } | LicenseState::Grace { .. }
         )
+    }
+
+    /// The subscription ran out (trial or paid): sell on, show the non-blocking banner.
+    pub(crate) fn is_lapsed(&self) -> bool {
+        matches!(self, LicenseState::TrialExpired | LicenseState::Expired { .. })
     }
 }
 

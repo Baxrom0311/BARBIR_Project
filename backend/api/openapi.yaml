@@ -365,6 +365,13 @@ paths:
         apart by `record`: parties first (`customer` / `supplier`, `debt_uzs` = server balance), then their ledger
         lines (`customer_debt_tx` / `supplier_tx`, in the push payload shape plus `delta_uzs`). Answers 501
         `restore_unsupported` on the single-shop JSON store.
+
+        Snapshot bootstrap (a new kassa, docs/SYNC_PROTOCOL.md): `stock`, `variants`, `discount_rules`, `price_lists`,
+        `modules` and `staff` complete the state a kassa needs, so it never has to replay `sync_log` from seq 0.
+        Every page carries `log_seq`: the page is exactly the state after the events with seq <= `log_seq`. The kassa
+        reads `stock` first (one page, up to 20000 rows), then the other sections, and continues `GET /sync/pull`
+        with `cursor = log_seq` of the stock page. `staff` carries PIN hashes and is refused to phones (403
+        `kassa_only_section`).
       parameters:
         - {$ref: "#/components/parameters/DeviceIdRequired"}
         - {$ref: "#/components/parameters/KassaNo"}
@@ -374,7 +381,7 @@ paths:
         - name: section
           in: query
           required: true
-          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops, cafe_config, loyalty]}
+          schema: {type: string, enum: [products, customers, suppliers, sales, shifts, cash_ops, cafe_config, loyalty, stock, variants, discount_rules, price_lists, modules, staff]}
         - name: kassa_no
           in: query
           description: Required for `sales`, `shifts` and `cash_ops` (0..999).
@@ -385,7 +392,7 @@ paths:
           schema: {type: string}
         - name: limit
           in: query
-          description: Default 200, at most 500 (larger values are clamped).
+          description: Default 200, at most 500 (`stock`, at most 20000); larger values are clamped.
           schema: {type: integer, minimum: 1}
       responses:
         "200":
@@ -393,6 +400,10 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/SnapshotPage"}
+        "403":
+          description: "`kassa_only_section`: `staff` asked by a phone."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "400":
           description: "`device_id_required`, `invalid_device_id`, `invalid_section`, `kassa_no_required`, `invalid_kassa_no`, `invalid_cursor` or `invalid_limit`."
           content:
@@ -1949,7 +1960,8 @@ paths:
       description: |
         Requires the shop Bearer token and an `X-Device-ID` header (400 `device_id_required` otherwise). The code
         has 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`. At most 5 live codes per shop (oldest dropped).
-        Codes are held in memory (single server instance).
+        Codes are held in memory (single server instance). Linking a new device is a cloud feature: a suspended
+        subscription answers 402 `subscription_required`.
       parameters:
         - {name: X-Device-ID, in: header, required: true, schema: {type: string}}
       responses:
@@ -1965,6 +1977,7 @@ paths:
                   expires_in: {type: integer, example: 45}
         "400": {$ref: "#/components/responses/AuthError"}
         "401": {$ref: "#/components/responses/AuthError"}
+        "402": {$ref: "#/components/responses/SubscriptionRequired"}
   /api/v1/auth/link/claim:
     post:
       tags: [Auth]
@@ -5269,7 +5282,7 @@ components:
       content:
         application/json: {schema: {$ref: "#/components/schemas/Error"}}
     LicenseRequired:
-      description: "`license_required`: licensing is enforced on sync and the license token is missing, invalid, expired, revoked or for another shop."
+      description: "`license_required`: licensing is enforced on sync and the license token is missing, invalid, bound to another computer or shop, revoked, or the trial was blocked. An EXPIRED trial / license is accepted: an unpaid kassa keeps syncing its sales (billing policy)."
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -5853,10 +5866,22 @@ components:
             | `supplier_tx` {id, supplier_id, supplier_name, supplier_phone, tx_type, amount_uzs, delta_uzs, balance_after_uzs,
             note, created_by, created_at, kassa_no}.
             Balances are exact sums of the ledger deltas (never clamped).
+            stock: `record` = `product` {id, stock_qty} then `variant` {id, product_id, stock_qty}.
+            variants: `product_variant_upsert` payloads. discount_rules: `discount_rule_upsert` payloads.
+            price_lists: `record` = `price_list` (price_list_upsert payload), then `product_price` (product_price_upsert),
+            then `customer_price_list` (customer_price_list payload).
+            modules: `record` = `business_modules` (business_modules payload) and `cafe_features` (cafe_features payload).
+            staff: `staff_upsert` payloads including `pin_hash` (kassas only).
           items: {type: object, additionalProperties: true}
         next_cursor: {type: string, description: 'Empty on the last page.'}
         more: {type: boolean}
         server_time: {type: string, description: RFC 3339 UTC.}
+        log_seq:
+          type: integer
+          format: int64
+          description: |
+            The shop's highest sync_log seq seen by the same snapshot as `items`: the page reflects exactly the events
+            with seq <= log_seq. A bootstrapping kassa continues pulling with cursor = log_seq.
     Device:
       type: object
       properties:

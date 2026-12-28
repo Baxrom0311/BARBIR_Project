@@ -45,6 +45,7 @@ mod crash_logs;
 mod maintenance;
 mod outbox;
 pub mod remote;
+pub mod snapshot_import;
 pub(crate) mod security;
 pub mod staff;
 pub mod quick;

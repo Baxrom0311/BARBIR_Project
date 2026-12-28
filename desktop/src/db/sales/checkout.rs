@@ -33,12 +33,11 @@ impl Database {
     /// 4. Updates active shift running totals
     /// 5. Enqueues `sale` event into `sync_outbox`
     pub fn complete_sale(&self, input: CheckoutInput) -> DbResult<SaleRecord> {
-        // Second, independent license gate (the UI callback checks too): new sales need a valid trial/license.
+        // Second, independent license gate (the UI callback checks too). Expiry never blocks (billing policy); only
+        // the anti-piracy states do, see `LicenseState::allows_sales`.
         #[cfg(not(test))]
         if !crate::license::sales_allowed() || !crate::license::current_state(self).allows_sales() {
-            return Err(DbError::Validation(
-                "Litsenziya yoki sinov muddati tugagan. Savdo uchun litsenziya kalitini kiriting.".into(),
-            ));
+            return Err(DbError::Validation(crate::license::SALES_BLOCKED_MSG.into()));
         }
         self.complete_sale_unchecked(input)
     }
@@ -52,9 +51,7 @@ impl Database {
     ) -> DbResult<SaleRecord> {
         #[cfg(not(test))]
         if !crate::license::sales_allowed() || !crate::license::current_state(self).allows_sales() {
-            return Err(DbError::Validation(
-                "Litsenziya yoki sinov muddati tugagan. Savdo uchun litsenziya kalitini kiriting.".into(),
-            ));
+            return Err(DbError::Validation(crate::license::SALES_BLOCKED_MSG.into()));
         }
         self.complete_sale_inner(input, true, approved_by)
     }

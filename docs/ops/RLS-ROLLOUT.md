@@ -62,5 +62,14 @@ Do every step on staging first (`docs/ops/STAGING.md`), watch it for at least a 
 - Owner export (`POST /api/v1/web/shops/{shop_id}/export`) and tenant deletion after a 30-day window (admin API):
   see `docs/ops/README.md`, section "Row-Level Security and data lifecycle".
 - `SYNC_LOG_RETENTION_DAYS` (default 0 = keep forever): archive to `EXPORT_DIR`, then delete, never above the
-  lowest kassa pull cursor. Keep it off until desktop kassas bootstrap from `/restore/snapshot` instead of a
-  sync_log replay from cursor 0.
+  lowest kassa pull cursor. **Prerequisites before turning it on** (see `docs/SYNC_PROTOCOL.md` "Snapshot bootstrap"):
+  1. the server runs a build whose `/restore/snapshot` pages carry `log_seq` and offer the bootstrap sections
+     (`stock`, `variants`, `discount_rules`, `price_lists`, `modules`, `staff`);
+  2. every desktop kassa that may be (re)installed runs a release with the snapshot bootstrap (a young database,
+     or Sozlamalar > Sinxronizatsiya > "Serverdan tiklash", imports the snapshot and pulls on from its cursor);
+     an older kassa build installed fresh would still replay from cursor 0 and miss the pruned history;
+  3. still NOT covered by the snapshot: a kassa restored from an old local backup re-pulls its OWN events from
+     cursor 0 (`include_self`, own-event recovery) to rebuild its sales history; pruned rows are not re-sent to it
+     (stock and master data are still right after a "Serverdan tiklash"). Per-kassa sales / shifts history comes
+     only from the daily tenant backup.
+  Existing kassas are unaffected (they pull incrementally and the janitor never deletes above their cursor).

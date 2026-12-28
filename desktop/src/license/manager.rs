@@ -48,6 +48,23 @@ impl LicenseHandle {
         })
     }
 
+    /// Cloud features (AI assistant, linking new phones) need a live subscription. Before the first evaluation
+    /// this answers true: the server gates these features too (402 `subscription_required`), so a startup race
+    /// never shows a wrong refusal. Syncing sales never asks this.
+    pub(crate) fn cloud_allowed(&self) -> bool {
+        let s = self.snapshot();
+        !s.checked || s.state.allows_cloud()
+    }
+
+    /// Tests only: pretend the background evaluation produced `state` (the real one needs a signed token).
+    #[cfg(test)]
+    pub(crate) fn force_state_for_test(&self, state: LicenseState) {
+        if let Ok(mut s) = self.inner.lock() {
+            s.state = state;
+            s.checked = true;
+        }
+    }
+
     fn set_message(&self, msg: impl Into<String>) {
         if let Ok(mut s) = self.inner.lock() {
             s.message = msg.into();
@@ -133,7 +150,7 @@ impl LicenseHandle {
         match res {
             Ok(()) => {
                 let st = self.evaluate_now();
-                if st.allows_sales() {
+                if st.allows_cloud() {
                     self.set_message("Litsenziya faollashtirildi. Rahmat!");
                     Ok(())
                 } else {

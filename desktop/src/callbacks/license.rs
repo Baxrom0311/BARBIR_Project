@@ -50,6 +50,8 @@ struct View {
     blocking: bool,
     title: &'static str,
     status: String,
+    /// Persistent non-blocking strip (expired subscription); empty = hidden.
+    banner: &'static str,
 }
 
 fn describe(snap: &Snapshot) -> View {
@@ -59,6 +61,7 @@ fn describe(snap: &Snapshot) -> View {
         blocking,
         title,
         status,
+        banner: if snap.state.is_lapsed() { crate::license::state::LAPSED_BANNER } else { "" },
     };
     match &snap.state {
         LicenseState::Trial { days_left } => v(
@@ -80,21 +83,23 @@ fn describe(snap: &Snapshot) -> View {
             true,
             false,
             "Litsenziyani yangilang",
-            format!("Litsenziyani yangilash uchun internetga ulaning. Aks holda {days_left} kundan keyin savdo to'xtaydi."),
+            format!("Litsenziyani yangilash uchun internetga ulaning. Aks holda {days_left} kundan keyin bulut xizmatlari cheklanadi (savdo davom etadi)."),
         ),
+        // Billing policy: expiry is never blocking. Selling, refunds, shifts, X/Z reports and syncing sales go on;
+        // only cloud features (AI assistant, pairing new phones) stop until the subscription is renewed.
         LicenseState::TrialExpired => v(
             "Sinov tugadi".into(),
             true,
-            true,
+            false,
             "Sinov muddati tugadi",
-            "15 kunlik bepul sinov tugadi. Savdoni davom ettirish uchun litsenziya kalitini kiriting. Hisobotlar va ma'lumotlaringiz saqlanib qoladi.".into(),
+            "Bepul sinov tugadi. Savdo, qaytarish, smena va hisobotlar ishlashda davom etadi. Bulut xizmatlari (AI yordamchi, yangi telefon ulash) uchun litsenziya kalitini kiriting.".into(),
         ),
         LicenseState::Expired { .. } => v(
-            "Litsenziya tugadi".into(),
+            "Obuna tugadi".into(),
             true,
-            true,
-            "Litsenziya muddati tugadi",
-            "Litsenziya muddati tugagan. Yangi kalit kiriting yoki sotuvchi bilan bog'laning. Hisobotlar va ma'lumotlar ochiq qoladi.".into(),
+            false,
+            "Obuna muddati tugadi",
+            "Obuna muddati tugagan. Savdo, qaytarish, smena va hisobotlar ishlashda davom etadi, sotuvlar serverga yuboriladi. Bulut xizmatlari cheklangan: yangi kalit kiriting yoki sotuvchi bilan bog'laning.".into(),
         ),
         LicenseState::Unregistered => v(
             "Sinov tekshirilmoqda".into(),
@@ -136,6 +141,9 @@ pub(crate) fn refresh_ui(ui: &MainWindow, handle: &LicenseHandle) {
     if ui.get_license_blocking() != view.blocking {
         ui.set_license_blocking(view.blocking);
     }
+    if ui.get_license_lapsed_banner() != view.banner {
+        ui.set_license_lapsed_banner(view.banner.into());
+    }
     if ui.get_license_busy() != snap.busy {
         ui.set_license_busy(snap.busy);
     }
@@ -167,6 +175,43 @@ pub(crate) fn refresh_ui(ui: &MainWindow, handle: &LicenseHandle) {
         if snap.state.allows_sales() && ui.get_license_modal_open() && snap.message.starts_with("Litsenziya faollashtirildi") {
             ui.set_license_modal_open(false);
             ui.set_license_key_input("".into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap(state: LicenseState) -> Snapshot {
+        Snapshot { state, busy: false, message: String::new(), checked: true }
+    }
+
+    #[test]
+    fn expired_subscription_is_a_banner_not_a_block() {
+        for st in [LicenseState::TrialExpired, LicenseState::Expired { customer: "x".into() }] {
+            let v = describe(&snap(st.clone()));
+            assert!(!v.blocking, "{st:?} must not block");
+            assert!(v.warn);
+            assert_eq!(v.banner, crate::license::state::LAPSED_BANNER);
+            assert!(v.status.contains("Savdo"), "{st:?}: {}", v.status);
+        }
+    }
+
+    #[test]
+    fn healthy_states_show_no_banner_and_anti_piracy_states_still_block() {
+        for st in [
+            LicenseState::Trial { days_left: 5 },
+            LicenseState::Licensed { days_left: 100, customer: "x".into() },
+            LicenseState::Grace { days_left: 3, customer: "x".into() },
+        ] {
+            let v = describe(&snap(st.clone()));
+            assert!(!v.blocking && v.banner.is_empty(), "{st:?}");
+        }
+        for st in [LicenseState::Unregistered, LicenseState::Invalid("other computer"), LicenseState::ClockTampered] {
+            let v = describe(&snap(st.clone()));
+            assert!(v.blocking, "{st:?} must still block");
+            assert!(v.banner.is_empty());
         }
     }
 }

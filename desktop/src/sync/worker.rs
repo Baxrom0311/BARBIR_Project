@@ -516,8 +516,16 @@ async fn run_sync_cycle(
         state.pending_crashes.store(rem_crashes, Ordering::Relaxed);
     }
 
+    // Step 3a: a young kassa (or the owner's "Serverdan tiklash") imports the shop from the restore snapshot first;
+    // the pull then continues from the snapshot's cursor instead of replaying the server log from 0. While the
+    // bootstrap is still pending (network trouble, unsent local events) the pull waits.
+    let (pull_allowed, bootstrapped) = super::bootstrap::maybe_run(db, client, &base_url, &device_id, &sync_token).await;
+    if bootstrapped {
+        state.catalog_revision.fetch_add(1, Ordering::Relaxed);
+    }
+
     // Step 3b (sync protocol v2): pull the other kassas'/phones' events and apply them to this database.
-    if pull_remote_events(db, client, &base_url, &device_id, &sync_token).await {
+    if pull_allowed && pull_remote_events(db, client, &base_url, &device_id, &sync_token).await {
         state.catalog_revision.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -856,7 +864,7 @@ async fn pull_remote_events(
 }
 
 /// Pages of the loyalty restore snapshot read per recovery (500 lines each).
-const MAX_SNAPSHOT_PAGES: usize = 400;
+pub(super) const MAX_SNAPSHOT_PAGES: usize = 400;
 
 /// `GET /api/v1/restore/snapshot?section=loyalty` URL of one page.
 fn loyalty_snapshot_url(base_url: &str, cursor: &str) -> String {
@@ -869,7 +877,7 @@ fn loyalty_snapshot_url(base_url: &str, cursor: &str) -> String {
 }
 
 /// The snapshot cursor is base64url (`A-Z a-z 0-9 - _`), safe as is; anything else is percent-encoded.
-fn urlencode_cursor(c: &str) -> String {
+pub(super) fn urlencode_cursor(c: &str) -> String {
     c.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -882,7 +890,7 @@ fn urlencode_cursor(c: &str) -> String {
 /// `{"error":"invalid_section"}` (backend handlers/restore.go), the JSON store 501, a very old server 404. Nothing to
 /// import then: the recovery is complete. Any OTHER 400 (`invalid_cursor`, `invalid_limit`, a proxy page...) is a
 /// real problem: the recovery stays armed and retries.
-fn snapshot_unsupported(status: u16, body: &str) -> bool {
+pub(super) fn snapshot_unsupported(status: u16, body: &str) -> bool {
     match status {
         404 | 501 => true,
         400 => serde_json::from_str::<serde_json::Value>(body)

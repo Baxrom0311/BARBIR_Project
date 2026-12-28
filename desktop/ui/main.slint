@@ -540,6 +540,8 @@ export component MainWindow inherits Window {
     in-out property <string> license-device: "";
     in-out property <bool> license-badge-warn: false;
     in-out property <bool> license-blocking: false;
+    // Non-empty while the subscription is expired: shown as a non-blocking strip under the top bar.
+    in-out property <string> license-lapsed-banner: "";
     in-out property <bool> license-busy: false;
     callback license-activate(string);
     callback license-retry();
@@ -1140,6 +1142,26 @@ export component MainWindow inherits Window {
                     open-keyboard => { root.open-os-keyboard(); }
                     new-product => { root.open-new-product(); }
                     to-kassa => { root.switch-to-kassa(); }
+                }
+                // Subscription lapsed: a persistent, NON-blocking strip. Selling, refunds, shifts and Z reports go on;
+                // only cloud features are limited. Tapping it opens the license dialog (enter a new key).
+                if root.license-lapsed-banner != "": Rectangle {
+                    height: 30px;
+                    background: Theme.k-amber-bg;
+                    border-width: 1px;
+                    border-color: Theme.warning;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.license-modal-open = true; } }
+                    Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        text: root.license-lapsed-banner;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
                 }
                 if false: topbar := Topbar {
                     search-text <=> root.search-text;
@@ -2212,7 +2234,8 @@ export component MainWindow inherits Window {
         logout => { root.logout-owner(); }
     }
 
-    // Trial / license dialog (sales stay blocked until a valid license; reports remain reachable)
+    // Trial / license dialog. Blocking only for anti-piracy states (never registered, forged / copied token,
+    // clock rolled back); an expired subscription keeps selling (see license::state::LicenseState::allows_sales).
     if root.license-modal-open && root.is-authenticated: LicenseModal {
         x: 0px;
         y: 0px;

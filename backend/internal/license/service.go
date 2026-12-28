@@ -593,11 +593,11 @@ func (s *Service) verifyToken(token, deviceID string, fp Fingerprint, bind bool)
 	if bind && !Matches(c.Fingerprint, fp) {
 		return c, ErrNotActivated
 	}
+	// A block / revocation is reported before expiry: callers that tolerate an expired token (the kassa keeps
+	// syncing its sales after the subscription ends, see checkLicenseForSync) must still refuse a blocked or
+	// revoked one.
 	switch c.Kind {
 	case "trial":
-		if now >= c.ValidUntil {
-			return c, ErrExpired
-		}
 		s.fs.mu.Lock()
 		defer s.fs.mu.Unlock()
 		for i := range s.fs.st.Trials {
@@ -605,17 +605,20 @@ func (s *Service) verifyToken(token, deviceID string, fp Fingerprint, bind bool)
 				return c, ErrBlocked
 			}
 		}
-		return c, nil
-	case "license":
-		if now >= c.ValidUntil || now >= c.GraceUntil {
+		if now >= c.ValidUntil {
 			return c, ErrExpired
 		}
+		return c, nil
+	case "license":
 		s.fs.mu.Lock()
 		defer s.fs.mu.Unlock()
 		for i := range s.fs.st.Licenses {
 			if s.fs.st.Licenses[i].Key == c.Key {
 				if s.fs.st.Licenses[i].Status != "active" {
 					return c, ErrRevoked
+				}
+				if now >= c.ValidUntil || now >= c.GraceUntil {
+					return c, ErrExpired
 				}
 				return c, nil
 			}
