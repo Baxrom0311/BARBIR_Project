@@ -189,6 +189,7 @@ func formatCafeReport(label string, r models.CafeReport, showCalls bool) string 
 	if showCalls && (r.WaiterCalls != 0 || r.BillCalls != 0) {
 		sb.WriteString(fmt.Sprintf("Mehmon chaqiruvlari: %d (ofitsiant %d, hisob %d)\n", r.WaiterCalls+r.BillCalls, r.WaiterCalls, r.BillCalls))
 	}
+	sb.WriteString(prepSection(r.Prep))
 	if len(r.TopDishes) > 0 {
 		sb.WriteString("\n<b>TOP taomlar (soni bo'yicha)</b>\n" + dishTable(r.TopDishes) + "\n")
 	}
@@ -205,6 +206,25 @@ func formatCafeReport(label string, r models.CafeReport, showCalls bool) string 
 		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
+}
+
+// prepSection is the kitchen preparation time block of /kafe ("" without data: kitchen screen module off, or no
+// ticket marked ready in the window).
+func prepSection(p models.CafePrepStats) string {
+	if p.Count <= 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("\n<b>Oshxona vaqti</b> (%d ta chipta)\n", p.Count))
+	sb.WriteString(fmt.Sprintf("O'rtacha: %s • 90%%: %s\n", models.FormatPrepDuration(p.AvgSec), models.FormatPrepDuration(p.P90Sec)))
+	if p.Late > 0 {
+		sb.WriteString(fmt.Sprintf("Kechikkan (ekranda qizil): %d ta\n", p.Late))
+	}
+	if p.SlowestStation != "" {
+		sb.WriteString(fmt.Sprintf("Eng sekin bo'lim: %s (o'rtacha %s)\n",
+			html.EscapeString(truncateRunes(p.SlowestStation, 40)), models.FormatPrepDuration(p.SlowestStationAvgSec)))
+	}
+	return sb.String()
 }
 
 // formatDishReports renders the /taom reply (Telegram HTML): one block per matched product.

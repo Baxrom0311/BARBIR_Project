@@ -129,6 +129,10 @@ func (s *Store) CafeReport(ctx context.Context, from, to string) (models.CafeRep
 	).Scan(&rep.WaiterCalls, &rep.BillCalls); err != nil {
 		return rep, err
 	}
+
+	if rep.Prep, err = s.cafePrepStats(ctx, from, to); err != nil {
+		return rep, err
+	}
 	return rep, nil
 }
 
@@ -297,6 +301,7 @@ func (l *LocalStore) CafeReport(_ context.Context, from, to string) (models.Cafe
 			rep.BonusSpent -= e.Delta
 		}
 	}
+	rep.Prep = l.cafePrepStatsLocked(from, to)
 	l.mu.RUnlock()
 
 	l.callMu.Lock()

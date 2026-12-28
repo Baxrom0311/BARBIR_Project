@@ -2734,9 +2734,10 @@ components:
         - `cafe_config`: {kind: menu_item|modifier_group|dish_modifiers|recipe|table|stop|combo, key (1..100 chars), data: object (<= 64 KiB) | null (deleted), updated_at: RFC 3339}. Last writer wins per (shop, kind, key); a stale entity is accepted but not relayed.
         - `cafe_kitchen_status`: {order_id, sale_id (optional), kitchen_status: pending|printed|failed|skipped, updated_at: RFC 3339}. The kitchen ticket result of a cafe order, sent after its sale. Last writer wins per order; an unknown order or a stale status is accepted but changes nothing and is not relayed.
         - `loyalty_entry`: LoyaltyEntry. One append-only cafe loyalty (cashback) ledger line; `delta` > 0 for `earn`, < 0 for `spend`, != 0 for `refund_reversal`; the phone is normalized to `+998 90 123 45 67`. Idempotent by `id` and by (`sale_id`, `kind`, `phone`): a replay is accepted but not relayed again.
+        - `cafe_prep_time`: {ticket_id (1..100 chars), order_ref, sale_id ("" for an unpaid table round), order_no, order_type, station ("" = no kitchen stations / mixed ticket), items, sent_at, ready_at: RFC 3339, prep_sec (clamped 0..86400), late_after_sec (<= 0 = 900)}. Kitchen preparation time of one kitchen-screen ticket marked ready (KDS module only). The newest `ready_at` per ticket wins; read by the Telegram /kafe report, never relayed. Servers older than this event accept it as an unknown type (stored, relayed, no projection).
 
         Stock only moves through events and is never clamped (may go negative).
-      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config, cafe_kitchen_status, loyalty_entry]
+      enum: [product_upsert, stock_intake, sale, shift_open, shift_close, staff_upsert, cash_op, handover_accept, writeoff, inventory_audit, stock_adjust, customer_debt_tx, supplier_tx, cafe_features, cafe_config, cafe_kitchen_status, loyalty_entry, cafe_prep_time]
     OutboxEvent:
       type: object
       required: [id, event_type, payload]

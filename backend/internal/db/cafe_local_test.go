@@ -298,3 +298,62 @@ func TestLocalCafeDeliveryFeeStats(t *testing.T) {
 		t.Fatal("takeaway got delivery")
 	}
 }
+
+func prepEv(id, ticket, station, readyAt string, prepSec, late int) models.OutboxEvent {
+	return ev(id, "cafe_prep_time", `{"ticket_id":"`+ticket+`","order_ref":"o1","sale_id":"","order_no":3,"order_type":"dine_in","station":"`+
+		station+`","items":2,"sent_at":"2026-12-28T06:00:00Z","ready_at":"`+readyAt+`","prep_sec":`+itoa(prepSec)+`,"late_after_sec":`+itoa(late)+`}`)
+}
+
+func TestLocalCafePrepTimes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	st, err := OpenLocal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	at := func(minAgo int) string { return now.Add(-time.Duration(minAgo) * time.Minute).Format(time.RFC3339) }
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		prepEv("e1", "t1", "Gril", at(30), 1200, 900),
+		prepEv("e2", "t2", "Bar", at(20), 300, 900),
+		prepEv("e3", "t3", "", at(10), 480, 900),
+		prepEv("e1b", "t1", "Gril", at(5), 1500, 900), // undo + ready again: newer ready_at wins
+		prepEv("e1c", "t1", "Gril", at(40), 60, 900),  // older replay: ignored
+		ev("bad", "cafe_prep_time", `{"ticket_id":"","ready_at":"x"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(eff.RejectedIDs, ",") != "bad" || len(eff.AcceptedIDs) != 5 {
+		t.Fatalf("accepted %v rejected %v", eff.AcceptedIDs, eff.RejectedIDs)
+	}
+	pull, err := st.PullEvents(ctx, "k2", 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range pull.Events {
+		if e.EventType == "cafe_prep_time" {
+			t.Fatal("prep times are not relayed to other devices")
+		}
+	}
+	day := now.In(tashkentZone).Format("2006-01-02")
+	check := func(s CafeReportStore) {
+		t.Helper()
+		rep, err := s.CafeReport(ctx, day, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// t1 = 1500 (replaced), t2 = 300, t3 = 480
+		want := models.CafePrepStats{Count: 3, AvgSec: 760, P90Sec: 1500, Late: 1, SlowestStation: "Gril", SlowestStationAvgSec: 1500}
+		if rep.Prep != want && now.In(tashkentZone).Hour() > 0 { // just after midnight some rows fall on yesterday
+			t.Fatalf("prep = %+v want %+v", rep.Prep, want)
+		}
+	}
+	check(st)
+	st.Close()
+	reopened, err := OpenLocal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(reopened) // persisted in the JSON file
+}

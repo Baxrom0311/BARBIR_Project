@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Vafoyev/baribr-backend/internal/models"
 )
@@ -273,5 +274,41 @@ func TestPostgresCafeDelivery(t *testing.T) {
 	}
 	if sh.Orders != 2 || sh.Delivery != 1 || sh.DeliveryFeeUZS != 10000 {
 		t.Fatalf("shift stats = %+v", sh)
+	}
+}
+
+func TestPostgresCafePrepTimes(t *testing.T) {
+	st, ctx := pgTestStore(t)
+	if _, err := st.pool.Exec(ctx, `TRUNCATE cafe_prep_times`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	at := func(minAgo int) string { return now.Add(-time.Duration(minAgo) * time.Minute).Format(time.RFC3339) }
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		prepEv("e1", "t1", "Gril", at(30), 1200, 900),
+		prepEv("e2", "t2", "Bar", at(20), 300, 900),
+		prepEv("e3", "t3", "", at(10), 480, 900),
+		prepEv("e1b", "t1", "Gril", at(5), 1500, 900),
+		prepEv("e1c", "t1", "Gril", at(40), 60, 900),
+		ev("bad", "cafe_prep_time", `{"ticket_id":"","ready_at":"x"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(eff.RejectedIDs, ",") != "bad" || len(eff.AcceptedIDs) != 5 {
+		t.Fatalf("accepted %v rejected %v", eff.AcceptedIDs, eff.RejectedIDs)
+	}
+	var logged int
+	if err := st.pool.QueryRow(ctx, `SELECT COUNT(*) FROM sync_log WHERE event_type = 'cafe_prep_time'`).Scan(&logged); err != nil || logged != 0 {
+		t.Fatalf("relayed: %d %v", logged, err)
+	}
+	day := now.In(tashkentZone).Format("2006-01-02")
+	rep, err := st.CafeReport(ctx, day, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := models.CafePrepStats{Count: 3, AvgSec: 760, P90Sec: 1500, Late: 1, SlowestStation: "Gril", SlowestStationAvgSec: 1500}
+	if rep.Prep != want && now.In(tashkentZone).Hour() > 0 {
+		t.Fatalf("prep = %+v want %+v", rep.Prep, want)
 	}
 }

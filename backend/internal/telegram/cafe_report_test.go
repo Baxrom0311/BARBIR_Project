@@ -229,3 +229,29 @@ func TestCafeCommandsInertForShops(t *testing.T) {
 		t.Fatalf("cafe digest: %q", digest)
 	}
 }
+
+func TestFormatCafeReportPrepTimes(t *testing.T) {
+	r := sampleReport()
+	r.Prep = models.CafePrepStats{Count: 31, AvgSec: 485, P90Sec: 1140, Late: 4, SlowestStation: "Gril <1>", SlowestStationAvgSec: 750}
+	got := formatCafeReport("Bugun", r, true)
+	for _, want := range []string{
+		"<b>Oshxona vaqti</b> (31 ta chipta)",
+		"O'rtacha: 8 daq 05 s • 90%: 19 daq 00 s",
+		"Kechikkan (ekranda qizil): 4 ta",
+		"Eng sekin bo'lim: Gril &lt;1&gt; (o'rtacha 12 daq 30 s)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
+		}
+	}
+	checkPreAligned(t, got)
+	r.Prep = models.CafePrepStats{Count: 2, AvgSec: 300, P90Sec: 400}
+	got = formatCafeReport("Bugun", r, true)
+	if strings.Contains(got, "Kechikkan") || strings.Contains(got, "Eng sekin") || !strings.Contains(got, "(2 ta chipta)") {
+		t.Fatalf("no late / no stations:\n%s", got)
+	}
+	r.Prep = models.CafePrepStats{}
+	if got := formatCafeReport("Bugun", r, true); strings.Contains(got, "Oshxona vaqti") {
+		t.Fatal("no data must hide the block")
+	}
+}

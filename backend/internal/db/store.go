@@ -91,6 +91,9 @@ var qrCallsSQL string
 //go:embed migrations/025_cafe_delivery.sql
 var cafeDeliverySQL string
 
+//go:embed migrations/026_cafe_prep_times.sql
+var cafePrepTimesSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -919,6 +922,18 @@ ON CONFLICT (shop_id, id) DO NOTHING
 		if !inserted {
 			effects.skipLog = true
 		}
+
+	case "cafe_prep_time":
+		// Kitchen preparation time of one kitchen-screen ticket (the newest ready_at per ticket wins). Only the
+		// owner's reports read it: never relayed to the other devices.
+		pt, err := models.ParseCafePrepTime(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		if err := putCafePrepTime(ctx, tx, shop, deviceID, pt); err != nil {
+			return err
+		}
+		effects.skipLog = true
 
 	case "cafe_kitchen_status":
 		// The kitchen ticket result of a cafe order (printed after its sale was queued; reprints send it again).

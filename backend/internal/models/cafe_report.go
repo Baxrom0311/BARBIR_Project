@@ -32,6 +32,9 @@ type CafeReport struct {
 	// for 48 hours, so these are complete only for today and yesterday.
 	WaiterCalls int64 `json:"waiter_calls"`
 	BillCalls   int64 `json:"bill_calls"`
+	// Prep: kitchen preparation times of tickets marked ready in the window (event cafe_prep_time; kitchen screen
+	// module only). Count 0 = no data.
+	Prep CafePrepStats `json:"prep"`
 }
 
 // FinishCafeReport fills the dish lists from the per-product sums of the window (all products, refunds netted):
