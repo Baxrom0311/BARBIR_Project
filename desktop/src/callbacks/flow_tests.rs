@@ -471,6 +471,56 @@ fn held_receipts_keep_dish_notes_and_the_order_type_across_a_restart() {
 }
 
 #[test]
+fn held_delivery_receipt_keeps_its_phone_address_and_fee_across_a_restart() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    assert!(h.state.borrow().current_shift().is_some(), "the shift is open");
+    {
+        let pid = h.product();
+        let mut st = h.state.borrow_mut();
+        let product = st.db.get_product_by_id(&pid).expect("product");
+        let line = |qty: i64| CartLine { product: product.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None };
+        st.carts = vec![vec![line(1)], vec![line(2)]];
+        // the second receipt is a delivery with its details attached
+        crate::callbacks::cafe::restore_held_order_types(&[(1, "delivery".to_string())]);
+        let info = crate::cafe::delivery::DeliveryInfo {
+            phone: "90 123 45 67".into(),
+            address: "Chilonzor 9".into(),
+            landmark: "Metro".into(),
+            note: String::new(),
+            fee_uzs: 10_000,
+            payment: "cod".into(),
+        };
+        crate::callbacks::cafe_delivery::restore_held(&[(1, info)]);
+        crate::view::persist_carts(&st);
+
+        // an app restart: everything in memory is gone
+        st.reset_carts();
+        assert_eq!(crate::callbacks::cafe_delivery::held_info(1), None);
+        crate::view::restore_carts(&mut st);
+        assert_eq!(crate::callbacks::cafe_delivery::held_info(0), None, "the first receipt has no delivery");
+        let back = crate::callbacks::cafe_delivery::held_info(1).expect("delivery details restored");
+        assert_eq!(
+            (back.phone.as_str(), back.address.as_str(), back.landmark.as_str(), back.fee_uzs, back.payment.as_str()),
+            ("+998 90 123 45 67", "Chilonzor 9", "Metro", 10_000, "cod")
+        );
+        assert_eq!(crate::callbacks::cafe::held_order_type(1), "delivery");
+
+        st.reset_carts();
+        crate::view::persist_carts(&st);
+    }
+    reset_pin_guard();
+}
+
+#[test]
 fn k7_k12_forgotten_shifts_own_must_be_closed_first_and_another_cashiers_closes_uncounted() {
     let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     reset_pin_guard();

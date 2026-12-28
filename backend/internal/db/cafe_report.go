@@ -386,3 +386,57 @@ func (l *LocalStore) CafeDishReport(_ context.Context, query, from, to, today st
 	}
 	return out, nil
 }
+
+// CafeCourierStore is the read side of the Telegram courier report (/kuryer, the /kafe courier line). Implemented by
+// both stores; the window is order days from..to (Asia/Tashkent, inclusive), fully refunded orders are left out.
+type CafeCourierStore interface {
+	CafeCourierReport(ctx context.Context, from, to string) (models.CourierReport, error)
+}
+
+var (
+	_ CafeCourierStore = (*Store)(nil)
+	_ CafeCourierStore = (*LocalStore)(nil)
+)
+
+// CafeCourierReport implements CafeCourierStore.
+func (s *Store) CafeCourierReport(ctx context.Context, from, to string) (models.CourierReport, error) {
+	rows, err := s.pool.Query(ctx, cafeKeptOrders+`
+		SELECT o.delivery_courier, o.delivery_status, COALESCE(o.delivery->>'payment', 'paid'), k.delivery_fee_uzs, k.net_total
+		FROM kept k
+		JOIN cafe_orders o ON o.shop_id = $1 AND o.sale_id = k.sale_id
+		WHERE o.delivery IS NOT NULL`,
+		ShopFrom(ctx), from, to)
+	if err != nil {
+		return models.CourierReport{}, err
+	}
+	defer rows.Close()
+	var orders []models.CourierOrder
+	for rows.Next() {
+		var o models.CourierOrder
+		if err := rows.Scan(&o.Courier, &o.Status, &o.Payment, &o.FeeUZS, &o.TotalUZS); err != nil {
+			return models.CourierReport{}, err
+		}
+		orders = append(orders, o)
+	}
+	if err := rows.Err(); err != nil {
+		return models.CourierReport{}, err
+	}
+	return models.SummarizeCouriers(orders), nil
+}
+
+// CafeCourierReport implements CafeCourierStore (same rules as the PostgreSQL query).
+func (l *LocalStore) CafeCourierReport(_ context.Context, from, to string) (models.CourierReport, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	var orders []models.CourierOrder
+	l.forKeptCafeOrdersLocked(func(sale models.SaleRecord) bool {
+		return sale.Cafe.Delivery != nil && sale.Cafe.OrderDay >= from && sale.Cafe.OrderDay <= to
+	}, func(sale models.SaleRecord, total, _ int64, _ []models.SaleRecord) {
+		c := sale.Cafe
+		orders = append(orders, models.CourierOrder{
+			Courier: c.DeliveryCourier, Status: c.DeliveryStatus, Payment: c.Delivery.Payment,
+			FeeUZS: c.Delivery.FeeUZS, TotalUZS: total,
+		})
+	})
+	return models.SummarizeCouriers(orders), nil
+}

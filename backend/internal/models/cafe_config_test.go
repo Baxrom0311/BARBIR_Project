@@ -49,3 +49,22 @@ func TestParseCafeConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestParseCafeConfigCourier(t *testing.T) {
+	c, err := ParseCafeConfig([]byte(`{"kind":"courier","key":"ali","updated_at":"2026-12-28T10:00:00Z","data":{"name":"Ali","sort_order":0}}`))
+	if err != nil || c.Kind != CafeConfigCourier || c.Key != "ali" {
+		t.Fatalf("courier = %+v %v", c, err)
+	}
+	if del, err := ParseCafeConfig([]byte(`{"kind":"courier","key":"ali","updated_at":"2026-12-28T10:00:00Z","data":null}`)); err != nil || !del.Deleted() {
+		t.Fatalf("removed courier = %+v %v", del, err)
+	}
+	for _, raw := range []string{
+		`{"kind":"courier","key":"ali","updated_at":"2026-12-28T10:00:00Z","data":{}}`,
+		`{"kind":"courier","key":"ali","updated_at":"2026-12-28T10:00:00Z","data":{"name":"   "}}`,
+		`{"kind":"courier","key":"ali","updated_at":"2026-12-28T10:00:00Z","data":{"name":7}}`,
+	} {
+		if _, err := ParseCafeConfig([]byte(raw)); err == nil {
+			t.Errorf("%s accepted", raw)
+		}
+	}
+}

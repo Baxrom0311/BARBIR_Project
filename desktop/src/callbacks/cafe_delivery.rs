@@ -126,6 +126,25 @@ pub(crate) fn on_slot_closed(slot: usize, carts_before: usize) {
     });
 }
 
+/// `persist_carts` dan: `slot` chekiga biriktirilgan yetkazish ma'lumoti (kutayotgan chek bilan diskka yoziladi,
+/// dastur qayta ishga tushganda yo'qolmaydi). Do'konda / biriktirilmagan bo'lsa `None` (fayl o'zgarmaydi).
+pub(crate) fn held_info(slot: usize) -> Option<DeliveryInfo> {
+    SLOTS.with(|s| s.try_borrow().ok().and_then(|m| m.get(&slot).cloned()))
+}
+
+/// `restore_carts` dan: tiklangan cheklarning yetkazish ma'lumoti (tiklangan slot -> ma'lumot). Qayta normallanadi;
+/// yaroqsizi (masalan, qo'lda buzilgan fayl) tashlab yuboriladi — to'lovda oyna yana so'raydi.
+pub(crate) fn restore_held(items: &[(usize, DeliveryInfo)]) {
+    SLOTS.with(|s| {
+        let mut map = s.borrow_mut();
+        for (slot, info) in items {
+            if let Ok(clean) = delivery::normalize(info) {
+                map.insert(*slot, clean);
+            }
+        }
+    });
+}
+
 /// `callbacks/cafe.rs::forget_all_notes` dan (kirish / smena).
 pub(crate) fn forget_all() {
     SLOTS.with(|s| s.borrow_mut().clear());
@@ -255,7 +274,8 @@ fn row_of(r: &delivery::DeliveryRow) -> CafeDeliveryRow {
         sale_id: r.sale_id.clone().into(),
         order_no: if r.order_no > 0 { format!("#{}", r.order_no) } else { "—".to_string() }.into(),
         time_text: crate::callbacks::shift_screens::hhmm(&r.created_at).into(),
-        phone_text: d.phone.clone().into(),
+        // Boshqa kassada sotilgan: vozvrat (Bekor) o'sha kassada qilinadi.
+        phone_text: if r.remote { format!("{} · boshqa kassa", d.phone) } else { d.phone.clone() }.into(),
         address_text: address.into(),
         note_text: d.note.clone().into(),
         total_text: format!("{} so'm", format_uzs(r.total_uzs)).into(),
@@ -265,6 +285,7 @@ fn row_of(r: &delivery::DeliveryRow) -> CafeDeliveryRow {
         status_text: delivery::status_label(&r.status).into(),
         status_variant: status_variant(&r.status),
         courier: r.courier.clone().into(),
+        remote: r.remote,
     }
 }
 
@@ -454,8 +475,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     on!(on_add_courier, |ui, st| {
         let g = ui.global::<CafeDelivery>();
-        let mut s = DeliverySettings::load(&st.db);
-        if let Err(err) = s.add_courier(g.get_new_courier().as_str()).and_then(|_| s.save(&st.db)) {
+        // Ro'yxat kassalar orasida sinxronlanadi (cafe_config `courier`).
+        if let Err(err) = st.db.delivery_add_courier(g.get_new_courier().as_str()) {
             set_settings_status(&ui, &err.to_string(), true);
             return;
         }
@@ -465,9 +486,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     });
 
     on!(on_remove_courier, |ui, st, name| {
-        let mut s = DeliverySettings::load(&st.db);
-        s.couriers.retain(|c| c != name.as_str());
-        match s.save(&st.db) {
+        match st.db.delivery_remove_courier(name.as_str()) {
             Ok(()) => set_settings_status(&ui, "Kuryer o'chirildi", false),
             Err(err) => set_settings_status(&ui, &err.to_string(), true),
         }

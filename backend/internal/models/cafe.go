@@ -52,6 +52,12 @@ type CafeOrder struct {
 	// Delivery is the optional "delivery" object of a delivery order (own couriers: customer phone, address, fee,
 	// payment). Absent on every other order and from older kassas. The fee is already inside the sale's total_uzs.
 	Delivery *CafeDelivery `json:"delivery,omitempty"`
+	// DeliveryStatus / DeliveryCourier / DeliveryStatusAt / DeliveredAt: the last cafe_delivery_status of a delivery
+	// order (RFC 3339, UTC). Server side only (the JSON store keeps them here); Normalize clears what a kassa sends.
+	DeliveryStatus   string `json:"delivery_status,omitempty"`
+	DeliveryCourier  string `json:"delivery_courier,omitempty"`
+	DeliveryStatusAt string `json:"delivery_status_at,omitempty"`
+	DeliveredAt      string `json:"delivered_at,omitempty"`
 }
 
 // Payment of a delivery order: paid at the kassa, or cash collected by the courier on delivery.
@@ -111,6 +117,8 @@ func (c *CafeOrder) Normalize(saleID, saleCreatedAt string) error {
 	if c.ServiceChargeUZS < 0 {
 		return fmt.Errorf("cafe service_charge_uzs must be >= 0 (got %d)", c.ServiceChargeUZS)
 	}
+	// Delivery status is set by cafe_delivery_status events only, never by the sale payload.
+	c.DeliveryStatus, c.DeliveryCourier, c.DeliveryStatusAt, c.DeliveredAt = "", "", "", ""
 	// Over-long free text is clipped, never a reason to lose the whole sale (the desktop limits notes by
 	// characters, so a Cyrillic note can be far over 500 bytes).
 	c.TableLabel = clipRunes(c.TableLabel, maxCafeText)
@@ -344,6 +352,9 @@ const (
 	// default_product_id, swaps: [{product_id, surcharge}]}]}.
 	CafeConfigCombo = "combo"
 	// CafeConfigQRMenu ("qr_menu", key "menu"): the public QR menu settings {token, title}, see qrmenu.go.
+	// CafeConfigCourier is one delivery courier of the shop (key = lowercased name, data {name, sort_order}, null =
+	// removed). Desktop: desktop/src/cafe/delivery.rs. Couriers do not log in; the name is only a label.
+	CafeConfigCourier = "courier"
 )
 
 // Limits of one cafe_config entity.
@@ -371,7 +382,7 @@ func (c CafeConfig) Deleted() bool {
 func IsCafeConfigKind(kind string) bool {
 	switch kind {
 	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable,
-		CafeConfigStop, CafeConfigCombo, CafeConfigQRMenu:
+		CafeConfigStop, CafeConfigCombo, CafeConfigQRMenu, CafeConfigCourier:
 		return true
 	}
 	return false
@@ -428,6 +439,15 @@ func ParseCafeConfig(raw []byte) (CafeConfig, error) {
 			return CafeConfig{}, err
 		}
 	}
+	if out.Kind == CafeConfigCourier {
+		var c struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(data, &c)
+		if strings.TrimSpace(c.Name) == "" || utf8.RuneCountInString(c.Name) > maxCafeText {
+			return CafeConfig{}, errors.New("cafe_config courier name must be 1..500 characters")
+		}
+	}
 	compact, err := json.Marshal(obj)
 	if err != nil {
 		return CafeConfig{}, err
@@ -481,4 +501,86 @@ func ParseCafeKitchenStatus(raw []byte) (CafeKitchenStatus, error) {
 	}
 	out.UpdatedAt = ts.UTC()
 	return out, nil
+}
+
+// Delivery statuses (desktop delivery.rs ST_*). A sale arrives as cooking (no event); cafe_delivery_status carries
+// the later ones.
+const (
+	DeliveryCooking   = "cooking"
+	DeliveryOnWay     = "on_way"
+	DeliveryDelivered = "delivered"
+	DeliveryCancelled = "cancelled"
+)
+
+// CafeDeliveryStatus is the payload of the cafe_delivery_status event: a kassa sent the courier ("on_way" + courier),
+// the courier came back ("delivered"), or the order was refunded ("cancelled"). Merge rule: DeliveryStatusWins.
+type CafeDeliveryStatus struct {
+	SaleID    string    `json:"sale_id"`
+	OrderID   string    `json:"order_id"`
+	Status    string    `json:"status"`
+	Courier   string    `json:"courier"`
+	UpdatedAt time.Time `json:"-"`
+}
+
+// ParseCafeDeliveryStatus validates a cafe_delivery_status payload: sale_id (1..100), status on_way|delivered|
+// cancelled, an RFC 3339 updated_at (returned in UTC). order_id is optional, courier is clipped.
+func ParseCafeDeliveryStatus(raw []byte) (CafeDeliveryStatus, error) {
+	var probe struct {
+		SaleID    string `json:"sale_id"`
+		OrderID   string `json:"order_id"`
+		Status    string `json:"status"`
+		Courier   string `json:"courier"`
+		UpdatedAt string `json:"updated_at"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return CafeDeliveryStatus{}, fmt.Errorf("cafe_delivery_status: %w", err)
+	}
+	out := CafeDeliveryStatus{
+		SaleID:  strings.TrimSpace(probe.SaleID),
+		OrderID: strings.TrimSpace(probe.OrderID),
+		Status:  strings.TrimSpace(probe.Status),
+		Courier: clipRunes(strings.TrimSpace(probe.Courier), maxCafeText),
+	}
+	if out.SaleID == "" || len([]rune(out.SaleID)) > MaxCafeConfigKeyChars {
+		return CafeDeliveryStatus{}, errors.New("cafe_delivery_status sale_id must be 1..100 characters")
+	}
+	if len([]rune(out.OrderID)) > MaxCafeConfigKeyChars {
+		return CafeDeliveryStatus{}, errors.New("cafe_delivery_status order_id too long")
+	}
+	switch out.Status {
+	case DeliveryOnWay, DeliveryDelivered, DeliveryCancelled:
+	default:
+		return CafeDeliveryStatus{}, fmt.Errorf("cafe_delivery_status %q is not on_way|delivered|cancelled", probe.Status)
+	}
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(probe.UpdatedAt))
+	if err != nil {
+		return CafeDeliveryStatus{}, errors.New("cafe_delivery_status updated_at must be RFC 3339")
+	}
+	out.UpdatedAt = ts.UTC()
+	return out, nil
+}
+
+// DeliveryStatusWins is the merge rule of delivery statuses, the same on every kassa (desktop delivery::status_wins)
+// and both stores: "cancelled" is final and beats everything (even an older stamp), "delivered" only yields to
+// "cancelled", otherwise the newer updated_at wins (equal applies again: replays are harmless). cur == "" or a nil
+// curAt means no status event yet: the incoming one applies.
+func DeliveryStatusWins(cur string, curAt *time.Time, next string, nextAt time.Time) bool {
+	if cur == DeliveryCancelled {
+		return false
+	}
+	if next == DeliveryCancelled {
+		return true
+	}
+	if cur == DeliveryDelivered {
+		return false
+	}
+	return curAt == nil || !nextAt.Before(*curAt)
+}
+
+// EffectiveDeliveryStatus is the status shown in reports: "" (no event yet) counts as cooking.
+func (c *CafeOrder) EffectiveDeliveryStatus() string {
+	if c == nil || c.DeliveryStatus == "" {
+		return DeliveryCooking
+	}
+	return c.DeliveryStatus
 }

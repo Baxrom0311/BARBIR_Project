@@ -95,6 +95,8 @@ pub(crate) fn persist_carts(state: &AppState) {
             }
             // Cafe: the receipt's order type rides on its first line (empty in a shop: nothing extra is written).
             let order_type = crate::callbacks::cafe::held_order_type(slot);
+            // Yetkazish: the attached phone / address / fee ride on the first line too (None everywhere else).
+            let delivery = crate::callbacks::cafe_delivery::held_info(slot);
             c.iter()
                 .enumerate()
                 .map(|(i, l)| crate::db::staff::HeldLine {
@@ -105,6 +107,7 @@ pub(crate) fn persist_carts(state: &AppState) {
                     note: l.note.clone(),
                     order_type: if i == 0 { order_type.clone() } else { String::new() },
                     combo: l.combo.as_ref().map(|c| c.slot_picks()).unwrap_or_default(),
+                    delivery: if i == 0 { delivery.clone() } else { None },
                 })
                 .collect()
         })
@@ -122,8 +125,10 @@ pub(crate) fn restore_carts(state: &mut AppState) {
     let mut carts: Vec<Vec<CartLine>> = Vec::new();
     // Cafe: (restored slot, order type) — read before the lines are filtered (the first line may be gone).
     let mut order_types: Vec<(usize, String)> = Vec::new();
+    let mut deliveries: Vec<(usize, crate::cafe::delivery::DeliveryInfo)> = Vec::new();
     for lines in saved.into_iter().take(crate::app_state::MAX_HELD_CARTS) {
         let order_type = lines.first().map(|l| l.order_type.clone()).unwrap_or_default();
+        let delivery = lines.first().and_then(|l| l.delivery.clone());
         let restored: Vec<CartLine> = lines
             .into_iter()
             .filter_map(|l| {
@@ -141,12 +146,16 @@ pub(crate) fn restore_carts(state: &mut AppState) {
             if !order_type.is_empty() {
                 order_types.push((carts.len(), order_type));
             }
+            if let Some(d) = delivery {
+                deliveries.push((carts.len(), d));
+            }
             carts.push(restored);
         }
     }
     if !carts.is_empty() {
         state.carts = carts;
         crate::callbacks::cafe::restore_held_order_types(&order_types);
+        crate::callbacks::cafe_delivery::restore_held(&deliveries);
     }
 }
 

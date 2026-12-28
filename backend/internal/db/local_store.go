@@ -207,6 +207,7 @@ type parsedLocalEvent struct {
 	features       json.RawMessage
 	cafeConfig     *models.CafeConfig
 	kitchenStatus  *models.CafeKitchenStatus
+	deliveryStatus *models.CafeDeliveryStatus
 	loyalty        *models.LoyaltyEntry
 	prepTime       *models.CafePrepTime
 }
@@ -427,6 +428,14 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				continue
 			}
 			item.kitchenStatus = &ks
+		case "cafe_delivery_status":
+			ds, err := models.ParseCafeDeliveryStatus(ev.Payload)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.deliveryStatus = &ds
 		case "loyalty_entry":
 			le, err := models.ParseLoyaltyEntry(ev.Payload)
 			if err != nil {
@@ -673,6 +682,10 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 
 		if item.kitchenStatus != nil && !l.setCafeKitchenStatusLocked(*item.kitchenStatus) {
 			logIt = false // unknown order or a newer status is stored: not relayed
+		}
+
+		if item.deliveryStatus != nil && !l.setCafeDeliveryStatusLocked(*item.deliveryStatus) {
+			logIt = false // unknown delivery order or the stored status wins: not relayed
 		}
 
 		if item.loyalty != nil && !l.putLoyaltyLocked(*item.loyalty, ev.CreatedAt) {

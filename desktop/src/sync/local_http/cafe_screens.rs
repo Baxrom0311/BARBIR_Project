@@ -12,7 +12,8 @@
 //! - `POST /cafe/kds/undo?k=&t=`       ready -> cooking
 //! - `POST /cafe/kds/served?k=&t=`     ready -> served (every ready ticket of that order)
 //! - `GET  /cafe/board?k=`             the board page (HTML)
-//! - `GET  /cafe/board/data?k=`        `{"store":"..","cooking":[12,14],"ready":[11]}`
+//! - `GET  /cafe/board/data?k=`        `{"store":"..","cooking":[12,14],"ready":[11],"delivery":[14]}` (delivery = numbers
+//!   of delivery orders, marked "YETKAZISH" on the board; the address is never shown there)
 //!
 //! Action answers: `{"ok":true}` or `{"ok":false}` (not allowed in the current status). A wrong key is 403 and counts
 //! as a failed auth attempt of that IP (same limiter as the phone API).
@@ -116,7 +117,8 @@ pub(crate) fn route_screen_request_at(method: &str, path: &str, query: &str, db:
             Ok(view) => {
                 let store = db.get_setting("store_name").ok().flatten().unwrap_or_default();
                 ScreenResponse::json(
-                    serde_json::json!({"store": store.trim(), "cooking": view.cooking, "ready": view.ready}).to_string(),
+                    serde_json::json!({"store": store.trim(), "cooking": view.cooking, "ready": view.ready, "delivery": view.delivery})
+                        .to_string(),
                 )
             }
             Err(err) => ScreenResponse::internal(err),
@@ -209,6 +211,7 @@ html,body{margin:0;padding:0;background:#09090B;color:#F4F4F5;font-family:Arial,
 .amber .tm{color:#F59E0B}.red .tm{color:#EF4444}
 .ty{font-size:16px;font-weight:bold;color:#A1A1AA;margin-top:2px}
 .ex{display:inline-block;background:#F97316;color:#000;font-size:15px;font-weight:bold;padding:2px 8px;border-radius:6px;margin-left:6px}
+.dl{display:inline-block;vertical-align:middle;font-style:normal;background:#3B82F6;color:#fff;font-size:15px;font-weight:bold;padding:2px 8px;border-radius:6px;margin-left:6px}
 .ln{padding:12px 14px;font-size:24px;font-weight:bold;border-bottom:1px solid #27272A;cursor:pointer}
 .ln .q{display:inline-block;min-width:44px;color:#F97316}
 .ln.mod{padding:6px 14px 6px 58px;font-size:19px;color:#D4D4D8}
@@ -258,7 +261,7 @@ function render(d){
   for(i=0;i<d.tickets.length;i++){
     t=d.tickets[i];
     h.push('<div class="card '+cls(t.age_sec)+'" id="c_'+esc(t.id)+'"><div class="hd"><span class="tm" id="t_'+esc(t.id)+'">'+fmt(t.age_sec)+'</span>');
-    h.push('<div class="no">'+esc(t.heading)+(t.extra?'<span class="ex">+ QO\'SHIMCHA</span>':'')+'</div>');
+    h.push('<div class="no">'+esc(t.heading)+(t.delivery?'<i class="dl">YETKAZISH</i>':'')+(t.extra?'<span class="ex">+ QO\'SHIMCHA</span>':'')+'</div>');
     h.push('<div class="ty">'+esc(t.type_label)+(t.table&&t.order_no>0?' &middot; Stol '+esc(t.table):'')+'</div></div>');
     for(j=0;j<t.lines.length;j++){
       l=t.lines[j];
@@ -279,7 +282,7 @@ function render(d){
     r.push('<span class="lb">TAYYOR:</span>');
     for(i=0;i<d.ready.length;i++){
       t=d.ready[i];
-      r.push('<span class="chip"><b>'+esc(t.heading)+'</b><span class="sv" data-act="served" data-t="'+esc(t.id)+'">Berildi</span><span class="ud" data-act="undo" data-t="'+esc(t.id)+'">Qaytarish</span></span>');
+      r.push('<span class="chip"><b>'+esc(t.heading)+(t.delivery?'<i class="dl">YETKAZISH</i>':'')+'</b><span class="sv" data-act="served" data-t="'+esc(t.id)+'">Berildi</span><span class="ud" data-act="undo" data-t="'+esc(t.id)+'">Qaytarish</span></span>');
     }
   }
   $('ready').innerHTML=r.join('');
@@ -366,6 +369,7 @@ html,body{margin:0;padding:0;height:100%;background:#09090B;color:#fff;font-fami
 .n{display:inline-block;margin:10px;padding:0 18px;border-radius:14px;font-weight:bold}
 #cl .n{font-size:56px;font-size:6vw;color:#FBBF24;background:#18181B;min-width:120px}
 #cr .n{font-size:84px;font-size:9vw;color:#fff;background:#065F46;min-width:180px}
+.n i{display:block;font-style:normal;font-size:22px;font-size:2vw;letter-spacing:1px;color:#BFDBFE;margin-top:-4px;padding-bottom:8px}
 #cr .n.new{background:#10B981;-webkit-animation:bl 1s step-start infinite;animation:bl 1s step-start infinite}
 @-webkit-keyframes bl{50%{opacity:.35}}
 @keyframes bl{50%{opacity:.35}}
@@ -403,9 +407,9 @@ function chime(){
     }
   }catch(e){}
 }
-function nums(list,isReady){
+function nums(list,isReady,dl){
   var h=[],i,n;
-  for(i=0;i<list.length;i++){n=list[i];h.push('<span class="n'+(isReady&&fresh[n]?' new':'')+'">'+n+'</span>');}
+  for(i=0;i<list.length;i++){n=list[i];h.push('<span class="n'+(isReady&&fresh[n]?' new':'')+'">'+n+(dl[n]?'<i>YETKAZISH</i>':'')+'</span>');}
   return h.join('');
 }
 function poll(){
@@ -429,8 +433,10 @@ function poll(){
       seen=cur;
       if(any){chime();}
       if(d.store){$('store').innerHTML=esc(d.store)+' &middot; Buyurtmangiz tayyor';}
-      $('cook').innerHTML=nums(d.cooking,false);
-      $('rdy').innerHTML=nums(d.ready,true);
+      var dl={},dlist=d.delivery||[];
+      for(i=0;i<dlist.length;i++){dl[dlist[i]]=1;}
+      $('cook').innerHTML=nums(d.cooking,false,dl);
+      $('rdy').innerHTML=nums(d.ready,true,dl);
     }else if(x.status===403||x.status===404){
       msg(x.status===403?'Kalit noto\'g\'ri yoki eskirgan: kassadagi yangi manzilni oching':'Tablo moduli o\'chiq (kassada yoqing)');
     }
@@ -560,6 +566,7 @@ mod tests {
         let board = get(&db, "/cafe/board", &format!("k={b}"));
         assert_eq!((board.code, board.content_type), (200, CT_HTML));
         assert!(board.body.contains("Tayyorlanmoqda") && board.body.contains("/cafe/board/data"));
+        assert!(kds.body.contains("YETKAZISH") && board.body.contains("YETKAZISH"), "delivery badge on both screens");
         for page in [&kds.body, &board.body] {
             assert!(!page.contains("http://") && !page.contains("https://"), "no external files (offline cafe)");
             assert!(!page.contains("=>") && !page.contains("let ") && !page.contains("const "), "ES5 only");
@@ -584,6 +591,7 @@ mod tests {
         let id = t["id"].as_str().unwrap().to_string();
         let board = json_of(&get(&db, "/cafe/board/data", &format!("k={b}")));
         assert_eq!((board["cooking"].clone(), board["ready"].clone()), (serde_json::json!([5]), serde_json::json!([])));
+        assert_eq!(board["delivery"], serde_json::json!([]), "a takeaway is not marked");
         assert!(board["store"].is_string());
 
         // GET never changes anything

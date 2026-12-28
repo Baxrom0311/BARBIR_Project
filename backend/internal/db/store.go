@@ -94,6 +94,9 @@ var cafeDeliverySQL string
 //go:embed migrations/026_cafe_prep_times.sql
 var cafePrepTimesSQL string
 
+//go:embed migrations/027_cafe_delivery_status.sql
+var cafeDeliveryStatusSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -944,6 +947,22 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			return reject("malformed payload: %v", err)
 		}
 		won, err := setCafeKitchenStatus(ctx, tx, shop, ks)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
+	case "cafe_delivery_status":
+		// A delivery order's courier / delivered / cancelled status (spec 2026-12-27-cafe-delivery.md). Merge rule
+		// models.DeliveryStatusWins per order. An order this server does not have, or a losing status, changes nothing
+		// and is not relayed; the event is still accepted so the kassa stops resending it.
+		ds, err := models.ParseCafeDeliveryStatus(ev.Payload)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, err := setCafeDeliveryStatus(ctx, tx, shop, ds)
 		if err != nil {
 			return err
 		}

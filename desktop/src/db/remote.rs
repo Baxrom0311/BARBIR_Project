@@ -593,6 +593,7 @@ fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Va
         "cafe_features" => crate::cafe::features::apply_remote(conn, &ev.payload),
         "cafe_config" => crate::cafe::config_sync::apply_remote(conn, &ev.payload, defer),
         "loyalty_entry" => crate::cafe::loyalty::apply_remote(conn, &ev.payload),
+        "cafe_delivery_status" => crate::cafe::delivery::apply_remote_status(conn, &ev.payload),
         // shift_open / shift_close / cash_op are for the server and the phone; unknown types must never block the cursor.
         _ => Ok(RemoteOutcome::Ignored),
     }
@@ -980,6 +981,8 @@ fn apply_sale(conn: &Connection, v: &Value, defer: &mut Vec<Value>) -> DbResult<
     let mut unknown: Vec<Value> = Vec::new();
     // DataMatrix codes sold (or returned) on the other kassa: remember them so this kassa cannot sell the same code.
     let warnings = apply_markings(conn, v, items, is_refund)?;
+    // A delivery order of the other kassa appears in this kassa's "Yetkazmalar" list (no-op for other sales).
+    crate::cafe::delivery::mirror_remote_sale_tx(conn, v)?;
     // Same stock rule as checkout, read once for the whole event. The payload does not say whether the other
     // kassa moved stock, so the CURRENT rule of this kassa decides (features are shop-wide and synced).
     let cafe_stockless = crate::cafe::menu::cafe_stockless_enabled(conn);

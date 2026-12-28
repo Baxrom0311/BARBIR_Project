@@ -414,6 +414,19 @@ fn held_receipts_keep_cafe_notes_and_order_type_but_shop_json_is_unchanged() {
     db.save_held_carts(&sd.id, &[vec![noted.clone(), plain.clone()], vec![], vec![cola.clone()]]).unwrap();
     let back = db.load_held_carts(&sd.id).unwrap();
     assert_eq!(back, vec![vec![noted, plain], vec![cola]]);
+
+    // Delivery details ride on the first line of a delivery receipt (additive JSON key).
+    let delivery = crate::cafe::delivery::DeliveryInfo {
+        phone: "+998 90 123 45 67".into(),
+        address: "Chilonzor 9".into(),
+        fee_uzs: 10_000,
+        payment: "cod".into(),
+        ..Default::default()
+    };
+    let first = HeldLine { product_id: "l".into(), qty: 1, order_type: "delivery".into(), delivery: Some(delivery), ..Default::default() };
+    db.save_held_carts(&sd.id, &[vec![first.clone()]]).unwrap();
+    assert_eq!(db.load_held_carts(&sd.id).unwrap(), vec![vec![first]]);
+    assert!(!serde_json::to_string(&shop).unwrap().contains("delivery"), "no key without delivery");
 }
 
 #[test]

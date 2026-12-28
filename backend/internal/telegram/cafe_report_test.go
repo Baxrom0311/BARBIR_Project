@@ -255,3 +255,70 @@ func TestFormatCafeReportPrepTimes(t *testing.T) {
 		t.Fatal("no data must hide the block")
 	}
 }
+
+func TestKuryerReportFromSyncedStatuses(t *testing.T) {
+	store, err := db.OpenLocal(filepath.Join(t.TempDir(), "k.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bot{store: store}
+	ctx := context.Background()
+	now := time.Now()
+	if got := b.kuryerText(ctx, now); got != cafeOnlyHint {
+		t.Fatalf("shop /kuryer: %q", got)
+	}
+	day := now.In(tashkent).Format("2006-01-02")
+	created := now.UTC().Format(time.RFC3339)
+	sale := func(id string, total int64, fee int, payment string) models.OutboxEvent {
+		return models.OutboxEvent{ID: "e" + id, EventType: "sale", Payload: json.RawMessage(
+			`{"id":"` + id + `","shift_id":"sh","total_uzs":` + formatInt(total) + `,"created_at":"` + created + `","items":[],` +
+				`"cafe":{"id":"o` + id + `","order_no":1,"order_day":"` + day + `","order_type":"delivery","lines":[],` +
+				`"delivery":{"phone":"+998 90 123 45 67","address":"Chilonzor","fee_uzs":` + formatInt(int64(fee)) + `,"payment":"` + payment + `"}}}`)}
+	}
+	status := func(id, saleID, st, courier string) models.OutboxEvent {
+		return models.OutboxEvent{ID: id, EventType: "cafe_delivery_status", Payload: json.RawMessage(
+			`{"sale_id":"` + saleID + `","status":"` + st + `","courier":"` + courier + `","updated_at":"` + created + `"}`)}
+	}
+	eff, err := store.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		{ID: "f1", EventType: "cafe_features", Payload: json.RawMessage(`{"business_type":"fastfood","delivery":true}`)},
+		sale("d1", 60000, 10000, "cod"),
+		sale("d2", 40000, 5000, "cod"),
+		sale("d3", 30000, 5000, "paid"),
+		status("x1", "d1", "on_way", "Ali <b>"),
+		status("x2", "d1", "delivered", ""),
+		status("x3", "d2", "on_way", "Ali <b>"),
+	})
+	if err != nil || len(eff.RejectedIDs) != 0 {
+		t.Fatalf("push: %+v %v", eff, err)
+	}
+	got := b.kuryerText(ctx, now)
+	for _, want := range []string{
+		"<b>KURYERLAR</b> — Bugun",
+		"<b>Kuryersiz (hali yuborilmagan)</b>: 0 ta yetkazdi • 1 ta yo'lda / tayyorlanmoqda",
+		"<b>Ali &lt;b&gt;</b>: 1 ta yetkazdi • 1 ta yo'lda / tayyorlanmoqda",
+		"  Yetkazish haqi: 15 000 so'm",
+		"  Naqd topshirdi: 60 000 so'm",
+		"  Topshirishi kerak: 40 000 so'm",
+		"Jami: 1 ta yetkazildi • 2 ta ochiq",
+		"Naqd (kuryer oladi): 60 000 so'm topshirildi • 40 000 so'm kuryerlarda",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	kafe := b.kafeText(ctx, "bugun", now)
+	if !strings.Contains(kafe, "Yetkazib berish: 3\nKuryerlar: 1 ta yetkazildi • 2 ta ochiq • kuryerlarda naqd: 40 000 so'm (/kuryer)") {
+		t.Fatalf("/kafe courier line:\n%s", kafe)
+	}
+	if empty := formatCourierReport("Bugun", models.CourierReport{}); !strings.Contains(empty, "yetkazmalar yo'q") {
+		t.Fatalf("empty: %q", empty)
+	}
+	if formatCourierLine(models.CourierReport{}) != "" {
+		t.Fatal("no deliveries = no /kafe line")
+	}
+	if got := b.startText(ctx); !strings.Contains(got, "/kuryer") {
+		t.Fatalf("cafe /start: %q", got)
+	}
+}
+
+func formatInt(n int64) string { return strings.ReplaceAll(formatUZS(n), " ", "") }
