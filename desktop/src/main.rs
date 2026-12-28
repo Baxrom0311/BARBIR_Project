@@ -4,6 +4,7 @@ mod applog;
 mod backup;
 mod cafe;
 mod calculator;
+mod customer_display;
 mod db;
 mod fsutil;
 mod startup;
