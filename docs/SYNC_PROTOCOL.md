@@ -296,8 +296,8 @@ back to the outbox (no echo).
   dropped by the applied-id table.
 
 ## Owner web back-office (`/api/v1/web/shops/{shop_id}/...`)
-- Website cookie session + the shop must be linked to the account (404 otherwise). No new event types: every web write is
-  ONE existing event processed by `ProcessSyncBatch` exactly like a push, with device id `web:<account id>` and
+- Website cookie session + the shop must be linked to the account (404 otherwise). Every web write is
+  ONE event the kassas apply (profile edits use the "Profile sync" events below), processed by `ProcessSyncBatch` exactly like a push, with device id `web:<account id>` and
   `created_by` "Egasi (veb)", so every kassa pulls it.
 - `product_upsert`: the full product (stored `cost_price`, `is_active`, `sku`, `track_stock`, `min_qty`/`max_qty` always
   present, `stock_qty` 0 and ignored), `updated_at` = max(now, stored + 1 ms) so the web edit wins the catalog rule. A
@@ -377,6 +377,44 @@ without projecting them.
   per page. `restore/snapshot` `sales` items carry the four item fields and the sale `exchange_id` when set (variants and rules are
   restored from `sync_log` / the daily backup).
 
+## Profile sync (migration 041, all backwards compatible)
+Data that used to stay on one kassa (docs/research/sync-coverage.md). Parsing / validation: `backend/internal/models/profile_sync.go`
+(server) and `desktop/src/db/profile_sync.rs` (kassa). Every event is written in the SAME SQLite transaction as the local change.
+
+Common conflict rule: **the newest `updated_at` wins** (server: newer or equal; kassa: strictly newer). An **absent field keeps the
+stored value** (a partial edit never wipes data; a name is never blanked: `""` means keep). An event **without `updated_at`** is a
+kassa's one-time seed of what it had before this version: it only creates a missing row or fills an empty field, never overwrites.
+A stale event is accepted (marked synced) but not relayed. Local stamps are max(now, stored + 1 ms), so the next local edit always
+wins over a remote stamp from a clock that runs ahead. Web edits use the same rule (`webStamp`).
+
+- **`customer_upsert`** (`entity_id` = customer id). Payload `{id, full_name (customer's name; `name` also accepted), phone, notes
+  (<= 300), created_at, updated_at}`. Never carries or changes the debt (only `customer_debt_tx` does). Server: `customers` row
+  (created with balance 0 when unknown), stamp in `customers.profile_updated_at` (`updated_at` keeps meaning "last ledger change").
+  Kassa: found by id, else by phone, else created with debt 0; a phone that another local customer has is kept local (WARN).
+  Emitted on create (Nasiya form, nasiya checkout) with all fields, and when a checkout learns a phone (only `phone`).
+- **`supplier_upsert`** (`entity_id` = supplier id). Payload `{id, name, phone, notes, deadline_at (YYYY-MM-DD or "" = none),
+  created_at, updated_at}`. Same rules; emitted on create (Ta'minotchilar form, Kirim auto-create) and whenever the payment
+  deadline changes (edit, or cleared by a payment that settles the debt): then only `deadline_at`.
+- **`shop_settings`** (`entity_id` = `shop`). Payload `{settings: {key: value}, updated_at}`. Only these keys sync:
+  `store_name` (<= 80, never blank), `store_phone` (<= 32, printed on receipts instead of the owner phone when set),
+  `receipt_address` (<= 60), `receipt_tagline` (receipt header line, <= 40), `receipt_footer` (<= 60). Any other key is dropped
+  on both sides: printer name / transport / language, paper width, copies, cut, encoding, drawer, auto print, kassa number, PINs,
+  tokens, the owner phone (PIN recovery) and the theme stay on each kassa. Last writer wins **per key** (server table
+  `shop_settings`: `settings` + `stamps` JSON; kassa setting `shop_settings_stamps`); a local save sends only the keys whose value
+  changed, and the server relays only the keys that won.
+- **`quick_products`** (`entity_id` = `quick_products`). Payload `{groups: [{id, name (2..40, unique), position, items: [product
+  id]}] (<= 12 groups, <= 60 products each), updated_at}`. One document per shop, last writer wins on the whole layout; no
+  `groups` key = nothing to apply; `[]` = remove all. Products unknown on a kassa stay in the layout and show once they arrive.
+  Server table `quick_products`. Emitted by every local change of the quick buttons (create / rename / delete / reorder a group,
+  add / remove / move a product).
+- **`product_upsert`** gains optional `mxik` (17 digits or ""), `package_code` (<= 10 digits or ""), `vat_percent` (0..100). Sent
+  only when the kassa has a `product_tax` row; changing the codes on a kassa bumps the product's `updated_at` and queues a
+  `product_upsert`. Applied only when the upsert itself wins; an invalid field is dropped (WARN) without losing the rest of the
+  edit. Server columns `products.mxik / package_code / vat_percent` (NULL = never sent), returned by the web product API.
+- Web back-office: `POST/PUT /customers[/{id}]`, `POST/PUT /suppliers[/{id}]`, `GET/PUT /settings`, `GET/PUT /quick-products`
+  and the tax fields of `POST/PUT /products[/{id}]` each write ONE of these events (see openapi).
+- Older kassas and the phone app ignore the new event types (pull applies unknown types as `Ignored`; the phone reads the
+  catalog only and ignores unknown product fields). Older servers store and relay them verbatim.
 
 ## Stock rules (v2.1, from the code review)
 - **Stock only moves through events**, never through `product_upsert`: the server ignores `stock_qty` in `product_upsert` (inserts new

@@ -484,6 +484,10 @@ type webProductIn struct {
 	IsMarked          bool    `json:"is_marked"`
 	IsActive          *bool   `json:"is_active"`
 	ExpectedUpdatedAt string  `json:"expected_updated_at"`
+	// Tax codes (fiscal receipts): absent = keep, "" = clear.
+	MXIK        *string `json:"mxik"`
+	PackageCode *string `json:"package_code"`
+	VatPercent  *int64  `json:"vat_percent"`
 }
 
 func moneyOK(v int64) bool { return v >= 0 && v <= webMaxMoney }
@@ -561,6 +565,27 @@ func applyProductInput(w http.ResponseWriter, in webProductIn, existing *models.
 	if in.IsActive != nil {
 		p.IsActive = *in.IsActive
 	}
+	if in.MXIK != nil {
+		v := strings.TrimSpace(*in.MXIK)
+		if !models.ValidMXIK(v) {
+			return bad("invalid_mxik")
+		}
+		p.MXIK = &v
+	}
+	if in.PackageCode != nil {
+		v := strings.TrimSpace(*in.PackageCode)
+		if !models.ValidPackageCode(v) {
+			return bad("invalid_package_code")
+		}
+		p.PackageCode = &v
+	}
+	if in.VatPercent != nil {
+		if !models.ValidVatPercent(*in.VatPercent) {
+			return bad("invalid_vat")
+		}
+		v := *in.VatPercent
+		p.VatPercent = &v
+	}
 	if p.IsWeighed {
 		p.PackQty, p.PackBarcode, p.PackSalePrice = 1, nil, nil
 	} else {
@@ -587,13 +612,24 @@ func applyProductInput(w http.ResponseWriter, in webProductIn, existing *models.
 // for what the form did not change (cost_price, is_active, sku, track_stock are always present so nothing is lost).
 func productPayload(p models.Product) map[string]any {
 	track := p.TracksStock()
-	return map[string]any{
+	out := map[string]any{
 		"id": p.ID, "name": p.Name, "barcode": p.Barcode, "pack_barcode": p.PackBarcode, "category": p.Category,
 		"pack_qty": p.PackQty, "stock_qty": 0, "min_stock_qty": p.MinStockQty, "min_qty": p.MinQty, "max_qty": p.MaxQty,
 		"cost_price": p.CostPrice, "sale_price": p.SalePrice, "pack_sale_price": p.PackSalePrice,
 		"is_marked": p.IsMarked, "is_active": p.IsActive, "sku": p.SKU, "is_weighed": p.IsWeighed, "unit": p.Unit,
 		"track_stock": track, "created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
+	// tax codes travel only when known, so a kassa never loses its own codes to an absent value
+	if p.MXIK != nil {
+		out["mxik"] = *p.MXIK
+	}
+	if p.PackageCode != nil {
+		out["package_code"] = *p.PackageCode
+	}
+	if p.VatPercent != nil {
+		out["vat_percent"] = *p.VatPercent
+	}
+	return out
 }
 
 // webStamp returns a timestamp strictly newer than prev (RFC3339) and not older than now, so a web edit always

@@ -9,6 +9,7 @@ export interface Product {
   unit: string; is_weighed: boolean; pack_qty: number; stock_qty: number; min_stock_qty: number; min_qty: number; max_qty: number
   cost_price: number; sale_price: number; pack_sale_price: number | null; is_marked: boolean; is_active: boolean
   expiry_date: string | null; expiry_days: number | null; created_at: string; updated_at: string
+  mxik?: string; package_code?: string; vat_percent?: number
 }
 export interface Day { date: string; revenue: number; receipts: number; profit: number }
 export interface TopProduct { product_id: string; name: string; qty: number; revenue: number; profit: number; is_weighed: boolean }
@@ -34,7 +35,18 @@ export interface Intake {
   notes: string; created_by: string; created_at: string; expiry_date?: string; is_weighed: boolean
 }
 export interface Writeoff { id: string; product_id: string; product_name: string; qty_base: number; unit_cost: number; total_loss: number; reason: string; created_by: string; created_at: string; is_weighed: boolean }
-export interface Party { id: string; name: string; phone: string; balance_uzs: number; created_at: string; updated_at: string; last_tx_at: string }
+export interface Party {
+  id: string; name: string; phone: string; balance_uzs: number; created_at: string; updated_at: string; last_tx_at: string
+  notes: string; deadline_at: string; profile_updated_at: string
+}
+export interface PartyInput { name?: string; phone?: string; notes?: string; deadline_at?: string; expected_updated_at?: string }
+/** Shop-wide receipt / shop settings that sync to every kassa (printer, paper, copies stay on each kassa). */
+export interface ShopSettingValues { store_name: string; store_phone: string; receipt_address: string; receipt_tagline: string; receipt_footer: string }
+export interface ShopSettings { settings: ShopSettingValues; stamps: Record<string, string>; updated_at: string; updated_by: string }
+export interface QuickItem { product_id: string; name: string; barcode: string; sale_price: number; active: boolean; missing: boolean }
+export interface QuickGroup { id: string; name: string; position: number; items: QuickItem[] }
+export interface QuickProducts { groups: QuickGroup[]; updated_at: string; updated_by: string }
+export interface QuickGroupInput { id?: string; name: string; items: string[] }
 export interface LedgerLine { id: string; tx_type: string; amount_uzs: number; delta_uzs: number; payment_method: string; note: string; created_by: string; created_at: string; kassa_no: number }
 export interface CashOp { id: string; kind: string; amount_uzs: number; reason: string; note: string; created_by: string; created_at: string }
 export interface CartRemoval { id: string; cashier_name: string; product_name: string; qty_base: number; unit: string; amount: number; action: string; created_at: string }
@@ -60,6 +72,7 @@ export interface ProductInput {
   name: string; barcode: string; pack_barcode: string; category: string; sku?: string; unit: string; pack_qty: number
   sale_price: number; pack_sale_price: number; cost_price: number; min_stock_qty: number; min_qty: number; max_qty: number
   is_marked: boolean; is_active?: boolean; expected_updated_at?: string
+  mxik?: string; package_code?: string; vat_percent?: number
 }
 export interface IntakeInput {
   product_id: string; packs: number; units: number; unit_cost?: number; pack_cost?: number; paid_uzs?: number
@@ -109,6 +122,15 @@ export function bo(shop: string) {
     party: (kind: 'suppliers' | 'customers', pid: string) => request<{ party: Party; ledger: LedgerLine[] }>('GET', `${b}/${kind}/${id(pid)}`),
     pay: (kind: 'suppliers' | 'customers', pid: string, p: { amount_uzs: number; payment_method?: string; note?: string }) =>
       request<{ party: Party; ledger: LedgerLine[] }>('POST', `${b}/${kind}/${id(pid)}/payments`, p),
+    createParty: (kind: 'suppliers' | 'customers', p: PartyInput) =>
+      request<{ party: Party; ledger: LedgerLine[]; event_id: string }>('POST', `${b}/${kind}`, p),
+    updateParty: (kind: 'suppliers' | 'customers', pid: string, p: PartyInput) =>
+      request<{ party: Party; ledger: LedgerLine[]; event_id: string }>('PUT', `${b}/${kind}/${id(pid)}`, p),
+    settings: () => request<ShopSettings>('GET', `${b}/settings`),
+    putSettings: (settings: Partial<ShopSettingValues>) => request<ShopSettings & { event_id: string }>('PUT', `${b}/settings`, { settings }),
+    quickProducts: () => request<QuickProducts>('GET', `${b}/quick-products`),
+    putQuickProducts: (groups: QuickGroupInput[], expected_updated_at?: string) =>
+      request<QuickProducts & { event_id: string }>('PUT', `${b}/quick-products`, { groups, expected_updated_at }),
     shifts: (q: Query) => request<{ shifts: Shift[]; next_cursor: string | null }>('GET', `${b}/shifts${qs(q)}`),
     shift: (sid: string) => request<Shift>('GET', `${b}/shifts/${id(sid)}`),
     acceptShift: (sid: string, received_cash: number) => request<Shift>('POST', `${b}/shifts/${id(sid)}/accept`, { received_cash, accepted_by: 'Egasi (veb)' }),
@@ -128,7 +150,20 @@ export function boError(e: unknown): string {
   if (e.network) return 'Internetga ulanib bo‘lmadi. Ulanishni tekshirib, qayta urining.'
   const m: Record<string, string> = {
     not_found: 'Topilmadi.',
-    stale: 'Bu tovarni hozirgina boshqa joyda o‘zgartirishdi. Sahifani yangilab, qayta saqlang.',
+    stale: 'Bu ma’lumotni hozirgina boshqa joyda (kassada) o‘zgartirishdi. Sahifani yangilab, qayta saqlang.',
+    phone_taken: 'Bu telefon raqam boshqa hamkorda bor.',
+    name_taken: 'Bunday nomli hamkor allaqachon bor.',
+    invalid_note: 'Izoh juda uzun (300 belgigacha).',
+    invalid_deadline: 'To‘lov muddati noto‘g‘ri (sana tanlang).',
+    unknown_setting: 'Bu sozlamani vebdan o‘zgartirib bo‘lmaydi.',
+    invalid_store_name: 'Do‘kon nomini kiriting (kamida 2 belgi).',
+    invalid_receipt_address: 'Manzil 60 belgidan oshmasin.',
+    invalid_receipt_tagline: 'Chek sarlavhasi 40 belgidan oshmasin.',
+    invalid_receipt_footer: 'Chek oxiridagi matn 60 belgidan oshmasin.',
+    invalid_mxik: 'MXIK kodi aynan 17 ta raqam bo‘lishi kerak.',
+    invalid_package_code: 'O‘ram kodi faqat raqam (10 tagacha).',
+    invalid_vat: 'QQS 0 dan 100 gacha bo‘lsin.',
+    invalid_groups: 'Bo‘limlar noto‘g‘ri: nomi 2–40 belgi, takrorlanmasin; 12 tagacha bo‘lim, har birida 60 tagacha tovar.',
     barcode_taken: 'Bu shtrix-kod boshqa tovarda bor (arxivdagi tovarda ham bo‘lishi mumkin).',
     pack_barcode_taken: 'Bu blok shtrix-kodi boshqa tovarda bor.',
     unit_locked: 'Qoldig‘i yoki tarixi bor tovarning o‘lchov birligini o‘zgartirib bo‘lmaydi.',

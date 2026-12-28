@@ -67,14 +67,35 @@ impl Database {
         })
     }
 
+    /// Saves the tax codes. When they changed and the product exists, its `updated_at` is bumped (strictly newer, so
+    /// every other kassa's newer-wins rule takes it) and a `product_upsert` carrying the codes is queued in the same
+    /// transaction: the cloud and the other kassas of the shop get them too.
     pub fn set_product_tax(&self, product_id: &str, tax: &ProductTax) -> DbResult<()> {
         self.with_conn(|c| {
-            c.execute(
+            let tx = c.transaction()?;
+            let old = tx
+                .query_row(
+                    "SELECT mxik, package_code, vat_percent FROM product_tax WHERE product_id = ?1",
+                    params![product_id],
+                    |r| Ok(ProductTax { mxik: r.get(0)?, package_code: r.get(1)?, vat_percent: r.get(2)? }),
+                )
+                .optional()?;
+            tx.execute(
                 "INSERT INTO product_tax (product_id, mxik, package_code, vat_percent) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(product_id) DO UPDATE SET mxik = excluded.mxik,
                      package_code = excluded.package_code, vat_percent = excluded.vat_percent",
                 params![product_id, tax.mxik, tax.package_code, tax.vat_percent],
             )?;
+            if old.as_ref() != Some(tax) {
+                let sql = format!("SELECT {} FROM products WHERE id = ?1", super::products::PRODUCT_SELECT_COLS);
+                let product = tx.query_row(&sql, params![product_id], super::products::map_product_row).optional()?;
+                if let Some(mut p) = product {
+                    p.updated_at = super::profile_sync::local_stamp(&p.updated_at);
+                    tx.execute("UPDATE products SET updated_at = ?1 WHERE id = ?2", params![p.updated_at, product_id])?;
+                    super::products::enqueue_product_upsert(&tx, None, &p)?;
+                }
+            }
+            tx.commit()?;
             Ok(())
         })
     }

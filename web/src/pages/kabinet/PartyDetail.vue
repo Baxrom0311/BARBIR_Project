@@ -5,6 +5,7 @@ import { bo, failMessage, SAVED_NOTE, shell, type LedgerLine, type Party } from 
 import { formatDateTime, formatDelta, formatSom, paymentLabel, parseIntInput } from '../../lib/format'
 import StateBox from '../../components/bo/StateBox.vue'
 import Notice from '../../components/bo/Notice.vue'
+import PartyForm from '../../components/bo/PartyForm.vue'
 
 const route = useRoute()
 const kind = computed<'suppliers' | 'customers'>(() => (route.query.tur === 'customers' ? 'customers' : 'suppliers'))
@@ -28,6 +29,9 @@ async function load() {
   }
 }
 onMounted(load)
+function onEdited(p: Party) {
+  party.value = p
+}
 
 const pay = reactive({ amount: '', method: 'cash', note: '' })
 const busy = ref(false)
@@ -62,6 +66,8 @@ async function submit() {
         <template v-if="party">
           <h1 class="text-2xl font-extrabold tracking-tight">{{ party.name }}</h1>
           <p class="num text-mute">{{ party.phone || 'Telefon yo‘q' }}</p>
+          <p v-if="kind === 'suppliers' && party.deadline_at" class="num text-sm font-semibold text-warn" data-test="deadline">To‘lov muddati: {{ party.deadline_at }}</p>
+          <p v-if="party.notes" class="text-sm text-mute" data-test="notes">{{ party.notes }}</p>
           <div class="mt-4 grid gap-4 lg:grid-cols-3">
             <div class="space-y-4">
               <div class="rounded-2xl border border-line bg-card p-4">
@@ -81,6 +87,7 @@ async function submit() {
                 <button type="submit" class="btn btn-primary btn-sm mt-3 w-full gap-2" :disabled="busy" data-test="pay-save"><span v-if="busy" class="spinner" aria-hidden="true" />Saqlash</button>
                 <Notice :ok="ok" :error="err" />
               </form>
+              <PartyForm :kind="kind" :party="party" @saved="onEdited" />
             </div>
             <div class="rounded-2xl border border-line bg-card p-4 lg:col-span-2">
               <h2 class="font-extrabold">Tarix</h2>

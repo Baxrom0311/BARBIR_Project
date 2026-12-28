@@ -4,11 +4,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { bo, failMessage, shell, type Party } from '../../lib/backoffice'
 import { formatDateTime, formatSom } from '../../lib/format'
 import StateBox from '../../components/bo/StateBox.vue'
+import PartyForm from '../../components/bo/PartyForm.vue'
 
 const route = useRoute()
 const router = useRouter()
 const tab = ref<'suppliers' | 'customers'>(route.query.tab === 'customers' ? 'customers' : 'suppliers')
 watch(tab, (t) => router.replace({ query: { tab: t } }))
+const adding = ref(false)
+watch(tab, () => { adding.value = false })
+function added(p: Party) {
+  adding.value = false
+  router.push({ path: '/kabinet/hamkor', query: { tur: tab.value, id: p.id } })
+}
 const rows = ref<Party[]>([])
 const q = ref('')
 const loading = ref(true)
@@ -43,9 +50,13 @@ const total = computed(() => rows.value.reduce((a, r) => a + Math.max(0, r.balan
         <button type="button" role="tab" :aria-selected="tab === 'customers'" class="min-h-[40px] rounded-lg px-3 text-sm font-bold" :class="tab === 'customers' ? 'bg-brand text-[#04130d]' : 'text-mute'" data-test="tab-customers" @click="tab = 'customers'">Mijozlar (nasiya)</button>
       </div>
       <input v-model="q" type="search" class="field max-w-xs" placeholder="Ism yoki telefon" aria-label="Qidirish" />
+      <button v-if="!adding" type="button" class="btn btn-primary btn-sm" data-test="new-party" @click="adding = true">+ {{ tab === 'suppliers' ? 'Yangi ta’minotchi' : 'Yangi mijoz' }}</button>
+    </div>
+    <div v-if="adding" class="mt-4 max-w-lg">
+      <PartyForm :kind="tab" @saved="added" @cancel="adding = false" />
     </div>
     <p class="num mt-3 text-sm text-mute">{{ tab === 'suppliers' ? 'Ta’minotchilarga jami qarz' : 'Mijozlarning jami qarzi' }}: <span class="font-extrabold text-ink" data-test="total">{{ formatSom(total) }}</span></p>
-    <p class="mt-1 text-xs text-mute">Yangi hamkor kassada (kirim yoki nasiya sotuvida) yoki kirim formasida paydo bo‘ladi.</p>
+    <p class="mt-1 text-xs text-mute">Hamkor kassada (kirim yoki nasiya sotuvida) yoki shu yerda qo‘shiladi. O‘zgarishlar kassalarga internet orqali yetib boradi.</p>
     <div class="mt-4">
       <StateBox :loading="loading" :error="error" :empty="!shown.length" :empty-text="tab === 'suppliers' ? 'Ta’minotchilar yo‘q.' : 'Nasiya mijozlari yo‘q.'" @retry="load">
         <ul class="divide-y divide-line rounded-2xl border border-line bg-card">

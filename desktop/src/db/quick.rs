@@ -1,5 +1,6 @@
 //! Quick products: the owner groups everyday products into sections (Sut, Non, Kokatlar, Paketlar ...), the cashier
-//! taps a section and then a product. Local to each kassa.
+//! taps a section and then a product. Every change queues the whole layout as one `quick_products` event (same
+//! transaction), so the cloud, the web panel and the other kassas of the shop share it (db/profile_sync.rs).
 #![allow(unused_imports)]
 use super::*;
 use rusqlite::{params, OptionalExtension};
@@ -60,7 +61,10 @@ impl Database {
                 return Err(DbError::Validation("Bo'limlar soni 12 tadan oshmasligi kerak".into()));
             }
             let pos: i64 = conn.query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM quick_groups", [], |r| r.get(0))?;
-            conn.execute("INSERT INTO quick_groups (id, name, position) VALUES (?1, ?2, ?3)", params![id, name, pos])?;
+            let tx = conn.transaction()?;
+            tx.execute("INSERT INTO quick_groups (id, name, position) VALUES (?1, ?2, ?3)", params![id, name, pos])?;
+            super::profile_sync::enqueue_quick_products(&tx)?;
+            tx.commit()?;
             Ok(())
         })?;
         Ok(id)
@@ -69,10 +73,13 @@ impl Database {
     pub fn rename_quick_group(&self, id: &str, name: &str) -> DbResult<()> {
         let name = crate::validation::validate_entity_name(name, "Bo'lim nomi", 2, 40)?;
         self.with_conn(|conn| {
-            let n = conn.execute("UPDATE quick_groups SET name = ?1 WHERE id = ?2", params![name, id])?;
+            let tx = conn.transaction()?;
+            let n = tx.execute("UPDATE quick_groups SET name = ?1 WHERE id = ?2", params![name, id])?;
             if n == 0 {
                 return Err(DbError::NotFound("Bo'lim topilmadi".into()));
             }
+            super::profile_sync::enqueue_quick_products(&tx)?;
+            tx.commit()?;
             Ok(())
         })
     }
@@ -81,7 +88,9 @@ impl Database {
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM quick_items WHERE group_id = ?1", params![id])?;
-            tx.execute("DELETE FROM quick_groups WHERE id = ?1", params![id])?;
+            if tx.execute("DELETE FROM quick_groups WHERE id = ?1", params![id])? > 0 {
+                super::profile_sync::enqueue_quick_products(&tx)?;
+            }
             tx.commit()?;
             Ok(())
         })
@@ -102,6 +111,7 @@ impl Database {
             for (pos, gid) in order.iter().enumerate() {
                 tx.execute("UPDATE quick_groups SET position = ?1 WHERE id = ?2", params![pos as i64, gid])?;
             }
+            super::profile_sync::enqueue_quick_products(&tx)?;
             tx.commit()?;
             Ok(())
         })
@@ -119,17 +129,26 @@ impl Database {
                 params![group_id],
                 |r| r.get(0),
             )?;
-            conn.execute(
+            let tx = conn.transaction()?;
+            let added = tx.execute(
                 "INSERT OR IGNORE INTO quick_items (group_id, product_id, position) VALUES (?1, ?2, ?3)",
                 params![group_id, product_id, pos],
             )?;
+            if added > 0 {
+                super::profile_sync::enqueue_quick_products(&tx)?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }
 
     pub fn remove_quick_item(&self, group_id: &str, product_id: &str) -> DbResult<()> {
         self.with_conn(|conn| {
-            conn.execute("DELETE FROM quick_items WHERE group_id = ?1 AND product_id = ?2", params![group_id, product_id])?;
+            let tx = conn.transaction()?;
+            if tx.execute("DELETE FROM quick_items WHERE group_id = ?1 AND product_id = ?2", params![group_id, product_id])? > 0 {
+                super::profile_sync::enqueue_quick_products(&tx)?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }
@@ -155,6 +174,7 @@ impl Database {
                     params![pos as i64, group_id, pid],
                 )?;
             }
+            super::profile_sync::enqueue_quick_products(&tx)?;
             tx.commit()?;
             Ok(())
         })

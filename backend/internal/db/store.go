@@ -443,6 +443,10 @@ func (s *Store) processEvent(ctx context.Context, tx pgx.Tx, deviceID string, ev
 		return nil
 	}
 
+	if handled, err := processProfileEvent(ctx, tx, shop, deviceID, ev, effects); handled {
+		return err
+	}
+
 	switch ev.EventType {
 	case "product_upsert":
 		p, flags, err := parseProductUpsert(ev.Payload)
@@ -523,6 +527,10 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 			// is not relayed to the other kassas either.
 			effects.skipLog = true
 			return nil
+		}
+		// Tax codes (MXIK, package code, VAT %): only the fields the payload carries, invalid ones dropped.
+		if err := applyProductTax(ctx, tx, shop, p.ID, p.Tax()); err != nil {
+			return err
 		}
 		// The pull log must carry what every kassa requires (cost_price, is_active) even when the sender
 		// (REST / web edit) left them out: the stored values fill the gap.

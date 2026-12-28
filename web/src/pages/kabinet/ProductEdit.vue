@@ -23,6 +23,7 @@ const confirmArchive = ref(false)
 const f = reactive({
   name: '', barcode: '', pack_barcode: '', category: '', sku: '', unit: 'dona', pack_qty: '1',
   sale_price: '', pack_sale_price: '', cost: '', min_stock_qty: '0', min_qty: '0', max_qty: '0', is_marked: false,
+  mxik: '', package_code: '', vat: '',
 })
 const measured = computed(() => isMeasured(f.unit))
 const unitWord = computed(() => (measured.value ? f.unit : 'dona'))
@@ -33,6 +34,7 @@ function fill(p: Product) {
     name: p.name, barcode: p.barcode, pack_barcode: p.pack_barcode ?? '', category: p.category, sku: p.sku, unit: p.unit || 'dona',
     pack_qty: String(p.pack_qty), sale_price: String(p.sale_price), pack_sale_price: p.pack_sale_price ? String(p.pack_sale_price) : '',
     cost: String(p.cost_price), min_stock_qty: String(p.min_stock_qty), min_qty: String(p.min_qty), max_qty: String(p.max_qty), is_marked: p.is_marked,
+    mxik: p.mxik ?? '', package_code: p.package_code ?? '', vat: p.vat_percent === undefined || p.vat_percent === null ? '' : String(p.vat_percent),
   })
   costMode.value = 'dona'
 }
@@ -53,7 +55,7 @@ onMounted(load)
 // the same page is reused when the link changes (another product, or "+ Yangi tovar")
 watch(() => route.query.id, (v) => {
   if (v && v !== product.value?.id) load()
-  else if (!v && product.value) { product.value = null; Object.assign(f, { name: "", barcode: "", pack_barcode: "", category: "", sku: "", unit: "dona", pack_qty: "1", sale_price: "", pack_sale_price: "", cost: "", min_stock_qty: "0", min_qty: "0", max_qty: "0", is_marked: false }); ok.value = ""; err.value = "" }
+  else if (!v && product.value) { product.value = null; Object.assign(f, { name: "", barcode: "", pack_barcode: "", category: "", sku: "", unit: "dona", pack_qty: "1", sale_price: "", pack_sale_price: "", cost: "", min_stock_qty: "0", min_qty: "0", max_qty: "0", is_marked: false, mxik: "", package_code: "", vat: "" }); ok.value = ""; err.value = "" }
 })
 
 /** Builds the request body; returns an error message instead when a number is not valid. */
@@ -71,6 +73,19 @@ function build(): ProductInput | string {
   }
   for (const v of Object.values(fields)) if (typeof v === 'string') return v
   if (!f.name.trim()) return 'Tovar nomini kiriting.'
+  // Tax codes (fiscal receipts): sent only when typed or changed; an untouched empty field keeps the kassas' codes.
+  const tax: Partial<ProductInput> = {}
+  const mxik = f.mxik.trim()
+  const pkg = f.package_code.trim()
+  if (mxik && !/^\d{17}$/.test(mxik)) return 'MXIK kodi aynan 17 ta raqam bo‘lishi kerak.'
+  if (pkg && !/^\d{1,10}$/.test(pkg)) return 'O‘ram kodi faqat raqam (10 tagacha).'
+  if (mxik || product.value?.mxik !== undefined) tax.mxik = mxik
+  if (pkg || product.value?.package_code !== undefined) tax.package_code = pkg
+  if (f.vat.trim() !== '') {
+    const v = parseIntInput(f.vat)
+    if (v === null || v < 0 || v > 100) return 'QQS 0 dan 100 gacha bo‘lsin.'
+    tax.vat_percent = v
+  }
   let cost = fields.cost as number
   if (costMode.value === 'blok' && !measured.value && (packQty as number) > 1) cost = Math.round(cost / (packQty as number))
   return {
@@ -78,7 +93,7 @@ function build(): ProductInput | string {
     sku: f.sku.trim(), unit: f.unit, pack_qty: packQty as number, sale_price: fields.sale_price as number,
     pack_sale_price: measured.value ? 0 : (fields.pack_sale_price as number), cost_price: cost,
     min_stock_qty: fields.min_stock_qty as number, min_qty: fields.min_qty as number, max_qty: fields.max_qty as number,
-    is_marked: f.is_marked, expected_updated_at: product.value?.updated_at,
+    is_marked: f.is_marked, expected_updated_at: product.value?.updated_at, ...tax,
   }
 }
 
@@ -176,6 +191,12 @@ const stock = computed(() => (product.value ? formatStock(product.value.stock_qt
                 <div><label for="p-max" class="label">max</label><input id="p-max" v-model="f.max_qty" class="field num" inputmode="numeric" /></div>
               </div>
               <label class="flex min-h-[44px] items-center gap-3 sm:col-span-2"><input v-model="f.is_marked" type="checkbox" class="h-5 w-5" /> Markirovkali (Asl Belgisi, DataMatrix)</label>
+              <fieldset class="grid gap-3 sm:col-span-2 sm:grid-cols-3">
+                <legend class="label">Soliq (fiskal chek uchun, ixtiyoriy)</legend>
+                <div><label for="p-mxik" class="label">MXIK kodi</label><input id="p-mxik" v-model="f.mxik" class="field num" inputmode="numeric" maxlength="17" placeholder="17 ta raqam" data-test="mxik" /></div>
+                <div><label for="p-pkg" class="label">O‘ram kodi</label><input id="p-pkg" v-model="f.package_code" class="field num" inputmode="numeric" maxlength="10" data-test="package-code" /></div>
+                <div><label for="p-vat" class="label">QQS, %</label><input id="p-vat" v-model="f.vat" class="field num" inputmode="numeric" placeholder="12" data-test="vat" /></div>
+              </fieldset>
             </div>
             <div class="mt-4 flex flex-wrap gap-2">
               <button type="submit" class="btn btn-primary btn-sm gap-2" :disabled="saving" data-test="save"><span v-if="saving" class="spinner" aria-hidden="true" />Saqlash</button>

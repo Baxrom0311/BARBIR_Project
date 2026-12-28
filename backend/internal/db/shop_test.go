@@ -78,6 +78,8 @@ func TestStoreFailsClosedWithoutShop(t *testing.T) {
 	_, _, got["GetShopModules"] = s.GetShopModules(ctx)
 	_, got["ListPriceLists"] = s.ListPriceLists(ctx)
 	_, got["ListProductPrices"] = s.ListProductPrices(ctx, "pl")
+	_, got["WebGetShopSettings"] = s.WebGetShopSettings(ctx)
+	_, got["WebGetQuickProducts"] = s.WebGetQuickProducts(ctx)
 	_, got["CafeStatsRange"] = s.CafeStatsRange(ctx, "2026-12-01", "2026-12-02")
 	_, got["CafeReport"] = s.CafeReport(ctx, "2026-12-01", "2026-12-02")
 	_, got["CafeDishReport"] = s.CafeDishReport(ctx, "osh", "2026-12-01", "2026-12-02", "2026-12-02")
