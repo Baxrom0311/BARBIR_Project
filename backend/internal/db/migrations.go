@@ -56,6 +56,7 @@ var schemaMigrations = []migration{
 	{"032", "device_telemetry", deviceTelemetrySQL},
 	{"033", "alerts", alertsSQL},
 	{"034", "business_modules", businessModulesSQL},
+	{"035", "device_codes", deviceCodesSQL},
 }
 
 // migrationLockKey is the session advisory lock that serializes migrations across server instances.

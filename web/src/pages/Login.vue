@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useHead } from '@unhead/vue'
 import { uz } from '../i18n/uz'
 import { api, mapAuthError } from '../lib/api'
-import { checkSession, session } from '../lib/session'
+import { checkSession, safeNext, session } from '../lib/session'
 import { formatUzPhone, isValidUzPhone, phoneToWire } from '../lib/validation'
 import AuthShell from '../components/AuthShell.vue'
 import PasswordField from '../components/PasswordField.vue'
 
 const a = uz.auth
 const router = useRouter()
+const route = useRoute()
+// After login: back to the kassa onboarding page when it sent us here, else the cabinet.
+const next = safeNext(route.query.next)
+const signupLink = next === '/kabinet' ? '/royxat' : { path: '/royxat', query: { next } }
 useHead({ title: `${a.meta.login} — ${uz.brand}`, meta: [{ name: 'robots', content: 'noindex' }], link: [{ rel: 'canonical', href: 'https://baribiz.uz/kirish' }] })
 
 const phone = ref('+998 ')
@@ -23,7 +27,7 @@ const passEl = ref<InstanceType<typeof PasswordField> | null>(null)
 
 onMounted(async () => {
   await checkSession()
-  if (session.status === 'in') router.replace('/kabinet')
+  if (session.status === 'in') router.replace(next)
 })
 
 function onPhone(e: Event) {
@@ -50,7 +54,7 @@ async function submit() {
     await api.login({ phone: phoneToWire(phone.value), password: password.value })
     password.value = ''
     session.status = 'in'
-    await router.push('/kabinet')
+    await router.push(next)
   } catch (e) {
     const m = mapAuthError(e)
     password.value = ''
@@ -73,6 +77,6 @@ async function submit() {
         <span v-if="busy" class="spinner" aria-hidden="true" />{{ busy ? a.sending : a.loginBtn }}
       </button>
     </form>
-    <template #foot>{{ a.loginNoAccount }} <RouterLink to="/royxat" class="font-bold text-brand-ink underline">{{ a.loginToSignup }}</RouterLink></template>
+    <template #foot>{{ a.loginNoAccount }} <RouterLink :to="signupLink" class="font-bold text-brand-ink underline">{{ a.loginToSignup }}</RouterLink></template>
   </AuthShell>
 </template>

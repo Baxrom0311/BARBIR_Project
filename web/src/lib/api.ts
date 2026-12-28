@@ -5,6 +5,13 @@ export interface ShopInfo { shop_id: string; store_name: string; license: Licens
 export interface Me { account_id: string; phone: string; shops: ShopInfo[] }
 export interface SessionRow { id: string; device_name: string; kind: 'pos' | 'phone' | 'unknown'; created_at: string; last_seen: string; ip_masked: string; via: string; current?: boolean }
 export interface AuthResult { phone: string; shops: { shop_id: string; store_name: string }[] }
+export interface CodeName { code: string; name: string }
+export interface DeviceCodeInfo {
+  user_code: string; device_name: string; device_kind: string; device_id_tail: string; ip: string
+  requested_seconds_ago: number; expires_in: number
+  shops: { shop_id: string; store_name: string }[]; business_types: CodeName[]; plans: CodeName[]
+}
+export interface DeviceApproval { code: string; shop_id?: string; store_name?: string; business_type: string; plan: string }
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, public retryAfter: number | null = null) {
@@ -44,6 +51,16 @@ export const api = {
   sessions: (shopId: string) => request<{ sessions: SessionRow[] }>('GET', `/shops/${encodeURIComponent(shopId)}/sessions`),
   revoke: (shopId: string, sid: string) => request<{ ok: boolean }>('DELETE', `/shops/${encodeURIComponent(shopId)}/sessions/${encodeURIComponent(sid)}`),
   addShop: (store_name: string) => request<{ shop_id: string; store_name: string }>('POST', '/shops', { store_name }),
+  deviceCode: (code: string) => request<DeviceCodeInfo>('GET', `/device-codes?code=${encodeURIComponent(code)}`),
+  approveDevice: (b: DeviceApproval) => request<{ ok: boolean; shop_id: string; store_name: string }>('POST', '/device-codes/approve', b),
+  denyDevice: (code: string) => request<{ ok: boolean }>('POST', '/device-codes/deny', { code }),
+}
+
+/** Normalizes a typed / scanned onboarding code: 6 symbols of the kassa alphabet (no 0/O/1/I), or '' when invalid. */
+export function normalizeDeviceCode(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const s = raw.toUpperCase().replace(/[\s-]/g, '')
+  return /^[A-HJ-NP-Z2-9]{6}$/.test(s) ? s : ''
 }
 
 export type AuthField = 'phone' | 'password' | 'store' | null

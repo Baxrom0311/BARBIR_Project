@@ -28,6 +28,7 @@ mod responsive;
 mod dev_preview;
 mod callbacks;
 mod cart_audit;
+mod device_onboarding;
 mod cart_logic;
 mod view;
 
@@ -326,8 +327,10 @@ fn main() {
         .unwrap_or(false);
 
     ui.set_is_authenticated(false);
+    // A shop that is not activated yet starts on the onboarding screen (QR + code, Demo rejim, Usta rejimi); the
+    // activation-code form (stage 0) stays reachable from there for offline installs.
     ui.set_auth_stage(if !shop_activated {
-        0
+        3
     } else if !pin_configured {
         1
     } else {
@@ -335,6 +338,7 @@ fn main() {
     });
     ui.set_auth_pin_length(0);
     ui.set_auth_pin_confirm_step(false);
+    ui.global::<OnboardState>().set_demo_mode(db.demo_mode());
     // First run only: the activation code is shown on the activation screen itself (nobody has a PIN yet and the
     // person at the monoblok is the owner). It is gone for good once the shop is activated.
     ui.set_activation_code_hint(

@@ -91,8 +91,12 @@ impl LicenseHandle {
         let device_id = self.db.get_setting("device_id").ok().flatten().unwrap_or_default();
         let reply = client::call(path, key, &device_id, &fp).await?;
         let st_real = now_unix();
-        // Re-read on every trial/activate/refresh so a rotated shop token reaches the sync worker and the QR.
-        self.db.store_shop_credentials(reply.shop_id.as_deref(), reply.sync_token.as_deref());
+        // Re-read on every trial/activate/refresh so a rotated shop token reaches the sync worker and the QR. A kassa
+        // the owner linked to their account (device onboarding) keeps that shop: the license reply would point back
+        // at this machine's own trial shop.
+        if !self.db.shop_bound_to_account() {
+            self.db.store_shop_credentials(reply.shop_id.as_deref(), reply.sync_token.as_deref());
+        }
         if let Some(token) = reply.token.as_deref() {
             // never store a token we could not verify ourselves
             let claims = state::verify_token(&super::public_key_b64(), token)

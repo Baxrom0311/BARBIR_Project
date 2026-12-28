@@ -68,6 +68,8 @@ var isoShopRoutes = []string{
 	"delete /api/v1/web/shops/{shop_id}/sessions/{id}",
 	"get /api/v1/web/sessions",
 	"delete /api/v1/web/sessions/{id}",
+	"get /api/v1/web/device-codes",
+	"post /api/v1/web/device-codes/approve",
 	"get /api/v1/shop/features",
 	"put /api/v1/shop/features",
 	"get /api/v1/shop/modules",
@@ -82,7 +84,8 @@ var isoShopRoutes = []string{
 }
 
 // isoNonShopRoutes carry no shop data behind a shop token: public pages and bootstrap (trial, activation,
-// login / signup, QR and link start), the license admin API and the vendor alert / fleet / shop-device views (their
+// login / signup, QR and link start, device onboarding codes: a kassa has no shop until the owner approves it and
+// a refusal touches no shop), the license admin API and the vendor alert / fleet / shop-device views (their
 // own admin token), app updates (shared files) and the website login itself. /pair is the pairing QR page (covered by TestPairingHandsOutCallersShopToken).
 // /menu/{token} (public QR menu + waiter call) resolves its shop from the unguessable menu token only, never from
 // a shop token (covered by the qrmenu / qrcall tests).
@@ -103,6 +106,8 @@ var isoNonShopRoutes = []string{
 	"post /api/v1/auth/link/claim",
 	"post /api/v1/auth/qr/start",
 	"post /api/v1/auth/qr/status",
+	"post /api/v1/device/codes",
+	"post /api/v1/device/token",
 	"get /api/v1/admin/licenses",
 	"post /api/v1/admin/licenses",
 	"post /api/v1/admin/licenses/{key}/revoke",
@@ -120,6 +125,7 @@ var isoNonShopRoutes = []string{
 	"post /api/v1/web/auth/register",
 	"post /api/v1/web/auth/login",
 	"post /api/v1/web/auth/logout",
+	"post /api/v1/web/device-codes/deny",
 }
 
 func TestIsolationCoversEveryEndpoint(t *testing.T) {
@@ -548,6 +554,21 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 		if v.cookie != "" {
 			expect(run("write", v, isoCase{route: "post /api/v1/web/shops", method: "POST", path: "/api/v1/web/shops", web: true,
 				body: map[string]any{"store_name": "Filial " + v.marker}}), http.StatusOK, "add shop "+v.name)
+			// Device onboarding: the code lists only the caller's shops, and a kassa can be put into own shops only.
+			dc := newDeviceCode(t, e.h, "9.7.7.1:1", "iso-kassa-"+v.marker, v.marker)
+			run("write", v, isoCase{route: "get /api/v1/web/device-codes", method: "GET", path: "/api/v1/web/device-codes?code=" + dc.UserCode, web: true, own: true})
+			for _, o := range all {
+				if o != v && o.cookie != "" {
+					expect(run("write", v, isoCase{route: "post /api/v1/web/device-codes/approve", method: "POST", path: "/api/v1/web/device-codes/approve", web: true,
+						body: map[string]any{"code": dc.UserCode, "shop_id": o.shop, "business_type": "grocery", "plan": "bepul"}}),
+						http.StatusNotFound, v.name+" puts a kassa into "+o.name+"'s shop")
+				}
+			}
+			expect(run("write", v, isoCase{route: "post /api/v1/web/device-codes/approve", method: "POST", path: "/api/v1/web/device-codes/approve", web: true,
+				body: map[string]any{"code": dc.UserCode, "shop_id": v.shop, "business_type": "grocery", "plan": "bepul"}}), http.StatusOK, "approve kassa "+v.name)
+			if p := pollDevice(t, e.h, dc, "iso-kassa-"+v.marker, v.marker); p.Status != "approved" || p.ShopID != v.shop {
+				t.Errorf("%s onboarding poll: %+v", v.name, p)
+			}
 		}
 		logout := *v
 		logout.tok = v.logoutTok

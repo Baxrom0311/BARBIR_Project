@@ -23,6 +23,7 @@ mod devices;
 mod keyboard;
 mod license;
 mod nasiya;
+mod onboarding;
 pub(crate) mod shift;
 pub(crate) mod shift_screens;
 pub(crate) mod staffmgmt;
@@ -67,6 +68,7 @@ pub(crate) fn register_all(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     keyboard::register(ui, state);
     license::register(ui, state);
     nasiya::register(ui, state);
+    onboarding::register(ui, state);
     shift::register(ui, state);
     shift_screens::register(ui, state);
     staffmgmt::register(ui, state);

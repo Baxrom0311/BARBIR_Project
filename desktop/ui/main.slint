@@ -44,6 +44,7 @@ import {
     PrintLogRow,
 } from "theme.slint";
 import { DevicesState, DeviceRow, SyncHealth } from "devices.slint";
+import { OnboardState, OnboardingScreen, DemoBadge } from "onboarding.slint";
 import { Icon } from "components/icons.slint";
 import { Sidebar } from "components/sidebar.slint";
 import { Topbar } from "components/topbar.slint";
@@ -132,6 +133,7 @@ export {
     PrintLogRow,
 }
 export { DevicesState, DeviceRow, SyncHealth }
+export { OnboardState }
 export { CafeState, CafeCategoryRow, CafeTileRow, CafeOrderRow, CafeModuleRow }
 export { CafeStationsState, CafeStationRow, CafeStationCatRow }
 export { CafeMenuForm, CafeMenuOrderRow, CafeMxikRow }
@@ -170,7 +172,7 @@ export component MainWindow inherits Window {
     // The owner (the only one who sees profit, staff and shift handovers) is signed in
     in-out property <bool> is-owner-session: false;
     in-out property <string> active-role-text: "";
-    in-out property <int> auth-stage: 0; // 0=Login, 1=Create PIN, 2=PIN Unlock
+    in-out property <int> auth-stage: 0; // 0=Login (activation code), 1=Create PIN, 2=PIN Unlock, 3=First-run onboarding (QR)
     in-out property <int> auth-pin-length: 0;
     in-out property <bool> auth-pin-confirm-step: false;
     in-out property <string> login-owner-name: "";
@@ -2208,7 +2210,16 @@ export component MainWindow inherits Window {
     }
 
     // Shop Owner Login / Create PIN / Quick PIN Unlock Screen (sits cleanly ABOVE keyboard when open!)
-    if !root.is-authenticated && !root.splash-visible: LoginScreen {
+    // First run: "Telefoningizda skanerlang" (QR + 6-character code, Demo rejim, Usta rejimi)
+    if !root.is-authenticated && !root.splash-visible && root.auth-stage == 3: OnboardingScreen {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.workspace-height;
+        app-version: root.app-version;
+    }
+
+    if !root.is-authenticated && !root.splash-visible && root.auth-stage != 3: LoginScreen {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -2232,6 +2243,12 @@ export component MainWindow inherits Window {
         auth-pin-backspace => { root.auth-pin-backspace(); }
         auth-pin-clear => { root.auth-pin-clear(); }
         switch-to-login => { root.auth-switch-to-login(); }
+    }
+
+    // Demo rejim marker on every screen (no TouchArea: never blocks a touch)
+    if OnboardState.demo-mode && root.is-authenticated && !root.splash-visible: DemoBadge {
+        x: (parent.width - self.width) / 2;
+        y: 2px;
     }
 
     // Built-in Instant 0ms POS Touch Keyboard + Numpad (works on 100% of inputs!)

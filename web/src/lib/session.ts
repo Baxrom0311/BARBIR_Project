@@ -13,3 +13,10 @@ export async function checkSession(): Promise<void> {
     if (e instanceof ApiError && e.status === 401) session.status = 'out'
   }
 }
+
+/** Where to go after login / signup: only the kassa onboarding page may be requested (no open redirect). */
+export function safeNext(q: unknown): string {
+  const v = Array.isArray(q) ? q[0] : q
+  if (typeof v === 'string' && /^\/ulash(\?code=[A-Za-z0-9 -]{0,12})?$/.test(v)) return v
+  return '/kabinet'
+}
