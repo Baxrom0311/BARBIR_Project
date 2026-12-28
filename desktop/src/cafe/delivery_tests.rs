@@ -349,12 +349,21 @@ fn cod_cash_crossing_a_shift_boundary() {
 
     // the sales happened clearly before shift 2 (no same-millisecond ambiguity in the test)
     db.with_conn(|c| {
-        c.execute("UPDATE sales SET created_at = '2026-01-01T10:00:00+00:00' WHERE id IN (?1, ?2)", [&a.id, &b.id])?;
+        c.execute("UPDATE sales SET created_at = '2026-01-01T10:00:00+00:00' WHERE id = ?1", [&a.id])?;
+        c.execute("UPDATE sales SET created_at = '2026-01-01T10:00:01+00:00' WHERE id = ?1", [&b.id])?;
         Ok(())
     })
     .unwrap();
     let expected = db.get_open_shift().unwrap().unwrap().expected_cash;
     db.close_shift(&sh1.id, expected - 115_000).unwrap();
+    db.with_conn(|c| {
+        c.execute(
+            "UPDATE shifts SET opened_at = '2026-01-01T09:00:00+00:00', closed_at = '2026-01-01T11:00:00+00:00' WHERE id = ?1",
+            [&sh1.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
 
     // shift 2: the courier brings a's cash, b is cancelled (refund)
     let sh2 = db.ensure_open_shift("Ali", 0).unwrap();
