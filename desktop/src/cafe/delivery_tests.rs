@@ -406,6 +406,29 @@ fn couriers_saved_before_sync_are_sent_with_the_next_edit() {
     assert_eq!(DeliverySettings::load(&db).default_fee, 5_000, "the fee stays local and untouched");
 }
 
+#[test]
+fn courier_added_again_after_removal_is_synced() {
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    a.delivery_add_courier("Ali").unwrap();
+    a.delivery_remove_courier("Ali").unwrap();
+    a.delivery_add_courier("ali ").unwrap();
+    let ev = courier_events(&a);
+    assert_eq!(ev.len(), 3, "add, remove and the re-add are all queued: {ev:?}");
+    assert!(ev[1]["data"].is_null());
+    assert_eq!((ev[2]["key"].as_str(), ev[2]["data"]["name"].as_str()), (Some("ali"), Some("ali")));
+    let stamps: Vec<_> = ev.iter().map(|e| parse_ts(e["updated_at"].as_str().unwrap_or(""))).collect();
+    assert!(stamps[2] > stamps[1] && stamps[1] > stamps[0], "each change is newer than the last: {stamps:?}");
+    // the other kassa ends with the courier back in its list
+    replay(&a, &b, 1);
+    assert_eq!(DeliverySettings::load(&b).couriers, vec!["ali".to_string()]);
+    // and a second removal travels too
+    a.delivery_remove_courier("ALI").unwrap();
+    let ev = courier_events(&a);
+    assert_eq!(ev.len(), 4);
+    assert!(ev[3]["data"].is_null());
+}
+
 // ---- status sync (event `cafe_delivery_status`) ----
 
 fn status_events(db: &Database) -> Vec<serde_json::Value> {

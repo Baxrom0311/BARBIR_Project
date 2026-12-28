@@ -227,9 +227,14 @@ pub(crate) fn apply_remote_courier(conn: &Connection, key: &str, data: Option<&s
 }
 
 /// Queues the couriers this kassa never sent (a list made before courier sync existed), inside the caller's tx.
-fn enqueue_unsent_couriers_tx(tx: &Connection, s: &DeliverySettings) -> DbResult<()> {
+/// `skip` = the key the caller queues itself (the courier just added / removed: always sent with its current state,
+/// even when a version exists already, e.g. a courier added again after a removal).
+fn enqueue_unsent_couriers_tx(tx: &Connection, s: &DeliverySettings, skip: &str) -> DbResult<()> {
     for c in &s.couriers {
         let key = courier_key(c);
+        if key == skip {
+            continue;
+        }
         let known: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM cafe_config_versions WHERE kind = ?1 AND key = ?2)",
             params![super::config_sync::KIND_COURIER, key],
@@ -699,8 +704,11 @@ impl Database {
             let mut s = load_settings_conn(&tx)?;
             s.add_courier(name)?;
             store_settings_conn(&tx, &s)?;
-            // The new courier has no version yet, so this queues it (plus any courier never sent before).
-            enqueue_unsent_couriers_tx(&tx, &s)?;
+            // The added courier is always queued (a re-add after a removal already has a version: its tombstone),
+            // plus, once, any courier of a list saved before courier sync.
+            let key = courier_key(name);
+            enqueue_unsent_couriers_tx(&tx, &s, &key)?;
+            super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_COURIER, &key)?;
             tx.commit()?;
             Ok(())
         })
@@ -718,7 +726,7 @@ impl Database {
                 return Ok(());
             }
             store_settings_conn(&tx, &s)?;
-            enqueue_unsent_couriers_tx(&tx, &s)?;
+            enqueue_unsent_couriers_tx(&tx, &s, &key)?;
             super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_COURIER, &key)?;
             tx.commit()?;
             Ok(())
