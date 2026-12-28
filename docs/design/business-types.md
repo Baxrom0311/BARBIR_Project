@@ -1,0 +1,63 @@
+# Biznes turiga qarab POS (loyiha, kelishish uchun)
+
+Holat: **taklif**. Egasi tasdiqlamaguncha kod yozilmaydi.
+
+## 1. G'oya
+Ro'yxatdan o'tishda (veb, telefon yoki kassa) egasi biznes turini tanlaydi. Tizim shu turga mos **modullar to'plamini** yoqadi. Keyin egasi Sozlamalarda alohida modulni yoqib/o'chira oladi. Tarif ba'zi modullarni cheklaydi.
+
+Bitta dastur, bitta `.exe`, bitta server: tur faqat qaysi ekran, tugma va maydon ko'rinishini belgilaydi. Alohida dasturlar yo'q.
+
+## 2. Modullar
+**Asos (har doim yoqiq):** sotuv, vozvrat, smena va Z-hisobot, kassirlar va PIN, tovarlar, kirim, ombor, hisobotlar, sinxron, telefon ilova, veb panel.
+
+| Modul | Nima qo'shadi |
+|---|---|
+| `pack_units` | Blok/dona, qadoq shtrix-kodi, qadoq narxi |
+| `weighed` | Kg/litr/metr, tarozi, vazn shtrix-kodi |
+| `marking` | Asl Belgisi (DataMatrix), qayta sotishni bloklash |
+| `nasiya` | Mijoz qarzi, eslatmalar |
+| `suppliers_debt` | Ta'minotchi qarzi, to'lov muddati |
+| `reorder` | Minimal/maksimal qoldiq, buyurtma ro'yxati |
+| `price_tags` | Teg chop etish, narxi o'zgargan teglar |
+| `expiry` | Partiya va yaroqlilik muddati, ogohlantirish |
+| `variants` | O'lcham/rang (matritsa), har variantga shtrix-kod va qoldiq |
+| `exchange` | Almashtirish (vozvrat + yangi sotuv bitta amalda) |
+| `seasonal_discounts` | Kolleksiya/mavsum bo'yicha chegirma |
+| `wholesale` | Ulgurji narx ro'yxati, mijozga narx guruhi |
+| `delivery` | Yetkazib berish manzili va holati |
+| `tables` | Stollar, ochiq hisob, hisobni bo'lish |
+| `kitchen` | Oshxona printeri/ekrani, buyurtma holati |
+| `modifiers` | Menyu qo'shimchalari (katta/kichik, sousiz) |
+| `recipes` | Retsept bo'yicha xomashyo hisobdan chiqishi |
+| `waiter` | Ofitsiant roli, xizmat haqi % |
+| `serials` | Seriya/IMEI raqami, kafolat muddati |
+
+## 3. Turlar va standart to'plamlar
+| Tur | Yoqiladigan modullar |
+|---|---|
+| Oziq-ovqat va ichimlik | pack_units, weighed, marking, nasiya, suppliers_debt, reorder, price_tags, expiry |
+| Kafe / fast-food | tables, kitchen, modifiers, recipes, waiter, weighed (ixtiyoriy) |
+| Kiyim / poyabzal | variants, exchange, seasonal_discounts, price_tags, nasiya |
+| Qurilish / xo'jalik | weighed (metr/kg), wholesale, nasiya, suppliers_debt, delivery, reorder |
+| Keyingi bosqich | Dorixona (expiry, seriya, retsept), telefon/elektronika (serials, kafolat), kosmetika, go'sht/sabzavot (weighed) |
+
+## 4. Texnik qaror
+- **Manba:** serverdagi `tenants.business_type` va `tenant_modules` (modul, yoqiq/o'chiq, kim o'zgartirdi). Tarif cheklovi `plans.limits` da.
+- **Kassaga yetkazish:** `modules_update` sinxron hodisasi + litsenziya javobida modullar ro'yxati. Kassa oflayn bo'lsa oxirgi ma'lum holat bilan ishlaydi.
+- **Kassada:** `modules` jadvali; Slint'da `Modules` global (`Modules.variants` va h.k.), ekran va tugmalar shunga qarab ko'rinadi. Modul o'chirilsa ma'lumot o'chmaydi, faqat yashiriladi.
+- **Telefon va veb:** shu ro'yxatga qarab menyu.
+- **Ma'lumot modeli kengayishi:** `variants` (product_variants jadvali), `tables`/`kitchen` (orders, order_items holati), `serials` (sold_serials), `expiry` (batches muddati) — har biri alohida migratsiya, avvalgilarga ta'sirsiz.
+- **Kafe:** hozirgi `v2-cafe` shoxobchasidagi ish shu modullar ichiga ko'chiriladi, alohida dastur bo'lmaydi.
+
+## 5. Bosqichlar
+1. **Poydevor:** turlar va modullar ro'yxati, serverda saqlash, kassaga yetkazish, hozirgi funksiyalarni modullarga bog'lash (oziq-ovqat — hozirgi holat).
+2. **Ro'yxatdan o'tish:** tur tanlash (veb/telefon/kassa), Sozlamalar → Modullar.
+3. **Kiyim:** variants, exchange, seasonal_discounts.
+4. **Qurilish:** wholesale, delivery.
+5. **Kafe:** v2-cafe'ni birlashtirish (tables, kitchen, modifiers, recipes, waiter).
+6. **Keyingi turlar.**
+
+## 6. Ochiq savollar
+- Bir do'konda ikki tur aralash bo'lsa (masalan, oziq-ovqat + kafe)? Taklif: asosiy tur + qo'shimcha modullar.
+- Qaysi modul qaysi tarifda?
+- Kiyimda o'lcham jadvallari (S/M/L, 38–46) tayyor ro'yxatmi yoki egasi o'zi kiritadimi?
