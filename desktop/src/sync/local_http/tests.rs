@@ -424,7 +424,7 @@ fn test_wifi_shop_modules_follow_the_profile() {
     let v = get();
     assert_eq!(v["business_type"], "grocery");
     assert_eq!(v["configured"], false);
-    assert_eq!(v["effective"].as_array().map(Vec::len), Some(8), "never configured = every built module on: {v}");
+    assert_eq!(v["effective"].as_array().map(Vec::len), Some(8), "never configured = the grocery set (clothing modules off): {v}");
 
     let mut p = crate::modules::BusinessModules { business_type: "clothing".into(), ..Default::default() };
     p.modules.insert("nasiya".into(), false);
@@ -432,7 +432,7 @@ fn test_wifi_shop_modules_follow_the_profile() {
     let v = get();
     assert_eq!(v["business_type"], "clothing");
     assert_eq!(v["configured"], true);
-    assert_eq!(v["effective"], serde_json::json!(["price_tags"]));
+    assert_eq!(v["effective"], serde_json::json!(["exchange", "price_tags", "seasonal_discounts", "variants"]));
     assert_eq!(v["modules"]["nasiya"], false);
 }
 
