@@ -856,21 +856,21 @@ pub fn send_raw_to_named_printer(printer_name: &str, data: &[u8]) -> PrintOutcom
     #[cfg(target_os = "windows")]
     {
         match send_raw_windows(printer_name, data) {
-            Ok(written) => PrintOutcome {
+            Ok(written) => PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown,
                 sent_to_hardware: true,
                 fallback_used: false,
                 message: format!("{printer_name} ga yuborildi ({written} bayt)"),
             },
             Err(err) => {
                 warn!(printer = printer_name, error = %err, "Ikkinchi printerga yuborib bo'lmadi");
-                PrintOutcome { sent_to_hardware: false, fallback_used: false, message: format!("Printer ulanmagan ({printer_name}): {err}") }
+                PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: false, fallback_used: false, message: format!("Printer ulanmagan ({printer_name}): {err}") }
             }
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         info!(printer = printer_name, bytes = data.len(), "Mock print (non-Windows)");
-        PrintOutcome { sent_to_hardware: false, fallback_used: false, message: format!("Mock print: {} bayt ({})", data.len(), printer_name) }
+        PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: false, fallback_used: false, message: format!("Mock print: {} bayt ({})", data.len(), printer_name) }
     }
 }
 
@@ -1594,6 +1594,7 @@ mod refund_qr_tests {
     fn sale(id: &str, is_refund: bool) -> SaleRecord {
         SaleRecord {
             id: id.into(),
+            cafe: None,
             receipt_number: 7,
             shift_id: "sh".into(),
             cashier_name: "Kassir".into(),

@@ -265,7 +265,7 @@ pub fn reprint_status(previous: &str, sent: bool) -> Option<&'static str> {
 /// Reprints a paid order on the kitchen printer (see [`build_kitchen_reprint_escpos`]). Nothing for the kitchen or
 /// no printer: nothing is printed and `kitchen_status` is left alone (never `skipped`). Blocking. Never panics.
 pub fn reprint_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &CafeOrderRecord, cashier: &str) -> PrintOutcome {
-    let not_sent = |message: &str| PrintOutcome { sent_to_hardware: false, fallback_used: false, message: message.to_string() };
+    let not_sent = |message: &str| PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: false, fallback_used: false, message: message.to_string() };
     if !has_reprint_lines(order) {
         return not_sent("Oshxonaga yuboriladigan taom yo'q");
     }
@@ -295,7 +295,7 @@ pub fn reprint_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &Ca
 pub fn print_kitchen_ticket(db: &Database, features: &CafeFeatures, order: &CafeOrderRecord, cashier: &str) -> PrintOutcome {
     let skipped = |message: &str| {
         let _ = db.cafe_set_kitchen_status(&order.id, "skipped");
-        PrintOutcome { sent_to_hardware: false, fallback_used: false, message: message.to_string() }
+        PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: false, fallback_used: false, message: message.to_string() }
     };
     if !has_kitchen_lines(order) {
         return skipped("Oshxonaga yuboriladigan taom yo'q");
@@ -340,7 +340,7 @@ fn print_kitchen_round_with(
     cashier: &str,
     send: super::stations::SendFn<'_>,
 ) -> PrintOutcome {
-    let not_sent = |message: &str| PrintOutcome { sent_to_hardware: false, fallback_used: false, message: message.to_string() };
+    let not_sent = |message: &str| PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: false, fallback_used: false, message: message.to_string() };
     if !has_kitchen_lines(order) {
         return not_sent("Oshxonaga yangi taom yo'q");
     }

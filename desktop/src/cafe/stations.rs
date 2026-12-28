@@ -226,7 +226,7 @@ pub fn split_order(order: &CafeOrderRecord, targets: &[Option<usize>], station_c
 /// failed (with the printer's message) or, on success, the stations printed.
 pub fn aggregate(results: &[(String, PrintOutcome)]) -> PrintOutcome {
     if results.is_empty() {
-        return PrintOutcome { sent_to_hardware: false, fallback_used: false, message: "Oshxonaga yuboriladigan taom yo'q".into() };
+        return PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: false, fallback_used: false, message: "Oshxonaga yuboriladigan taom yo'q".into() };
     }
     let sent = results.iter().all(|(_, o)| o.sent_to_hardware);
     let fallback_used = results.iter().any(|(_, o)| o.fallback_used);
@@ -241,7 +241,7 @@ pub fn aggregate(results: &[(String, PrintOutcome)]) -> PrintOutcome {
             .collect::<Vec<_>>()
             .join("; ")
     };
-    PrintOutcome { sent_to_hardware: sent, fallback_used, message }
+    PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: sent, fallback_used, message }
 }
 
 /// What an unpaid table round may record as sent when only some stations printed: lines of the stations in `ok`,
@@ -372,7 +372,7 @@ fn send_jobs(jobs: Vec<Job>, send: SendFn<'_>) -> Vec<(Option<usize>, String, Pr
     jobs.into_iter()
         .map(|j| {
             let outcome = if j.printer.is_empty() {
-                PrintOutcome { sent_to_hardware: false, fallback_used: false, message: "printer sozlanmagan".into() }
+                PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: false, fallback_used: false, message: "printer sozlanmagan".into() }
             } else {
                 send(&j.printer, &j.bytes)
             };
@@ -580,11 +580,11 @@ mod tests {
     }
 
     fn ok(msg: &str) -> PrintOutcome {
-        PrintOutcome { sent_to_hardware: true, fallback_used: false, message: msg.into() }
+        PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: true, fallback_used: false, message: msg.into() }
     }
 
     fn bad(msg: &str) -> PrintOutcome {
-        PrintOutcome { sent_to_hardware: false, fallback_used: false, message: msg.into() }
+        PrintOutcome { status: crate::hardware::printer::PrinterStatus::Unknown, sent_to_hardware: false, fallback_used: false, message: msg.into() }
     }
 
     #[test]
