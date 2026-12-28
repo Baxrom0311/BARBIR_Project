@@ -25,10 +25,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
 fn refresh(ui: &MainWindow, db: &Database, period: i32) {
     let g = ui.global::<CafeAnalyticsState>();
-    if !features(db).is_cafe() {
+    let f = features(db);
+    if !f.is_cafe() {
         g.set_open(false);
         return;
     }
+    apply_prep(ui, db, crate::cafe::prep::screens_on(&f));
     let period = period.clamp(0, 2);
     g.set_period(period);
     let show_profit = ui.global::<Theme>().get_is_ombor();
@@ -42,6 +44,49 @@ fn refresh(ui: &MainWindow, db: &Database, period: i32) {
             g.set_status(format!("Xato: {err}").into());
         }
     }
+}
+
+/// "Tayyorlash (bugun)" KPI: today's kitchen preparation times (always today, whatever the period). Hidden unless
+/// the kitchen screen or the board module is on (only then are tickets timed).
+fn apply_prep(ui: &MainWindow, db: &Database, visible: bool) {
+    let g = ui.global::<CafeAnalyticsState>();
+    g.set_prep_visible(visible);
+    if !visible {
+        return;
+    }
+    match db.cafe_prep_summary_day(&crate::db::now_iso()) {
+        Ok(p) => {
+            let (value, sub) = prep_texts(&p);
+            g.set_prep_avg_text(value.into());
+            g.set_prep_sub_text(sub.into());
+            g.set_prep_alert(p.late > 0);
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "tayyorlash vaqtini o'qib bo'lmadi");
+            g.set_prep_avg_text("—".into());
+            g.set_prep_sub_text("o'qib bo'lmadi".into());
+            g.set_prep_alert(false);
+        }
+    }
+}
+
+/// Seconds -> "8:05" (minutes may exceed 59).
+fn mmss(sec: i64) -> String {
+    let sec = sec.max(0);
+    format!("{}:{:02}", sec / 60, sec % 60)
+}
+
+/// (value, sub) of the KPI: "8:05" / "12 ta · 2 ta kechikdi" ("—" / "hali tayyor yo'q" without data).
+fn prep_texts(p: &crate::cafe::prep::PrepSummary) -> (String, String) {
+    if p.count <= 0 {
+        return ("—".to_string(), "hali tayyor yo'q".to_string());
+    }
+    let sub = if p.late > 0 {
+        format!("{} ta · {} ta kechikdi", p.count, p.late)
+    } else {
+        format!("{} ta · 90%: {}", p.count, mmss(p.p90_sec))
+    };
+    (mmss(p.avg_sec), sub)
 }
 
 fn som(amount: i64) -> String {
@@ -155,5 +200,18 @@ mod tests {
         assert_eq!(dmy("2026-12-20"), "20.12.2026");
         let st = CafeStats { from: "2026-12-20".into(), to: "2026-12-26".into(), ..CafeStats::default() };
         assert_eq!(range_text(&st, 1), "20.12.2026 – 26.12.2026");
+    }
+
+    #[test]
+    fn prep_kpi_texts() {
+        use crate::cafe::prep::PrepSummary;
+        assert_eq!(mmss(485), "8:05");
+        assert_eq!(mmss(3725), "62:05");
+        assert_eq!(mmss(-3), "0:00");
+        assert_eq!(prep_texts(&PrepSummary::default()), ("—".to_string(), "hali tayyor yo'q".to_string()));
+        let p = PrepSummary { count: 12, avg_sec: 485, p90_sec: 750, late: 0, late_after_sec: 900 };
+        assert_eq!(prep_texts(&p), ("8:05".to_string(), "12 ta · 90%: 12:30".to_string()));
+        let late = PrepSummary { late: 2, ..p };
+        assert_eq!(prep_texts(&late).1, "12 ta · 2 ta kechikdi");
     }
 }

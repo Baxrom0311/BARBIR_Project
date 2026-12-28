@@ -30,6 +30,11 @@ export global CafeAnalyticsState {
     in-out property <string> profit-text: "";     // Kassa rejimida doim ""
     in-out property <string> kitchen-failed-text: "0";
     in-out property <bool> kitchen-alert: false;
+    // Tayyorlash vaqti (bugun): oshxona ekrani yoki tablo yoqilganda ko'rinadi.
+    in-out property <bool> prep-visible: false;
+    in-out property <string> prep-avg-text: "—";
+    in-out property <string> prep-sub-text: "";
+    in-out property <bool> prep-alert: false;
     in-out property <string> dine-in-text: "0 ta";
     in-out property <string> takeaway-text: "0 ta";
     in-out property <string> delivery-text: "0 ta";
@@ -144,6 +149,12 @@ export component CafeAnalyticsTab inherits VerticalLayout {
             value: CafeAnalyticsState.kitchen-failed-text;
             sub: "chek chiqmagan";
             value-color: CafeAnalyticsState.kitchen-alert ? (Theme.dark-mode ? #FCA5A5 : #B91C1C) : Theme.k-text;
+        }
+        if CafeAnalyticsState.prep-visible: CafeKpi {
+            title: "TAYYORLASH (BUGUN)";
+            value: CafeAnalyticsState.prep-avg-text;
+            sub: CafeAnalyticsState.prep-sub-text;
+            value-color: CafeAnalyticsState.prep-alert ? (Theme.dark-mode ? #FCD34D : #B45309) : Theme.k-text;
         }
     }
 
