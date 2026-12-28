@@ -28,12 +28,37 @@ pub(crate) fn load_into_ui(ui: &MainWindow, db: &Database) {
     g.set_scale_barcodes(db.scale_barcodes_enabled());
     g.set_blind_z(db.z_blind_close_enabled());
     g.set_kassa_no(cfg.kassa_no as i32);
+    g.set_refund_qr(cfg.refund_qr);
     g.set_printer(printer_name(db).into());
     refresh_profile_summary(ui, db);
 }
 
+/// Fills the "Chop etish jurnali" list (newest job first).
+pub(crate) fn refresh_print_log(ui: &MainWindow) {
+    let rows: Vec<PrintLogRow> = crate::hardware::print_log::entries_newest_first()
+        .into_iter()
+        .map(|e| PrintLogRow {
+            time: format_tashkent_time(&e.at, false).into(),
+            kind: e.kind.label().into(),
+            result: e.result.label().into(),
+            detail: e.detail.into(),
+            tone: e.result.tone(),
+        })
+        .collect();
+    ui.global::<ReceiptCfg>().set_print_log(ModelRc::new(VecModel::from(rows)));
+}
+
 pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     load_into_ui(ui, &state.borrow().db);
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.global::<ReceiptCfg>().on_refresh_print_log(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                refresh_print_log(&ui);
+            }
+        });
+    }
 
     {
         let ui_weak = ui.as_weak();
@@ -67,6 +92,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     if let Err(err) = st.db.set_z_blind_close(g.get_blind_z()) {
                         g.set_status_error(true);
                         g.set_status(format!("Ko'r sanash sozlamasi saqlanmadi: {err}").into());
+                        return;
+                    }
+                    let refund_qr = if g.get_refund_qr() { "true" } else { "false" };
+                    if let Err(err) = st.db.set_setting(crate::hardware::receipt_config::KEY_REFUND_QR, refund_qr) {
+                        g.set_status_error(true);
+                        g.set_status(format!("Vozvrat QR sozlamasi saqlanmadi: {err}").into());
                         return;
                     }
                     g.set_status_error(false);
@@ -139,20 +170,23 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             g.set_status_error(false);
             g.set_status(format!("Test chek yuborilmoqda ({printer_name})...").into());
             std::thread::spawn(move || {
-                let res = send_raw_to_printer(&printer_name, &bytes);
+                let res = crate::hardware::printer::send_raw_to_printer_as(&printer_name, &bytes, crate::hardware::printer::PrintKind::Test);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak2.upgrade() {
                         let g = ui.global::<ReceiptCfg>();
-                        g.set_status_error(!res.sent_to_hardware);
-                        let msg = if res.sent_to_hardware {
-                            "Test chek printerdan chiqarildi"
-                        } else {
-                            "Printer ulanmagan yoki nomi noto'g'ri — chek chiqmadi"
+                        let failed = !res.sent_to_hardware || res.status.is_fault();
+                        g.set_status_error(failed);
+                        let msg = match res.status.message() {
+                            Some(note) if res.sent_to_hardware => format!("{note}: test chek chiqmagan bo'lishi mumkin"),
+                            Some(note) => format!("{note} — chek chiqmadi"),
+                            None if res.sent_to_hardware => "Test chek printerdan chiqarildi".to_string(),
+                            None => "Printer ulanmagan yoki nomi noto'g'ri — chek chiqmadi".to_string(),
                         };
-                        g.set_status(msg.into());
+                        g.set_status(msg.clone().into());
                         // also as a toast: the test can be started from the start card, away from this text
-                        ui.set_toast_is_error(!res.sent_to_hardware);
+                        ui.set_toast_is_error(failed);
                         ui.set_toast_message(msg.into());
+                        refresh_print_log(&ui);
                     }
                 });
             });

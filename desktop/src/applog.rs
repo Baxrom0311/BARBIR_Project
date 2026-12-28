@@ -16,6 +16,11 @@ pub fn init(data_dir: &Path) {
     let _ = LOG_DIR.set(data_dir.join("logs"));
 }
 
+/// The logs folder set by [`init`] (`None` before start-up and in unit tests).
+pub fn log_dir() -> Option<PathBuf> {
+    LOG_DIR.get().cloned()
+}
+
 fn numbered(dir: &Path, base: &str, n: usize) -> PathBuf {
     dir.join(format!("{base}.{n}"))
 }

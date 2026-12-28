@@ -20,6 +20,15 @@ pub(crate) struct PrintReport {
 /// Turns the printer's answer into the text for the cashier. A USB-direct failure that fell back to the Windows queue
 /// is never reported as plain success: the queue may be a dead end, so the cashier must check the paper.
 pub(crate) fn print_report(res: &crate::hardware::printer::PrintOutcome, ok_msg: String, saved_msg: String) -> PrintReport {
+    // The printer said what is wrong (paper out, off, cover open...): tell the cashier that, in plain words.
+    if let Some(note) = res.status.message() {
+        let message = if res.sent_to_hardware {
+            format!("{note}: chek chiqmagan bo'lishi mumkin, tuzatib qayta chop eting")
+        } else {
+            format!("{note}. {saved_msg}")
+        };
+        return PrintReport { ok: false, message };
+    }
     if res.sent_to_hardware && !res.fallback_used {
         PrintReport { ok: true, message: ok_msg }
     } else if res.sent_to_hardware {
@@ -265,7 +274,7 @@ pub(crate) fn start_synchronized_receipt_print(
             build_receipt_escpos(&store_name, &store_phone, &sale, &receipt_cfg, fiscal.as_ref()),
             receipt_cfg.copies,
         );
-        let res = send_raw_to_printer(&printer_name, &escpos_bytes);
+        let res = crate::hardware::printer::send_raw_to_printer_as(&printer_name, &escpos_bytes, crate::hardware::printer::PrintKind::Chek);
         let ok_msg = format!(
             "Chek {} chiqarildi! Jami: {} so'm | Qaytim: {} so'm",
             receipt_num,
@@ -411,8 +420,10 @@ pub(crate) fn start_synchronized_shift_report_print(
     let shift_num = shift.shift_number;
     let label = if is_z_report { "Z-Hisobot" } else { "X-Hisobot" };
 
+    let kind = if is_z_report { crate::hardware::printer::PrintKind::ZHisobot } else { crate::hardware::printer::PrintKind::XHisobot };
+
     std::thread::spawn(move || {
-        let res = send_raw_to_printer(&printer_name, &escpos_bytes);
+        let res = crate::hardware::printer::send_raw_to_printer_as(&printer_name, &escpos_bytes, kind);
         let suffix = extra_note
             .map(|n| format!(" | {n}"))
             .unwrap_or_default();
@@ -425,10 +436,21 @@ pub(crate) fn start_synchronized_shift_report_print(
 #[cfg(test)]
 mod print_report_tests {
     use super::*;
-    use crate::hardware::printer::PrintOutcome;
+    use crate::hardware::printer::{PrintOutcome, PrinterStatus};
 
     fn outcome(sent: bool, fallback: bool) -> PrintOutcome {
-        PrintOutcome { sent_to_hardware: sent, fallback_used: fallback, message: String::new() }
+        PrintOutcome { sent_to_hardware: sent, fallback_used: fallback, message: String::new(), status: PrinterStatus::Ready }
+    }
+
+    #[test]
+    fn a_printer_fault_is_told_in_plain_words_even_when_the_job_was_sent() {
+        let sent = PrintOutcome { status: PrinterStatus::PaperOut, ..outcome(true, false) };
+        let r = print_report(&sent, "chiqdi".into(), "saqlandi".into());
+        assert!(!r.ok);
+        assert!(r.message.starts_with("Printerda qog'oz tugadi"), "{}", r.message);
+        let off = PrintOutcome { status: PrinterStatus::Offline, ..outcome(false, false) };
+        let r = print_report(&off, "chiqdi".into(), "Chek K1-0007 saqlandi".into());
+        assert_eq!(r.message, "Printer o'chiq yoki ulanmagan. Chek K1-0007 saqlandi");
     }
 
     #[test]

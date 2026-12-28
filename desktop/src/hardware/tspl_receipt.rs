@@ -19,6 +19,39 @@ struct Line {
     bold: bool,
     wmul: i64,
     hmul: i64,
+    /// A QR code (its data) printed in place of text on this line.
+    qr: Option<String>,
+}
+
+/// Byte-mode capacity of QR versions 1..=25 at error correction M (the printer picks the version itself; byte mode is
+/// the largest a payload can need, so the space reserved for the symbol is never too small).
+const QR_BYTE_CAPACITY_M: [usize; 25] = [
+    14, 26, 42, 62, 84, 106, 122, 152, 180, 213, 251, 287, 331, 362, 412, 450, 504, 560, 624, 666, 711, 779, 857, 911, 997,
+];
+
+/// Modules per side of the smallest QR symbol that holds `len` bytes, `None` when it is too long for a receipt.
+fn qr_modules(len: usize) -> Option<i64> {
+    let version = QR_BYTE_CAPACITY_M.iter().position(|cap| *cap >= len)? + 1;
+    Some(17 + 4 * version as i64)
+}
+
+/// The data stored by an ESC/POS `GS ( k` "store QR data" block (`cn` = 0x31, `fn` = 0x50) starting at `i`.
+fn qr_store_data(data: &[u8], i: usize) -> Option<String> {
+    if data.get(i + 2) != Some(&b'k') || data.get(i + 5) != Some(&0x31) || data.get(i + 6) != Some(&0x50) {
+        return None;
+    }
+    let len = *data.get(i + 3)? as usize + *data.get(i + 4)? as usize * 256;
+    let payload = data.get(i + 8..i + 5 + len)?;
+    let text: String = payload
+        .iter()
+        .filter(|b| (0x20..=0x7E).contains(*b) && **b != b'"' && **b != b'\\')
+        .map(|b| *b as char)
+        .collect();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 /// True when the bytes already are a TSPL job (tags): they are sent as they are.
@@ -44,7 +77,7 @@ fn parse_escpos(data: &[u8]) -> (Vec<Line>, bool) {
     let mut cut = false;
     let mut i = 0usize;
     let flush = |buf: &mut Vec<u8>, lines: &mut Vec<Line>, align: u8, bold: bool, wmul: i64, hmul: i64| {
-        lines.push(Line { text: clean(buf), align, bold, wmul, hmul });
+        lines.push(Line { text: clean(buf), align, bold, wmul, hmul, qr: None });
         buf.clear();
     };
     while i < data.len() {
@@ -79,7 +112,7 @@ fn parse_escpos(data: &[u8]) -> (Vec<Line>, bool) {
                             flush(&mut buf, &mut lines, align, bold, wmul, hmul);
                         }
                         for _ in 0..n.min(10) {
-                            lines.push(Line { text: String::new(), align, bold, wmul: 1, hmul: 1 });
+                            lines.push(Line { text: String::new(), align, bold, wmul: 1, hmul: 1, qr: None });
                         }
                         i += 3;
                     }
@@ -103,7 +136,14 @@ fn parse_escpos(data: &[u8]) -> (Vec<Line>, bool) {
                         i += if m == 65 || m == 66 { 4 } else { 3 };
                     }
                     b'(' => {
-                        // GS ( k pL pH ...: QR code block, skipped (the page has no room for it in text mode)
+                        // GS ( k pL pH ...: QR code blocks. The "store data" block becomes a QR line (TSPL QRCODE);
+                        // model / size / error-correction / print blocks are skipped.
+                        if let Some(qr) = qr_store_data(data, i) {
+                            if !buf.is_empty() {
+                                flush(&mut buf, &mut lines, align, bold, wmul, hmul);
+                            }
+                            lines.push(Line { text: String::new(), align, bold: false, wmul: 1, hmul: 1, qr: Some(qr) });
+                        }
                         let pl = data.get(i + 3).copied().unwrap_or(0) as usize;
                         let ph = data.get(i + 4).copied().unwrap_or(0) as usize;
                         i += 5 + pl + ph * 256;
@@ -240,12 +280,26 @@ fn dot_leader(text: &str) -> String {
 /// Turns an ESC/POS receipt into a TSPL job on a continuous 80 mm page.
 pub fn escpos_to_tspl(data: &[u8]) -> Vec<u8> {
     let (mut lines, _cut) = parse_escpos(data);
-    while lines.last().is_some_and(|l| l.text.is_empty()) {
+    while lines.last().is_some_and(|l| l.text.is_empty() && l.qr.is_none()) {
         lines.pop();
     }
     let mut body = String::new();
     let mut y = 16i64;
     for line in &lines {
+        if let Some(qr) = &line.qr {
+            let cell: i64 = if qr.len() <= 150 { 4 } else { 3 };
+            let Some(modules) = qr_modules(qr.len()) else { continue };
+            let side = modules * cell;
+            let x = MARGIN_DOTS
+                + match line.align {
+                    1 => ((USABLE_DOTS - side) / 2).max(0),
+                    2 => (USABLE_DOTS - side).max(0),
+                    _ => 0,
+                };
+            body.push_str(&format!("QRCODE {x},{y},M,{cell},A,0,\"{qr}\"\r\n"));
+            y += side + LINE_H / 2;
+            continue;
+        }
         let step = LINE_H * line.hmul;
         if line.text.is_empty() {
             y += step;
@@ -363,5 +417,27 @@ mod tests {
         assert!(!t.contains("C\u{6}"));
         assert!(is_tspl(b"SIZE 40 mm, 30 mm\r\nCLS\r\n"));
         assert!(!is_tspl(&[0x1B, 0x40, b'A']));
+    }
+
+    #[test]
+    fn a_stored_qr_becomes_a_centered_tspl_qrcode_below_the_text() {
+        let code = "BBCHK0192F3A45B6C7D8E9F0123456789ABCD";
+        let mut esc: Vec<u8> = vec![0x1B, 0x61, 0x01];
+        esc.extend_from_slice(b"Vozvrat uchun kod:\n");
+        esc.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 0x04]); // module size
+        let len = code.len() + 3;
+        esc.extend_from_slice(&[0x1D, 0x28, 0x6B, (len & 0xFF) as u8, (len >> 8) as u8, 0x31, 0x50, 0x30]);
+        esc.extend_from_slice(code.as_bytes());
+        esc.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30]); // print
+        esc.extend_from_slice(b"\nBYE\n");
+        let t = text(&escpos_to_tspl(&esc));
+        // 37 bytes -> version 3 (29 modules) x 4 dots = 116; centered: 6 + (504 - 116) / 2 = 200
+        assert!(t.contains(&format!("QRCODE 200,40,M,4,A,0,\"{code}\"\r\n")), "{t}");
+        assert!(t.contains("\"BYE\""), "{t}");
+        let qr_at = t.find("QRCODE").unwrap_or(0);
+        assert!(t.find("Vozvrat uchun kod:").unwrap_or(usize::MAX) < qr_at, "{t}");
+        assert!(t.find("\"BYE\"").unwrap_or(0) > qr_at, "{t}");
+        assert_eq!(qr_modules(14), Some(21));
+        assert_eq!(qr_modules(5000), None);
     }
 }

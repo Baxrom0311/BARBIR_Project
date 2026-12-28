@@ -41,6 +41,7 @@ import {
     AssistantLogRow,
     MonthlyReportRow,
     CalendarDayCell,
+    PrintLogRow,
 } from "theme.slint";
 import { DevicesState, DeviceRow, SyncHealth } from "devices.slint";
 import { Icon } from "components/icons.slint";
@@ -112,6 +113,7 @@ export {
     AssistantLogRow,
     MonthlyReportRow,
     CalendarDayCell,
+    PrintLogRow,
 }
 export { DevicesState, DeviceRow, SyncHealth }
 export component MainWindow inherits Window {
@@ -972,8 +974,10 @@ export component MainWindow inherits Window {
             }
             // A barcode scanner types like a keyboard: when no text field has focus on the sales screen, collect the
             // characters here; Rust decides (by their speed) whether it was a scan and adds the product.
+            // The refund dialog keeps listening: scanning another receipt's QR switches to that receipt (Rust ignores
+            // product scans while it is open).
             if (!Theme.is-ombor && root.kassa-tab != 2 && root.shift-modal-mode == 0 && !root.cashop-open
-                && !root.pin-modal-open && !root.license-modal-open && !root.refund-modal-open
+                && !root.pin-modal-open && !root.license-modal-open
                 && !root.weight-dialog-open && !root.calc-modal-open && !root.receipt-modal-open) {
                 if (event.text == Key.Return) {
                     root.scan-flush();

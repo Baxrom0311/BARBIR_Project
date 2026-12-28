@@ -367,22 +367,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_refund_receipt(move |sale_id| {
             if let Some(ui) = ui_weak.upgrade() {
                 let mut st = st_rc.borrow_mut();
-                let authorized = st
-                    .refund_authorized_until
-                    .map(|until| Instant::now() < until)
-                    .unwrap_or(false);
-                if authorized || ui.global::<Theme>().get_is_ombor() {
-                    // Only the owner's own Ombor session counts as the owner's approval.
-                    st.refund_approver = st.ombor_owner().map(|o| o.full_name);
-                    perform_refund(&ui, &mut st, &sale_id);
-                } else {
-                    // Refunds are an owner-only operation: ask for the Ombor PIN first.
-                    st.pending_refund = Some(sale_id.to_string());
-                    st.pin_buffer.clear();
-                    ui.set_pin_length(0);
-                    ui.set_pin_error("Vozvrat uchun Ombor PIN-kodini kiriting".into());
-                    ui.set_pin_modal_open(true);
-                }
+                // Refunds are an owner-only operation: the Ombor PIN is asked first unless already approved.
+                request_refund(&ui, &mut st, &sale_id);
             }
         });
     }

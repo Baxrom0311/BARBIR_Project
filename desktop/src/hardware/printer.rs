@@ -3,6 +3,7 @@ use crate::db::sales::{SaleRecord, Shift};
 use super::receipt_config::ReceiptConfig;
 use super::text_enc::{self, EncGuard};
 use crate::fiscal::FiscalReceipt;
+pub use super::print_log::PrintKind;
 use tracing::info;
 #[cfg(windows)]
 use tracing::warn;
@@ -14,6 +15,80 @@ pub struct PrintOutcome {
     /// USB-direct mode failed and the bytes went to the Windows print queue instead: success is NOT certain.
     pub fallback_used: bool,
     pub message: String,
+    /// What the Windows spooler / USB check said just before sending (always `Ready` outside Windows).
+    pub status: PrinterStatus,
+}
+
+/// The printer's state as far as Windows can tell, read right before a job is sent. A fault never stops the job
+/// (the status can be stale and the sale must never wait for paper); it only gives the cashier a clear message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub enum PrinterStatus {
+    Ready,
+    /// The status could not be read (old driver, plain USB port monitor): treated like `Ready`.
+    Unknown,
+    PaperOut,
+    PaperProblem,
+    CoverOpen,
+    Offline,
+    Paused,
+    Error,
+    /// No Windows printer with this name is installed.
+    NotFound,
+}
+
+impl PrinterStatus {
+    /// The Uzbek message for the cashier, `None` when there is nothing to warn about.
+    pub fn message(self) -> Option<&'static str> {
+        match self {
+            PrinterStatus::Ready | PrinterStatus::Unknown => None,
+            PrinterStatus::PaperOut => Some("Printerda qog'oz tugadi"),
+            PrinterStatus::PaperProblem => Some("Printerda qog'oz tiqildi yoki noto'g'ri qo'yilgan"),
+            PrinterStatus::CoverOpen => Some("Printer qopqog'i ochiq"),
+            PrinterStatus::Offline => Some("Printer o'chiq yoki ulanmagan"),
+            PrinterStatus::Paused => Some("Printer navbati pauzada (Windows): navbatni davom ettiring"),
+            PrinterStatus::Error => Some("Printerda xatolik: printerni tekshiring"),
+            PrinterStatus::NotFound => Some("Printer topilmadi: Sozlamalarda printer nomini tekshiring"),
+        }
+    }
+
+    pub fn is_fault(self) -> bool {
+        self.message().is_some()
+    }
+}
+
+const SPOOLER_PAUSED: u32 = 0x0000_0001;
+const SPOOLER_USER_INTERVENTION: u32 = 0x0010_0000;
+const PRINTER_ATTRIBUTE_WORK_OFFLINE: u32 = 0x0000_0400;
+
+/// Maps a `PRINTER_INFO_2` `Attributes` / `Status` pair to what the cashier is told. The most actionable problem wins:
+/// paper first (the cashier can fix it), then the cover, then "off / unplugged", then a paused queue, then any error.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn status_from_spooler(attributes: u32, status: u32) -> PrinterStatus {
+    if status & SPOOLER_PAPER_OUT != 0 {
+        PrinterStatus::PaperOut
+    } else if status & (SPOOLER_PAPER_JAM | SPOOLER_PAPER_PROBLEM) != 0 {
+        PrinterStatus::PaperProblem
+    } else if status & SPOOLER_DOOR_OPEN != 0 {
+        PrinterStatus::CoverOpen
+    } else if status & (SPOOLER_OFFLINE | SPOOLER_NOT_AVAILABLE) != 0 || attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE != 0 {
+        PrinterStatus::Offline
+    } else if status & SPOOLER_PAUSED != 0 {
+        PrinterStatus::Paused
+    } else if status & (SPOOLER_ERROR | SPOOLER_USER_INTERVENTION) != 0 {
+        PrinterStatus::Error
+    } else {
+        PrinterStatus::Ready
+    }
+}
+
+/// The outcome text with the status warning in front of it (unchanged when the printer looked fine).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn with_status_note(status: PrinterStatus, message: String) -> String {
+    match status.message() {
+        Some(note) => format!("{note}. {message}"),
+        None => message,
+    }
 }
 
 /// Windows spooler status bits that mean "this printer will not print right now".
@@ -133,6 +208,13 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
     if let Some(f) = fiscal {
         push_ascii_line(&mut buf, &format!("Fiskal belgi: {}", f.fiscal_sign));
         push_qr(&mut buf, &f.qr_url);
+    }
+    // Small QR with the sale id: scanning it at the kassa opens this receipt for a refund (setting `receipt_refund_qr`).
+    if cfg.refund_qr && !sale.is_refund {
+        if let Some(code) = super::receipt_code::receipt_scan_code(&sale.id) {
+            push_ascii_line(&mut buf, "Vozvrat uchun kod:");
+            push_qr_module(&mut buf, &code, 4);
+        }
     }
     buf.extend_from_slice(b"\n\n\n");
     // Partial cut (GS V 66 0), optional
@@ -503,14 +585,25 @@ pub fn usb_direct_enabled() -> bool {
     USB_DIRECT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Sends a job whose kind the caller did not name: TSPL bytes are logged as tags, anything else as "Boshqa".
 pub fn send_raw_to_printer(printer_name: &str, data: &[u8]) -> PrintOutcome {
-    send_raw_impl(printer_name, data, true)
+    let kind = if super::tspl_receipt::is_tspl(data) { PrintKind::Teg } else { PrintKind::Boshqa };
+    send_raw_to_printer_as(printer_name, data, kind)
+}
+
+/// Sends a job to the receipt printer and records it in the "Chop etish jurnali" under `kind`.
+pub fn send_raw_to_printer_as(printer_name: &str, data: &[u8], kind: PrintKind) -> PrintOutcome {
+    let outcome = send_raw_impl(printer_name, data, true);
+    super::print_log::record(kind, &outcome);
+    outcome
 }
 
 /// Sends to a separate label printer through its own Windows queue: the USB-direct path belongs to the receipt
 /// printer and must never receive the labels.
 pub fn send_raw_to_queue_only(printer_name: &str, data: &[u8]) -> PrintOutcome {
-    send_raw_impl(printer_name, data, false)
+    let outcome = send_raw_impl(printer_name, data, false);
+    super::print_log::record(PrintKind::Teg, &outcome);
+    outcome
 }
 
 fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> PrintOutcome {
@@ -529,10 +622,12 @@ fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> Pri
             match send_raw_usb_direct(data) {
                 Ok(written) => {
                     info!(bytes = written, "Chek USB orqali to'g'ridan-to'g'ri yuborildi");
+                    // A plain USB write cannot tell paper-out (that needs a read-back): the job went out.
                     return PrintOutcome {
                         sent_to_hardware: true,
                         fallback_used: false,
                         message: format!("Xprinter (USB) ga yuborildi ({written} bayt)"),
+                        status: PrinterStatus::Ready,
                     };
                 }
                 Err(err) => {
@@ -541,25 +636,33 @@ fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> Pri
                 }
             }
         }
+        // Read the queue's state BEFORE sending (a fault only adds a message: the job is still sent, never blocked).
+        let mut status = spooler_status(printer_name);
+        if usb_failed && !status.is_fault() {
+            // the USB device itself could not be opened: it is unplugged or switched off
+            status = PrinterStatus::Offline;
+        }
+        if status.is_fault() {
+            warn!(printer = printer_name, ?status, "Printer holati: muammo");
+        }
         match send_raw_windows(printer_name, data) {
             Ok(written) => {
                 info!(printer = printer_name, bytes = written, usb_failed, "Chek printerga yuborildi");
-                PrintOutcome {
-                    sent_to_hardware: true,
-                    fallback_used: usb_failed,
-                    message: if usb_failed {
-                        format!("USB ishlamadi, Windows navbati ({printer_name}) ga yuborildi ({written} bayt): chiqmasligi mumkin")
-                    } else {
-                        format!("Xprinter ({printer_name}) ga yuborildi ({written} bayt)")
-                    },
-                }
+                let message = if usb_failed {
+                    format!("USB ishlamadi, Windows navbati ({printer_name}) ga yuborildi ({written} bayt): chiqmasligi mumkin")
+                } else {
+                    format!("Xprinter ({printer_name}) ga yuborildi ({written} bayt)")
+                };
+                PrintOutcome { sent_to_hardware: true, fallback_used: usb_failed, message: with_status_note(status, message), status }
             }
             Err(err) => {
                 warn!(printer = printer_name, error = %err, "Printer topilmadi, mock rejimda saqlandi");
+                let status = if status.is_fault() { status } else { PrinterStatus::Offline };
                 PrintOutcome {
                     sent_to_hardware: false,
                     fallback_used: false,
-                    message: format!("Printer ulanmagan ({printer_name}): {err}"),
+                    message: with_status_note(status, format!("Printer ulanmagan ({printer_name}): {err}")),
+                    status,
                 }
             }
         }
@@ -569,12 +672,151 @@ fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> Pri
     {
         let _ = allow_usb_direct;
         info!(printer = printer_name, bytes = data.len(), "Mock print (non-Windows)");
+        // Mock: no spooler to ask, the status is always fine.
         PrintOutcome {
             sent_to_hardware: false,
             fallback_used: false,
             message: format!("Mock print: {} bayt ({})", data.len(), printer_name),
+            status: PrinterStatus::Ready,
         }
     }
+}
+
+/// Reads the Windows queue's state (`GetPrinterW` level 2, falling back to levels 5 + 6). `NotFound` when no printer
+/// of that name is installed, `Unknown` when the spooler gives no answer. Outside Windows always `Ready` (mock).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn spooler_status(printer_name: &str) -> PrinterStatus {
+    #[cfg(target_os = "windows")]
+    {
+        match spooler_raw_status(printer_name) {
+            SpoolerRead::NotInstalled => PrinterStatus::NotFound,
+            SpoolerRead::NoAnswer => PrinterStatus::Unknown,
+            SpoolerRead::Flags { attributes, status } => status_from_spooler(attributes, status),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = printer_name;
+        PrinterStatus::Ready
+    }
+}
+
+#[cfg(target_os = "windows")]
+enum SpoolerRead {
+    NotInstalled,
+    NoAnswer,
+    Flags { attributes: u32, status: u32 },
+}
+
+/// `Attributes` and `Status` of a Windows printer. Never panics; buffers are sized from the spooler's own answer and
+/// capped.
+#[cfg(target_os = "windows")]
+fn spooler_raw_status(printer_name: &str) -> SpoolerRead {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Graphics::Printing::{ClosePrinter, OpenPrinterW};
+
+    /// `PRINTER_INFO_2W`: 13 pointers, then 8 DWORDs.
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct PrinterInfo2W {
+        p_server_name: *mut u16,
+        p_printer_name: *mut u16,
+        p_share_name: *mut u16,
+        p_port_name: *mut u16,
+        p_driver_name: *mut u16,
+        p_comment: *mut u16,
+        p_location: *mut u16,
+        p_dev_mode: *mut c_void,
+        p_sep_file: *mut u16,
+        p_print_processor: *mut u16,
+        p_datatype: *mut u16,
+        p_parameters: *mut u16,
+        p_security_descriptor: *mut c_void,
+        attributes: u32,
+        priority: u32,
+        default_priority: u32,
+        start_time: u32,
+        until_time: u32,
+        status: u32,
+        c_jobs: u32,
+        average_ppm: u32,
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct PrinterInfo5W {
+        printer_name: *mut u16,
+        port_name: *mut u16,
+        attributes: u32,
+        device_not_selected_timeout: u32,
+        transmission_retry_timeout: u32,
+    }
+
+    #[repr(C)]
+    struct PrinterInfo6 {
+        dw_status: u32,
+    }
+
+    #[link(name = "winspool")]
+    extern "system" {
+        fn GetPrinterW(hprinter: HANDLE, level: u32, pprinter: *mut u8, cbbuf: u32, pcbneeded: *mut u32) -> i32;
+    }
+
+    /// Calls `GetPrinterW` for a variable-size level into a u64-aligned buffer; `None` on any failure.
+    fn read_level(handle: HANDLE, level: u32, min_size: usize) -> Option<Vec<u64>> {
+        let mut needed: u32 = 0;
+        unsafe {
+            GetPrinterW(handle, level, std::ptr::null_mut(), 0, &mut needed);
+        }
+        if (needed as usize) < min_size || needed > 1_048_576 {
+            return None;
+        }
+        let mut buf = vec![0u64; (needed as usize + 7) / 8];
+        let ok = unsafe {
+            GetPrinterW(handle, level, buf.as_mut_ptr() as *mut u8, (buf.len() * std::mem::size_of::<u64>()) as u32, &mut needed) != 0
+        };
+        if ok {
+            Some(buf)
+        } else {
+            None
+        }
+    }
+
+    let wide: Vec<u16> = OsStr::new(printer_name).encode_wide().chain(std::iter::once(0)).collect();
+    let mut handle = HANDLE::default();
+    let opened = unsafe { OpenPrinterW(PCWSTR(wide.as_ptr()), &mut handle, None).is_ok() };
+    if !opened {
+        return SpoolerRead::NotInstalled;
+    }
+
+    let mut result = SpoolerRead::NoAnswer;
+    if let Some(buf2) = read_level(handle, 2, std::mem::size_of::<PrinterInfo2W>()) {
+        let info2 = unsafe { &*(buf2.as_ptr() as *const PrinterInfo2W) };
+        result = SpoolerRead::Flags { attributes: info2.attributes, status: info2.status };
+    } else {
+        // Level 2 refused (rare): attributes from level 5, live status from level 6.
+        let attributes = read_level(handle, 5, std::mem::size_of::<PrinterInfo5W>())
+            .map(|buf5| unsafe { (*(buf5.as_ptr() as *const PrinterInfo5W)).attributes });
+        let mut info6 = PrinterInfo6 { dw_status: 0 };
+        let mut needed6: u32 = 0;
+        let ok6 = unsafe {
+            GetPrinterW(
+                handle,
+                6,
+                (&mut info6 as *mut PrinterInfo6) as *mut u8,
+                std::mem::size_of::<PrinterInfo6>() as u32,
+                &mut needed6,
+            ) != 0
+        };
+        if attributes.is_some() || ok6 {
+            result = SpoolerRead::Flags { attributes: attributes.unwrap_or(0), status: if ok6 { info6.dw_status } else { 0 } };
+        }
+    }
+    let _ = unsafe { ClosePrinter(handle) };
+    result
 }
 
 /// Checks whether the configured Windows printer exists AND is actually online
@@ -586,95 +828,14 @@ pub fn check_printer_online(printer_name: &str) -> bool {
         if usb_direct_enabled() && usb_printer_present() {
             return true;
         }
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::Graphics::Printing::{ClosePrinter, OpenPrinterW};
-
-        const PRINTER_ATTRIBUTE_WORK_OFFLINE: u32 = 0x0000_0400;
-
-        #[repr(C)]
-        struct PrinterInfo5W {
-            printer_name: *mut u16,
-            port_name: *mut u16,
-            attributes: u32,
-            device_not_selected_timeout: u32,
-            transmission_retry_timeout: u32,
-        }
-
-        #[repr(C)]
-        struct PrinterInfo6 {
-            dw_status: u32,
-        }
-
-        #[link(name = "winspool")]
-        extern "system" {
-            fn GetPrinterW(
-                hprinter: HANDLE,
-                level: u32,
-                pprinter: *mut u8,
-                cbbuf: u32,
-                pcbneeded: *mut u32,
-            ) -> i32;
-        }
-
-        let wide: Vec<u16> = OsStr::new(printer_name)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut handle = HANDLE::default();
-        let opened = unsafe { OpenPrinterW(PCWSTR(wide.as_ptr()), &mut handle, None).is_ok() };
-        if !opened {
-            return false;
-        }
-
-        let mut online = true;
-
-        // Check Level 5 (Attributes -> PRINTER_ATTRIBUTE_WORK_OFFLINE when USB cable unplugged)
-        let mut needed5: u32 = 0;
-        unsafe {
-            GetPrinterW(handle, 5, std::ptr::null_mut(), 0, &mut needed5);
-        }
-        if needed5 as usize >= std::mem::size_of::<PrinterInfo5W>() && needed5 <= 65_536 {
-            let mut buf5 = vec![0u64; (needed5 as usize + 7) / 8];
-            let ok5 = unsafe {
-                GetPrinterW(
-                    handle,
-                    5,
-                    buf5.as_mut_ptr() as *mut u8,
-                    (buf5.len() * std::mem::size_of::<u64>()) as u32,
-                    &mut needed5,
-                ) != 0
-            };
-            if ok5 {
-                let info5 = unsafe { &*(buf5.as_ptr() as *const PrinterInfo5W) };
-                if (info5.attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE) != 0 {
-                    online = false;
-                }
+        match spooler_raw_status(printer_name) {
+            SpoolerRead::NotInstalled => false,
+            // the queue opened but gave no state: as before, it counts as online
+            SpoolerRead::NoAnswer => true,
+            SpoolerRead::Flags { attributes, status } => {
+                attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE == 0 && !spooler_status_is_fault(status)
             }
         }
-
-        // Check Level 6 (Live spooler status flags)
-        if online {
-            let mut info6 = PrinterInfo6 { dw_status: 0 };
-            let mut needed6: u32 = 0;
-            let ok6 = unsafe {
-                GetPrinterW(
-                    handle,
-                    6,
-                    (&mut info6 as *mut PrinterInfo6) as *mut u8,
-                    std::mem::size_of::<PrinterInfo6>() as u32,
-                    &mut needed6,
-                ) != 0
-            };
-            if ok6 && spooler_status_is_fault(info6.dw_status) {
-                online = false;
-            }
-        }
-
-        let _ = unsafe { ClosePrinter(handle) };
-        online
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -873,14 +1034,21 @@ fn send_raw_windows(printer_name: &str, data: &[u8]) -> Result<u32, String> {
 
 /// Native ESC/POS QR code (GS ( k), centered by the caller. Skips URLs the printer cannot hold.
 fn push_qr(buf: &mut Vec<u8>, data: &str) {
+    // Module size shrinks with the payload so the symbol stays within a 58 mm (384 dot) receipt.
+    let len = data.len();
+    let module = if len <= 150 { 6 } else if len <= 350 { 4 } else { 3 };
+    push_qr_module(buf, data, module);
+}
+
+/// Same QR command with an explicit module size (dots per module, 1..=16).
+fn push_qr_module(buf: &mut Vec<u8>, data: &str, module: u8) {
     let bytes = data.as_bytes();
     if bytes.is_empty() || bytes.len() > 700 {
         return;
     }
+    let module = module.clamp(1, 16);
     let len = bytes.len() + 3;
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]); // model 2
-    // Module size shrinks with the payload so the symbol stays within a 58 mm (384 dot) receipt.
-    let module = if bytes.len() <= 150 { 6 } else if bytes.len() <= 350 { 4 } else { 3 };
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, module]);
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]); // error correction M
     buf.extend_from_slice(&[0x1D, 0x28, 0x6B, (len & 0xFF) as u8, (len >> 8) as u8, 0x31, 0x50, 0x30]);
@@ -1156,5 +1324,107 @@ mod spooler_status_tests {
         // printing / busy / waiting are normal states
         assert!(!spooler_status_is_fault(0x400), "printing");
         assert!(!spooler_status_is_fault(0x200), "busy");
+    }
+}
+
+#[cfg(test)]
+mod refund_qr_tests {
+    use super::*;
+    use crate::db::sales::PaymentMethod;
+    use crate::hardware::text_enc::TextEnc;
+
+    fn sale(id: &str, is_refund: bool) -> SaleRecord {
+        SaleRecord {
+            id: id.into(),
+            receipt_number: 7,
+            shift_id: "sh".into(),
+            cashier_name: "Kassir".into(),
+            payment_method: PaymentMethod::Cash,
+            customer_name: String::new(),
+            subtotal_uzs: 12_000,
+            discount_uzs: 0,
+            total_uzs: 12_000,
+            paid_uzs: 12_000,
+            change_uzs: 0,
+            cash_uzs: 12_000,
+            card_uzs: 0,
+            debt_uzs: 0,
+            total_cost_uzs: 9_000,
+            net_profit_uzs: 3_000,
+            is_refund,
+            created_at: "2026-12-28T10:00:00+00:00".into(),
+            items: Vec::new(),
+            kassa_no: 1,
+        }
+    }
+
+    const ID: &str = "0192f3a4-5b6c-7d8e-9f01-23456789abcd";
+    const CODE: &[u8] = b"BBCHK0192F3A45B6C7D8E9F0123456789ABCD";
+
+    fn has(bytes: &[u8], needle: &[u8]) -> bool {
+        bytes.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn sale_receipts_carry_the_refund_qr_unless_turned_off() {
+        let cfg = ReceiptConfig { encoding: TextEnc::Translit, ..ReceiptConfig::default() };
+        let on = build_receipt_escpos("S", "", &sale(ID, false), &cfg, None);
+        assert!(has(&on, CODE), "QR data present");
+        assert!(has(&on, &[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 4]), "small module size");
+        assert!(has(&on, b"Vozvrat uchun kod:"));
+        // the cut stays the last command
+        assert!(on.ends_with(&[0x1D, 0x56, 0x42, 0x00]));
+
+        let off = build_receipt_escpos("S", "", &sale(ID, false), &ReceiptConfig { refund_qr: false, ..cfg.clone() }, None);
+        assert!(!has(&off, CODE) && !has(&off, &[0x1D, 0x28, 0x6B]));
+        // a refund receipt cannot be refunded again, and a non-UUID id has nothing to encode
+        assert!(!has(&build_receipt_escpos("S", "", &sale(ID, true), &cfg, None), CODE));
+        assert!(!has(&build_receipt_escpos("S", "", &sale("legacy-1", false), &cfg, None), &[0x1D, 0x28, 0x6B]));
+    }
+}
+
+#[cfg(test)]
+mod printer_status_tests {
+    use super::*;
+
+    #[test]
+    fn spooler_flags_map_to_the_most_useful_message() {
+        assert_eq!(status_from_spooler(0, 0), PrinterStatus::Ready);
+        assert_eq!(status_from_spooler(0, 0x10), PrinterStatus::PaperOut);
+        assert_eq!(status_from_spooler(0, 0x10 | 0x80), PrinterStatus::PaperOut, "paper first: the cashier can fix it");
+        assert_eq!(status_from_spooler(0, 0x8), PrinterStatus::PaperProblem);
+        assert_eq!(status_from_spooler(0, 0x40), PrinterStatus::PaperProblem);
+        assert_eq!(status_from_spooler(0, 0x40_0000), PrinterStatus::CoverOpen);
+        assert_eq!(status_from_spooler(0, 0x80), PrinterStatus::Offline);
+        assert_eq!(status_from_spooler(0, 0x1000), PrinterStatus::Offline);
+        assert_eq!(status_from_spooler(0x400, 0), PrinterStatus::Offline, "WORK_OFFLINE attribute");
+        assert_eq!(status_from_spooler(0, 0x1), PrinterStatus::Paused);
+        assert_eq!(status_from_spooler(0, 0x2), PrinterStatus::Error);
+        assert_eq!(status_from_spooler(0, 0x10_0000), PrinterStatus::Error);
+        // printing / busy / other attributes are normal
+        assert_eq!(status_from_spooler(0x40, 0x400 | 0x200), PrinterStatus::Ready);
+    }
+
+    #[test]
+    fn messages_are_uzbek_and_only_for_faults() {
+        assert_eq!(PrinterStatus::PaperOut.message(), Some("Printerda qog'oz tugadi"));
+        assert_eq!(PrinterStatus::Offline.message(), Some("Printer o'chiq yoki ulanmagan"));
+        assert_eq!(PrinterStatus::Ready.message(), None);
+        assert_eq!(PrinterStatus::Unknown.message(), None);
+        assert!(!PrinterStatus::Unknown.is_fault());
+        for s in [PrinterStatus::PaperProblem, PrinterStatus::CoverOpen, PrinterStatus::Paused, PrinterStatus::Error, PrinterStatus::NotFound] {
+            assert!(s.is_fault(), "{s:?}");
+        }
+        assert_eq!(with_status_note(PrinterStatus::PaperOut, "Xprinter ga yuborildi".into()), "Printerda qog'oz tugadi. Xprinter ga yuborildi");
+        assert_eq!(with_status_note(PrinterStatus::Ready, "ok".into()), "ok");
+    }
+
+    #[test]
+    fn the_mock_printer_outside_windows_reports_ready() {
+        if cfg!(not(target_os = "windows")) {
+            assert_eq!(spooler_status("XP-80C"), PrinterStatus::Ready);
+            let out = send_raw_to_printer_as("XP-80C", b"x", PrintKind::Test);
+            assert_eq!(out.status, PrinterStatus::Ready);
+        }
     }
 }
