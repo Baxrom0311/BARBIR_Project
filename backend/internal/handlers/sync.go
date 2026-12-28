@@ -211,6 +211,10 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices", a.requireLicenseAdmin(a.adminShopScope(a.handleListDevices)))
 	mux.HandleFunc("POST /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.requireLicenseAdmin(a.adminShopScope(a.handleRequestDiagnostics)))
 	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.requireLicenseAdmin(a.adminShopScope(a.handleListDiagnostics)))
+	// Vendor alerts and fleet view (LICENSE_ADMIN_TOKEN, PostgreSQL only).
+	mux.HandleFunc("GET /api/v1/admin/alerts", a.requireAdminToken(a.handleAdminAlerts))
+	mux.HandleFunc("POST /api/v1/admin/alerts/{id}/ack", a.requireAdminToken(a.handleAdminAckAlert))
+	mux.HandleFunc("GET /api/v1/admin/fleet", a.requireAdminToken(a.handleAdminFleet))
 
 	// Accounts (phone+password, PostgreSQL only). Register needs a shop sync token; login is public.
 	mux.HandleFunc("POST /api/v1/auth/register", a.handleAuthRegister)
@@ -463,6 +467,10 @@ func (a *API) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[sync] ProcessSyncBatch device=%s failed: %v", deviceID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "sync processing failed"})
 		return
+	}
+
+	if len(effects.RejectedIDs) > 0 {
+		a.recordSyncRejections(r.Context(), deviceID, len(effects.RejectedIDs))
 	}
 
 	// Fire real-time Telegram alerts asynchronously without blocking POS HTTP response.

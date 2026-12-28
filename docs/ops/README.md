@@ -102,3 +102,43 @@ What lands where: each license becomes a `licenses` row with id `lk_<sha256 pref
 The seeded `plans` prices (bepul 0, dokon 149 000, biznes 249 000, tarmoq 199 000 per shop) are drafts and are not used anywhere yet.
 
 `admin_audit_log` is append-only: triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` (error code 42501). A database owner can still drop the triggers, so this protects against mistakes and the application, not against a superuser. Every import that changed rows adds one entry (`actor = system:license-import`).
+
+## Vendor alert engine (env)
+
+PostgreSQL only, off unless `ALERTS_ENGINE=true`. Every few minutes the server evaluates fleet rules (code in
+`backend/internal/alerts`), keeps the `alerts` table in sync (migration 033: open, refresh, resolve by fingerprint)
+and messages the **vendor** Telegram chat through the existing bot token. Shop owners never get these messages.
+Messages carry the shop's business name, shop id, device id and counters only: no customer names, phones or
+receipt contents.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ALERTS_ENGINE` | off | `true` starts the engine. The first check runs 15 minutes after start-up, so kassas can reconnect after a server outage before anything is judged silent. |
+| `VENDOR_TELEGRAM_CHAT_ID` | empty | Vendor chat or group id (groups are negative). Empty: alerts are stored and visible in the admin API, nothing is sent. An unparsable value disables the engine with a start-up log line. Uses `TELEGRAM_BOT_TOKEN`; add the bot to the group first. |
+| `ALERTS_INTERVAL_MIN` | `5` | Minutes between checks (1-60). |
+| `ALERTS_SUMMARY_HOUR` | `9` | Hour (Asia/Tashkent) of the daily vendor summary: open alerts by severity, unacknowledged critical ones, silent shops, shops that appeared in the last 24 h. Same restart rule as the digest: never sent twice, skipped if the server is down at that hour. |
+| `BACKUP_STAMP_FILE` | empty | File the external backup touches after each successful run (see `baribiz-backup.sh`). When set, `server_backup_stale` (critical) fires if it is missing or older than 26 h. |
+
+Notification policy: a new alert is sent once; a critical one repeats every 6 h until it is acknowledged
+(`POST /api/v1/admin/alerts/{id}/ack`) or resolves; a paged critical alert that resolves gets a short "HAL QILINDI"
+line; warnings close silently; `printer_error` waits 30 minutes before its first message. Several alerts of one
+check go out in as few messages as possible. If the database cannot be read three checks in a row, the engine
+reports that directly (at most every 6 h). With several server instances only the holder of a PostgreSQL advisory
+lock evaluates.
+
+Rules (severity): `device_silent_4h` (warn, working hours 08-22 only), `device_silent_24h`, `device_silent_14d`
+(critical; kassas silent over 60 days are no longer reported), `shop_silent_72h` (critical; shops whose trial or
+license is expired/revoked are skipped by the silence rules), `sync_backlog` (warn: pending > 500, or oldest pending
+> 2 h from telemetry), `sync_failed` (critical: failed outbox events), `sync_rejected_spike` (warn: >= 20 events
+rejected by the server in an hour; counted in `sync_rejections`), `db_quick_check_failed` (critical),
+`backup_stale` (warn: kassa backup > 48 h), `server_backup_stale` (critical), `sales_drop_day` (warn: yesterday <
+40% of the same weekday's 4-week average, average >= 10), `usage_drop` (warn: last 7 days < 40% of the 4-week weekly
+average, average >= 50), `trial_ending` (warn at 3 and 1 days left), `license_expiring` (warn at 7, 3, 1 days),
+`crash_loop` (critical: >= 3 crash reports in an hour, or >= 10 in 24 h from telemetry). Waiting for other
+migrations, and switched on automatically once their tables exist: `orphan_shop` (needs `tenants.shop_id`) and the
+telemetry rules `printer_error`, `disk_low` (< 1 GB), `clock_skew` (> 5 min) plus the telemetry inputs of the
+rules above (needs `device_telemetry`). A rule whose data is missing never resolves its open alerts.
+
+Admin API (same `LICENSE_ADMIN_TOKEN` Bearer token as the license admin API; the license registry is not needed):
+`GET /api/v1/admin/alerts?status=open|resolved|all&shop_id=&limit=`, `POST /api/v1/admin/alerts/{id}/ack`
+(optional body `{"by": "name"}`), `GET /api/v1/admin/fleet`. See `/api/docs`.

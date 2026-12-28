@@ -80,8 +80,8 @@ var isoShopRoutes = []string{
 }
 
 // isoNonShopRoutes carry no shop data behind a shop token: public pages and bootstrap (trial, activation,
-// login / signup, QR and link start), the license admin API (its own admin token), app updates (shared
-// files) and the website login itself. /pair is the pairing QR page (covered by TestPairingHandsOutCallersShopToken).
+// login / signup, QR and link start), the license admin API and the vendor alert / fleet / shop-device views (their
+// own admin token), app updates (shared files) and the website login itself. /pair is the pairing QR page (covered by TestPairingHandsOutCallersShopToken).
 // /menu/{token} (public QR menu + waiter call) resolves its shop from the unguessable menu token only, never from
 // a shop token (covered by the qrmenu / qrcall tests).
 var isoNonShopRoutes = []string{
@@ -108,6 +108,9 @@ var isoNonShopRoutes = []string{
 	"post /api/v1/admin/licenses/{key}/profile",
 	"post /api/v1/admin/licenses/{key}/release",
 	"get /api/v1/admin/shops/{shop}/devices",
+	"get /api/v1/admin/alerts",
+	"post /api/v1/admin/alerts/{id}/ack",
+	"get /api/v1/admin/fleet",
 	"post /api/v1/admin/shops/{shop}/devices/{id}/diagnostics",
 	"get /api/v1/admin/shops/{shop}/devices/{id}/diagnostics",
 	"post /api/v1/web/auth/register",

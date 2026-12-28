@@ -109,6 +109,9 @@ var cartRemovalsSQL string
 //go:embed migrations/032_device_telemetry.sql
 var deviceTelemetrySQL string
 
+//go:embed migrations/033_alerts.sql
+var alertsSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 

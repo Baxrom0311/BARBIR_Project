@@ -52,7 +52,7 @@ tags:
   - name: Service
     description: Telemetry and OTA updates.
   - name: Admin
-    description: License administration (LICENSE_ADMIN_TOKEN).
+    description: License administration, vendor alerts and fleet view (LICENSE_ADMIN_TOKEN).
   - name: Health
     description: Liveness and service index.
 security:
@@ -2297,6 +2297,142 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/alerts:
+    get:
+      tags: [Admin]
+      summary: Vendor alerts (open, resolved or all)
+      description: |
+        Alerts of the vendor alert engine (`ALERTS_ENGINE=true`), newest and most severe first. PostgreSQL only
+        (501 `alerts_require_postgresql`). Same LICENSE_ADMIN_TOKEN and failed-attempt limiter as the license admin
+        API, but the license registry is not required. Details carry technical counters only (no personal data).
+      security: [{adminToken: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [open, resolved, all], default: open}}
+        - {name: shop_id, in: query, schema: {type: string, maxLength: 128}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 200}, description: Values above 1000 are capped.}
+      responses:
+        "200":
+          description: Alerts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string}
+                  alerts:
+                    type: array
+                    items: {$ref: "#/components/schemas/VendorAlert"}
+        "400":
+          description: "`invalid_status | invalid_limit | invalid_shop_id`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/AlertsNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/alerts/{id}/ack:
+    post:
+      tags: [Admin]
+      summary: Acknowledge a vendor alert
+      description: |
+        Stops re-notification (critical alerts repeat every 6 h until acked). Idempotent: the first acknowledgement
+        (time and name) is kept. The alert still resolves by itself when its condition is gone.
+      security: [{adminToken: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                by: {type: string, maxLength: 64, description: Who acknowledged (default `admin`).}
+      responses:
+        "200":
+          description: The alert after acknowledgement.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/VendorAlert"}
+        "400":
+          description: "`invalid_id | invalid_body`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: "`alert_not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/AlertsNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/fleet:
+    get:
+      tags: [Admin]
+      summary: Fleet overview (every shop, its devices, versions and open alerts)
+      description: |
+        One entry per shop that has a registered device or an open alert: store name (business name), devices with
+        kind (`kassa` = sends heartbeats / has a kassa number, else `other`), last seen, app version and the
+        heartbeat counters, the distinct versions, open alert counts by severity and, when the license registry
+        is configured, the licensing state. `server_open_alerts` counts server-level alerts (no shop). No personal
+        data. PostgreSQL only.
+      security: [{adminToken: []}]
+      responses:
+        "200":
+          description: Fleet.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  generated_at: {type: string, format: date-time}
+                  server_open_alerts: {type: object, additionalProperties: {type: integer}}
+                  shops:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        shop_id: {type: string}
+                        name: {type: string}
+                        last_seen: {type: [string, "null"], format: date-time}
+                        versions: {type: array, items: {type: string}}
+                        open_alerts:
+                          type: object
+                          properties:
+                            critical: {type: integer}
+                            warn: {type: integer}
+                            info: {type: integer}
+                        license:
+                          type: object
+                          properties:
+                            state: {type: string, enum: [trial, active, expired, revoked, unknown]}
+                            plan: {type: string, enum: [trial, license, unknown]}
+                            ends_at: {type: [string, "null"], format: date-time}
+                            days_left: {type: [integer, "null"]}
+                        devices:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              device_id: {type: string}
+                              kassa_no: {type: integer}
+                              kind: {type: string, enum: [kassa, other]}
+                              version: {type: string}
+                              first_seen: {type: [string, "null"], format: date-time}
+                              last_seen: {type: [string, "null"], format: date-time}
+                              heartbeat_at: {type: [string, "null"], format: date-time}
+                              pending: {type: integer}
+                              failed: {type: integer}
+                              last_backup_at: {type: string}
+                              quick_check_ok: {type: [boolean, "null"]}
+                              revoked: {type: boolean, description: The device had sessions and all are revoked.}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/RateLimited"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501": {$ref: "#/components/responses/AlertsNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
   /api/v1/web/auth/register:
     post:
       tags: [Web]
@@ -2607,6 +2743,10 @@ components:
       description: "`shifts_require_postgresql`."
       content:
         application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    AlertsNotPostgres:
+      description: "`alerts_require_postgresql`."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
     AnalyticsNotPostgres:
       description: "`analytics_requires_postgresql`."
       content:
@@ -2915,6 +3055,30 @@ components:
       type: object
       properties:
         error: {type: string}
+    VendorAlert:
+      type: object
+      description: |
+        One alert of the vendor alert engine. Open while `resolved_at` is null; at most one open alert per
+        `fingerprint` (`rule|shop_id|device_id[|stage]`). Rules: device_silent_4h, device_silent_24h,
+        device_silent_14d, shop_silent_72h, sync_backlog, sync_failed, sync_rejected_spike, db_quick_check_failed,
+        backup_stale, server_backup_stale, sales_drop_day, usage_drop, orphan_shop, trial_ending, license_expiring,
+        printer_error, disk_low, clock_skew, crash_loop.
+      properties:
+        id: {type: integer, format: int64}
+        rule: {type: string}
+        severity: {type: string, enum: [info, warn, critical]}
+        shop_id: {type: string, description: Empty for server-level alerts.}
+        shop_name: {type: string}
+        device_id: {type: string}
+        fingerprint: {type: string}
+        first_seen: {type: string, format: date-time}
+        last_seen: {type: string, format: date-time}
+        resolved_at: {type: [string, "null"], format: date-time}
+        details: {type: object, additionalProperties: true, description: Rule-specific technical counters.}
+        acked_by: {type: string}
+        acked_at: {type: [string, "null"], format: date-time}
+        last_notified_at: {type: [string, "null"], format: date-time}
+        notifications: {type: integer, description: Vendor messages delivered for this alert.}
     EventType:
       type: string
       description: |

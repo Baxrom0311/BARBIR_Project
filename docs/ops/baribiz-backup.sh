@@ -18,6 +18,7 @@
 #   BACKUP_ENV_FILE       env file to source first    (default /etc/baribiz.env if readable)
 #   BACKUP_OFFSITE_ENV_FILE  second env file with the offsite settings (default /etc/baribiz/backup.env if readable)
 #   BACKUP_STATUS_DIR     status files for the server's /metrics (default /var/lib/baribiz/backup-status)
+#   BACKUP_STAMP_FILE     touched after a successful local run; the server's alert engine pages if it is > 26 h old
 # Offsite copy to S3-compatible storage (set ONE of the two; see backup.env.example):
 #   BACKUP_RCLONE_REMOTE  rclone destination, e.g. "baribizs3:CHANGE-ME-bucket/daily" (remote defined in
 #                         rclone.conf or through RCLONE_CONFIG_<NAME>_* variables)
@@ -82,6 +83,10 @@ mv "$out.tmp" "$out"
 
 # 4. Local retention.
 ls -1t "$BACKUP_DIR"/baribiz-*.tar.gz.age 2>/dev/null | tail -n +"$((BACKUP_KEEP + 1))" | xargs -r rm -f --
+
+if [ -n "${BACKUP_STAMP_FILE:-}" ]; then
+  touch "$BACKUP_STAMP_FILE"
+fi
 
 echo "backup ok: $out"
 write_status daily
