@@ -251,7 +251,7 @@ func (a *API) qrPhoneLimit(w http.ResponseWriter, r *http.Request, shop string) 
 
 func (a *API) handleQRInfo(w http.ResponseWriter, r *http.Request) {
 	shop := db.ShopFrom(r.Context())
-	if shop == db.DefaultShop {
+	if shop == "" || shop == db.DefaultShop { // no shop never stands in for one
 		authErr(w, http.StatusBadRequest, "shop_not_supported")
 		return
 	}
@@ -296,7 +296,7 @@ func matchText(raw json.RawMessage) string {
 
 func (a *API) handleQRApprove(w http.ResponseWriter, r *http.Request) {
 	shop := db.ShopFrom(r.Context())
-	if shop == db.DefaultShop {
+	if shop == "" || shop == db.DefaultShop { // no shop never stands in for one
 		authErr(w, http.StatusBadRequest, "shop_not_supported")
 		return
 	}

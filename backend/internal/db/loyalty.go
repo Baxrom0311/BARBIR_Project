@@ -40,6 +40,9 @@ func insertLoyaltyEntry(ctx context.Context, tx pgx.Tx, shop, deviceID string, e
 }
 
 func (s *Store) LoyaltyBalance(ctx context.Context, phone string, limit int) (models.LoyaltyBalance, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.LoyaltyBalance{}, err
+	}
 	shop := ShopFrom(ctx)
 	out := models.LoyaltyBalance{Phone: phone, Entries: []models.LoyaltyEntry{}}
 	if err := s.pool.QueryRow(ctx,

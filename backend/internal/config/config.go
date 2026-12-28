@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const DefaultPublicBaseURL = "https://pos.baribiz.uz"
@@ -46,6 +47,16 @@ type Config struct {
 	AIMaxImageBytes    int
 	AIAssistantEnabled bool
 	AIAssistantDaily   int // AI assistant requests per shop and day
+
+	// TelegramShopID is the one shop the owner bot (commands, alerts, digest, heartbeat alerts) reports on
+	// (TELEGRAM_SHOP_ID, default "default" = the original shop served by the global SYNC_TOKEN).
+	TelegramShopID string
+
+	// DBQueryTimeout bounds every PostgreSQL call made by the Store (DB_QUERY_TIMEOUT, Go duration, default 10s,
+	// "0" disables). DBStatementTimeout is the server-side statement_timeout set on every pooled connection
+	// (DB_STATEMENT_TIMEOUT, default 30s, "0" disables); it is the backstop when the client side cannot cancel.
+	DBQueryTimeout     time.Duration
+	DBStatementTimeout time.Duration
 }
 
 func Load() Config {
@@ -98,6 +109,9 @@ func Load() Config {
 		SyncToken:           syncToken,
 		TelegramBotToken:    tgToken,
 		TelegramOwnerChatID: chatID,
+		TelegramShopID:      strings.TrimSpace(getEnv("TELEGRAM_SHOP_ID", "default")),
+		DBQueryTimeout:      getEnvDuration("DB_QUERY_TIMEOUT", 10*time.Second),
+		DBStatementTimeout:  getEnvDuration("DB_STATEMENT_TIMEOUT", 30*time.Second),
 	}
 }
 
@@ -160,6 +174,20 @@ func getEnvInt(key string, fallback, min int) int {
 	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n >= min {
 			return n
+		}
+	}
+	return fallback
+}
+
+// getEnvDuration reads a Go duration ("10s", "1m"); "0" means 0 (disabled). Unset, malformed or negative
+// values fall back to the default.
+func getEnvDuration(key string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if raw == "0" {
+			return 0
+		}
+		if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
+			return d
 		}
 	}
 	return fallback

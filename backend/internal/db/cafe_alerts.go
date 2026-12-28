@@ -39,6 +39,9 @@ const cafeAlertRowLimit = 200
 
 // GetCafeAlertSettings implements CafeAlertStore.
 func (s *Store) GetCafeAlertSettings(ctx context.Context) (models.CafeAlertSettings, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.CafeAlertSettings{}, err
+	}
 	var enabled bool
 	var enabledAt *time.Time
 	var raw string
@@ -60,6 +63,9 @@ func (s *Store) GetCafeAlertSettings(ctx context.Context) (models.CafeAlertSetti
 
 // SetCafeAlertSettings implements CafeAlertStore.
 func (s *Store) SetCafeAlertSettings(ctx context.Context, in models.CafeAlertSettings, now time.Time) (models.CafeAlertSettings, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.CafeAlertSettings{}, err
+	}
 	in = in.Clamped()
 	var enabledAt *time.Time
 	if in.Enabled {
@@ -85,6 +91,9 @@ func (s *Store) SetCafeAlertSettings(ctx context.Context, in models.CafeAlertSet
 
 // CafeAlertsSent implements CafeAlertStore.
 func (s *Store) CafeAlertsSent(ctx context.Context, keys []string) (map[string]bool, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	out := map[string]bool{}
 	if len(keys) == 0 {
 		return out, nil
@@ -106,6 +115,9 @@ func (s *Store) CafeAlertsSent(ctx context.Context, keys []string) (map[string]b
 
 // ClaimCafeAlerts implements CafeAlertStore.
 func (s *Store) ClaimCafeAlerts(ctx context.Context, keys []string, now time.Time) ([]string, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -137,6 +149,9 @@ func (s *Store) PruneCafeAlerts(ctx context.Context, cutoff time.Time) error {
 
 // CafeAlertFacts implements CafeAlertStore.
 func (s *Store) CafeAlertFacts(ctx context.Context, q models.CafeAlertQuery) (models.CafeAlertFacts, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.CafeAlertFacts{}, err
+	}
 	var f models.CafeAlertFacts
 	shop := ShopFrom(ctx)
 	var err error

@@ -77,6 +77,11 @@ func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 		_ = conn.Close(cctx)
 	}()
 
+	// Migrations may rewrite big tables: lift the pool's statement / idle-in-transaction timeouts for this
+	// dedicated session only (it is closed afterwards, so the setting never reaches the pool).
+	if _, err := conn.Exec(ctx, `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0`); err != nil {
+		return fmt.Errorf("migration session timeouts: %w", err)
+	}
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
 		return fmt.Errorf("migration lock: %w", err)
 	}

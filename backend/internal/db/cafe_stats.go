@@ -65,6 +65,9 @@ func (s *Store) CafeStatsRange(ctx context.Context, from, to string) (models.Caf
 // product on the window's orders (refunds netted). The caller calls Finish (the Telegram /kafe report also ranks
 // the full list by revenue and picks the combos).
 func (s *Store) cafeStatsRange(ctx context.Context, from, to string) (models.CafePeriodStats, []models.CafeTopDish, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.CafePeriodStats{}, nil, err
+	}
 	shop := ShopFrom(ctx)
 	st := models.NewCafePeriodStats(from, to)
 

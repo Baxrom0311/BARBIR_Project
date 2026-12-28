@@ -241,7 +241,7 @@ func projectIntakeLedger(ctx context.Context, tx pgx.Tx, shop, deviceID string, 
 // BackfillTenantState projects the customer_debt_tx / supplier_tx / stock_intake events already in sync_log
 // into the structured tables, once (marker row in tenant_state_backfill). Safe to call on every start.
 func (s *Store) BackfillTenantState(ctx context.Context) error {
-	return backfillTenantState(ctx, s.pool)
+	return backfillTenantState(ctx, s.pool.Pool)
 }
 
 func backfillTenantState(ctx context.Context, pool *pgxpool.Pool) error {

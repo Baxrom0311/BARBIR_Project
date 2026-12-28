@@ -61,6 +61,9 @@ func tashkentDayOf(ts string) string {
 
 // CafeReport implements CafeReportStore.
 func (s *Store) CafeReport(ctx context.Context, from, to string) (models.CafeReport, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.CafeReport{}, err
+	}
 	shop := ShopFrom(ctx)
 	st, dishes, err := s.cafeStatsRange(ctx, from, to)
 	rep := models.CafeReport{CafePeriodStats: st}
@@ -138,6 +141,9 @@ func (s *Store) CafeReport(ctx context.Context, from, to string) (models.CafeRep
 
 // CafeDishReport implements CafeReportStore.
 func (s *Store) CafeDishReport(ctx context.Context, query, from, to, today string) ([]models.CafeDishReport, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, nil
@@ -403,6 +409,9 @@ var (
 
 // CafeCourierReport implements CafeCourierStore.
 func (s *Store) CafeCourierReport(ctx context.Context, from, to string) (models.CourierReport, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.CourierReport{}, err
+	}
 	rows, err := s.pool.Query(ctx, cafeKeptOrders+`
 		SELECT o.delivery_courier, o.delivery_status, COALESCE(o.delivery->>'payment', 'paid'), k.delivery_fee_uzs, k.net_total
 		FROM kept k

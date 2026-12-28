@@ -156,6 +156,9 @@ func clipIP(ip string) string {
 
 // PendingQRCalls (PostgreSQL).
 func (s *Store) PendingQRCalls(ctx context.Context, now time.Time) ([]models.QRCall, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, table_ref, table_label, kind, created_at FROM qr_calls
 		WHERE shop_id = $1 AND acked_at IS NULL AND created_at > $2
@@ -181,6 +184,9 @@ func (s *Store) PendingQRCalls(ctx context.Context, now time.Time) ([]models.QRC
 
 // AckQRCalls (PostgreSQL).
 func (s *Store) AckQRCalls(ctx context.Context, ids []string, now time.Time) (int, error) {
+	if err := requireShop(ctx); err != nil {
+		return 0, err
+	}
 	ids = models.CleanQRCallIDs(ids)
 	if len(ids) == 0 {
 		return 0, nil

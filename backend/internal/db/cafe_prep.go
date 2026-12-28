@@ -32,6 +32,9 @@ func putCafePrepTime(ctx context.Context, tx pgx.Tx, shop, deviceID string, pt m
 
 // cafePrepStats summarizes the preparation times whose ready_at falls on the Tashkent days from..to.
 func (s *Store) cafePrepStats(ctx context.Context, from, to string) (models.CafePrepStats, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.CafePrepStats{}, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT station, prep_sec, late_after_sec
 		FROM cafe_prep_times

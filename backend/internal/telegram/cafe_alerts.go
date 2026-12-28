@@ -472,7 +472,7 @@ func (b *Bot) cafeAlertTickSafe(ctx context.Context, as db.CafeAlertStore, now t
 			log.Printf("[nazorat] panic: %v", r)
 		}
 	}()
-	cctx, cancel := context.WithTimeout(db.WithShop(ctx, db.DefaultShop), 20*time.Second)
+	cctx, cancel := context.WithTimeout(db.WithShop(ctx, b.Shop()), 20*time.Second)
 	defer cancel()
 	msg, err := b.cafeAlertCheck(cctx, as, now, lim)
 	if err != nil {

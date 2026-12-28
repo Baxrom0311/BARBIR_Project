@@ -19,6 +19,30 @@ type Bot struct {
 	store       db.Repository
 	ownerChatID int64
 	licenses    *license.Service
+
+	// shop is the one shop this owner bot reports on (TELEGRAM_SHOP_ID, default "default" = the original
+	// shop). Every command, alert and digest query runs scoped to it explicitly.
+	shop string
+}
+
+// SetShop points the bot at another shop (TELEGRAM_SHOP_ID). An empty id keeps the current one.
+func (b *Bot) SetShop(id string) {
+	if b != nil && strings.TrimSpace(id) != "" {
+		b.shop = strings.TrimSpace(id)
+	}
+}
+
+// Shop is the shop the bot reports on ("" for a nil bot, which matches no shop).
+func (b *Bot) Shop() string {
+	if b == nil {
+		return ""
+	}
+	return b.shop
+}
+
+// shopCtx is the bounded, explicitly shop-scoped context of one bot query.
+func (b *Bot) shopCtx(d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(db.WithShop(context.Background(), b.Shop()), d)
 }
 
 // SetLicense enables the /litsenziya owner commands.
@@ -37,7 +61,7 @@ func (b *Bot) Alert(text string) {
 
 func New(token string, ownerChatID int64, store db.Repository) (*Bot, error) {
 	if strings.TrimSpace(token) == "" {
-		return &Bot{store: store, ownerChatID: ownerChatID}, nil
+		return &Bot{store: store, ownerChatID: ownerChatID, shop: db.DefaultShop}, nil
 	}
 
 	b, err := tele.NewBot(tele.Settings{
@@ -48,7 +72,7 @@ func New(token string, ownerChatID int64, store db.Repository) (*Bot, error) {
 		return nil, err
 	}
 
-	wrapper := &Bot{bot: b, store: store, ownerChatID: ownerChatID}
+	wrapper := &Bot{bot: b, store: store, ownerChatID: ownerChatID, shop: db.DefaultShop}
 	wrapper.registerHandlers()
 	return wrapper, nil
 }
@@ -95,37 +119,37 @@ func (b *Bot) ownerOnly(next tele.HandlerFunc) tele.HandlerFunc {
 
 func (b *Bot) registerHandlers() {
 	b.bot.Handle("/start", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		defer cancel()
 		return c.Send(b.startText(ctx))
 	}))
 
 	b.bot.Handle("/kafe", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		ctx, cancel := b.shopCtx(10*time.Second)
 		defer cancel()
 		return c.Send(b.kafeText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/kuryer", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		ctx, cancel := b.shopCtx(10*time.Second)
 		defer cancel()
 		return c.Send(b.kuryerText(ctx, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/nazorat", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		ctx, cancel := b.shopCtx(10*time.Second)
 		defer cancel()
 		return c.Send(b.nazoratText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/taom", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		ctx, cancel := b.shopCtx(10*time.Second)
 		defer cancel()
 		return c.Send(b.taomText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/xatolar", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		defer cancel()
 		items, err := b.store.ListCrashReports(ctx, 5)
 		if err != nil {
@@ -144,7 +168,7 @@ func (b *Bot) registerHandlers() {
 	}))
 
 	b.bot.Handle("/bugun", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		defer cancel()
 		sum, err := b.store.GetTodaySummary(ctx)
 		if err != nil {
@@ -172,7 +196,7 @@ func (b *Bot) registerHandlers() {
 
 	b.bot.Handle("/qoldiq", b.ownerOnly(func(c tele.Context) error {
 		query := strings.TrimSpace(c.Message().Payload)
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		defer cancel()
 		items, err := b.store.SearchStock(ctx, query)
 		if err != nil {
@@ -191,7 +215,7 @@ func (b *Bot) registerHandlers() {
 	}))
 
 	b.bot.Handle("/kam", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		defer cancel()
 		items, err := b.store.GetLowStockProducts(ctx)
 		if err != nil {
@@ -215,13 +239,13 @@ func (b *Bot) registerHandlers() {
 	}))
 
 	b.bot.Handle("/kunlik", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+		ctx, cancel := b.shopCtx(10*time.Second)
 		defer cancel()
 		return c.Send(b.BuildDailyDigest(ctx))
 	}))
 
 	b.bot.Handle("/qarz", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		defer cancel()
 		debts, err := b.store.GetDebtSummary(ctx)
 		if err != nil {
@@ -238,13 +262,13 @@ func (b *Bot) registerHandlers() {
 	}))
 
 	b.bot.Handle("/bonus", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		defer cancel()
 		return c.Send(b.bonusText(ctx, c.Message().Payload))
 	}))
 
 	b.bot.Handle("/holat", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		defer cancel()
 		st, err := b.store.GetServerStats(ctx)
 		if err != nil {
@@ -415,7 +439,7 @@ func (b *Bot) NotifyShiftClosed(sh models.Shift) {
 		formatUZS(sh.TotalDebtSales), formatUZS(total), formatUZS(sh.NetProfit),
 	)
 	if b.bot != nil && b.store != nil && sh.ID != "" {
-		ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 5*time.Second)
+		ctx, cancel := b.shopCtx(5*time.Second)
 		msg += b.cafeLines(ctx, sh.ID)
 		cancel()
 	}
@@ -715,7 +739,7 @@ func formatReorderLines(items []db.ReorderItem, limit int) string {
 	return sb.String()
 }
 
-// BuildDailyDigest gathers the digest figures for the default shop. Failures degrade to a shorter digest.
+// BuildDailyDigest gathers the digest figures for the bot's shop. Failures degrade to a shorter digest.
 func (b *Bot) BuildDailyDigest(ctx context.Context) string {
 	var names []string
 	count := 0
@@ -763,7 +787,7 @@ func (b *Bot) SendDailyDigest() {
 	if b == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(db.WithShop(context.Background(), db.DefaultShop), 10*time.Second)
+	ctx, cancel := b.shopCtx(10*time.Second)
 	defer cancel()
 	b.sendAlert(b.BuildDailyDigest(ctx))
 }

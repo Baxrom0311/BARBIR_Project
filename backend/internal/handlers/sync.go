@@ -409,8 +409,8 @@ func (a *API) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fire real-time Telegram alerts asynchronously without blocking POS HTTP response.
-	// The bot serves the owner of the legacy/default shop only: other shops' events never reach that chat.
-	if a.Bot != nil && db.ShopFrom(r.Context()) == db.DefaultShop && (len(effects.Intakes) > 0 || len(effects.LowStock) > 0 || len(effects.ClosedShift) > 0 || len(effects.InventoryAudits) > 0) {
+	// The bot serves the owner of its one configured shop (TELEGRAM_SHOP_ID): other shops' events never reach that chat.
+	if a.Bot != nil && db.ShopFrom(r.Context()) == a.Bot.Shop() && (len(effects.Intakes) > 0 || len(effects.LowStock) > 0 || len(effects.ClosedShift) > 0 || len(effects.InventoryAudits) > 0) {
 		go func() {
 			for _, rec := range effects.Intakes {
 				a.Bot.NotifyIntake(rec)
@@ -436,8 +436,23 @@ func (a *API) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 
 const maxDeviceIDLen = 128
 
-// writeBusy answers 503 {"error":"busy"} when a per-shop lock could not be taken in time.
+// writeStoreError answers a failed Store call: the well-known errors via writeBusy, anything else as 500 msg.
+func writeStoreError(w http.ResponseWriter, err error, msg string) {
+	if writeBusy(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": msg})
+}
+
+// writeBusy answers the Store's well-known errors: 503 {"error":"busy"} when a per-shop lock could not be taken
+// in time, 500 {"error":"shop_context_missing"} when a shop-scoped call reached the Store without a shop
+// (a server bug: the Store refused to run it, so no shop's data was read or written).
 func writeBusy(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, db.ErrShopContextMissing) {
+		log.Printf("[tenant] shop-scoped store call without shop context")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "shop_context_missing"})
+		return true
+	}
 	if !errors.Is(err, db.ErrBusy) {
 		return false
 	}
@@ -552,7 +567,7 @@ func (a *API) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	list, err := a.Store.ListDevices(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeStoreError(w, err, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": list})
@@ -561,7 +576,7 @@ func (a *API) handleListDevices(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleTodaySummary(w http.ResponseWriter, r *http.Request) {
 	sum, err := a.Store.GetTodaySummary(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeStoreError(w, err, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, sum)
@@ -570,7 +585,7 @@ func (a *API) handleTodaySummary(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleLowStock(w http.ResponseWriter, r *http.Request) {
 	items, err := a.Store.GetLowStockProducts(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeStoreError(w, err, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, items)
@@ -579,7 +594,7 @@ func (a *API) handleLowStock(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleDebts(w http.ResponseWriter, r *http.Request) {
 	debts, err := a.Store.GetDebtSummary(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeStoreError(w, err, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, debts)
@@ -588,7 +603,7 @@ func (a *API) handleDebts(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleStats(w http.ResponseWriter, r *http.Request) {
 	stats, err := a.Store.GetServerStats(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeStoreError(w, err, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
@@ -629,7 +644,7 @@ func (a *API) handleSearchProducts(w http.ResponseWriter, r *http.Request) {
 		items, err = a.Store.ListProducts(r.Context(), q, limit)
 	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeStoreError(w, err, "internal server error")
 		return
 	}
 	// A full page may have a successor: hand out the cursor of its last row. The body stays a plain JSON array
@@ -805,7 +820,7 @@ func (a *API) handleListMovements(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := a.Store.ListMovements(r.Context(), limit)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+		writeStoreError(w, err, "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, items)

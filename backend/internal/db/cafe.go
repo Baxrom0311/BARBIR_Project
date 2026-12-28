@@ -71,7 +71,7 @@ func insertCafeOrder(ctx context.Context, tx pgx.Tx, shop string, o *models.Cafe
 	return nil
 }
 
-// rowQuerier is satisfied by both pgx.Tx and *pgxpool.Pool.
+// rowQuerier is satisfied by pgx.Tx, *pgxpool.Pool and the Store's timedPool.
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -279,6 +279,9 @@ func (l *LocalStore) putCafeConfigLocked(c models.CafeConfig) bool {
 // cafeStats is the Telegram summary of the cafe orders matching cond ($2 = arg), net of their linked refunds
 // (same rules as GET /api/v1/cafe/stats, see cafe_stats.go).
 func (s *Store) cafeStats(ctx context.Context, cond string, arg string) (models.CafeStats, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.CafeStats{}, err
+	}
 	var st models.CafeStats
 	err := s.pool.QueryRow(ctx, cafeKeptOrdersWhere(cond)+`
 		SELECT COUNT(*),
@@ -305,6 +308,9 @@ func (s *Store) CafeStatsForShift(ctx context.Context, shiftID string) (models.C
 
 // GetShopFeatures implements CafeStore.
 func (s *Store) GetShopFeatures(ctx context.Context) (models.ShopFeatures, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.ShopFeatures{}, err
+	}
 	var raw, updated string
 	err := s.pool.QueryRow(ctx, `SELECT features::text, updated_at FROM shop_features WHERE shop_id = $1`, ShopFrom(ctx)).Scan(&raw, &updated)
 	if errors.Is(err, pgx.ErrNoRows) {

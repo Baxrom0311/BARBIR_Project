@@ -18,6 +18,9 @@ type ReportStore interface {
 // Refund receipts are subtracted: Refunds is the positive refunded total, Profit / Cash / Card / Nasiya are
 // net of refunds (a refund counts negative whatever sign the kassa stored).
 func (s *Store) TodayReport(ctx context.Context, now time.Time) (models.TodayReport, error) {
+	if err := requireShop(ctx); err != nil {
+		return models.TodayReport{}, err
+	}
 	local := now.In(tashkentZone)
 	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, tashkentZone)
 	end := start.Add(24 * time.Hour)

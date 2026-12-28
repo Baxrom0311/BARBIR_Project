@@ -177,6 +177,9 @@ func (s *Store) TouchSession(ctx context.Context, id, maskedIP string) error {
 }
 
 func (s *Store) ListSessions(ctx context.Context) ([]Session, error) {
+	if err := requireShop(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, shop_id, device_id, device_name, kind, created_via, last_ip, created_at, last_seen
 		FROM device_sessions WHERE shop_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC, id`, ShopFrom(ctx))
@@ -196,6 +199,9 @@ func (s *Store) ListSessions(ctx context.Context) ([]Session, error) {
 }
 
 func (s *Store) RevokeSession(ctx context.Context, id string) (bool, error) {
+	if err := requireShop(ctx); err != nil {
+		return false, err
+	}
 	if !isUUID(id) {
 		return false, nil
 	}
@@ -207,6 +213,9 @@ func (s *Store) RevokeSession(ctx context.Context, id string) (bool, error) {
 }
 
 func (s *Store) RevokeOtherSessions(ctx context.Context, keepID string) (int, error) {
+	if err := requireShop(ctx); err != nil {
+		return 0, err
+	}
 	keep := keepID
 	if !isUUID(keep) {
 		keep = "00000000-0000-0000-0000-000000000000"

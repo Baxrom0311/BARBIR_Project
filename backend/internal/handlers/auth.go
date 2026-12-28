@@ -167,7 +167,7 @@ func (a *API) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) authRegister(w http.ResponseWriter, r *http.Request, as db.AccountStore) {
 	shop := db.ShopFrom(r.Context())
-	if shop == db.DefaultShop {
+	if shop == "" || shop == db.DefaultShop { // no shop never stands in for one
 		authErr(w, http.StatusBadRequest, "shop_not_supported")
 		return
 	}

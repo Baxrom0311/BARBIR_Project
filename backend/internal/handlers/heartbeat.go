@@ -256,7 +256,7 @@ func (a *API) RunHeartbeatAlerts(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			hbs, err := st.ListHeartbeats(db.WithShop(ctx, db.DefaultShop))
+			hbs, err := st.ListHeartbeats(db.WithShop(ctx, a.Bot.Shop()))
 			if err != nil {
 				log.Printf("[heartbeat] list failed: %v", err)
 				continue
