@@ -86,8 +86,8 @@ func TestPostgresSnapshotBootstrapSections(t *testing.T) {
 	if fmt.Sprint(kinds) != "[price_list product_price customer_price_list]" || pl[1]["price"].(float64) != 90 || pl[2]["customer_id"] != "bc1" {
 		t.Fatalf("price lists %v", pl)
 	}
-	mods, _ := all(SectionModules, 10)
-	if len(mods) != 2 || mods[0]["record"] != "business_modules" || mods[0]["business_type"] != "shop" ||
+	mods, _ := all(SectionModules, 10) // business_type "shop" is stored under its canonical name "grocery"
+	if len(mods) != 2 || mods[0]["record"] != "business_modules" || mods[0]["business_type"] != "grocery" ||
 		mods[1]["record"] != "cafe_features" || mods[1]["business_type"] != "cafe" || mods[1]["kds"] != true {
 		t.Fatalf("modules %v", mods)
 	}
