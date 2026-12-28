@@ -271,6 +271,7 @@ impl Database {
                 DELETE FROM stock_intakes;
                 DELETE FROM stock_writeoffs;
                 DELETE FROM held_carts;
+                DELETE FROM cart_removals;
                 DELETE FROM quick_items;
                 DELETE FROM quick_groups;
                 DELETE FROM cash_ops;

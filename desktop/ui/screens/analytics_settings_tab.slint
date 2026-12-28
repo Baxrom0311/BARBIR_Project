@@ -2,6 +2,8 @@
 import { Theme, Validation, ReceiptCfg, KeyboardCtl } from "../theme.slint";
 import { DevicesState, SyncHealth } from "../devices.slint";
 import { UzPhoneInput } from "../components/uz_phone_input.slint";
+// AboutSlint: attribution required by the Slint Royalty-free license (shown in "Dastur haqida").
+import { AboutSlint, Palette } from "std-widgets.slint";
 
 component Chip inherits Rectangle {
     in property <string> label;
@@ -187,8 +189,10 @@ export component SettingsTab inherits Rectangle {
     in property <bool> account-status-error: false;
     in property <bool> account-busy: false;
     in property <string> account-linked-phone: "";
-    // 0 Do'kon, 1 Kassa va printer, 2 Qurilmalar, 3 Foydalanuvchilar (opens Xodimlar), 4 Telefon, 5 Zaxira, 6 Xavfli zona
+    // 0 Do'kon, 1 Kassa va printer, 2 Qurilmalar, 3 Foydalanuvchilar (opens Xodimlar), 4 Telefon, 5 Zaxira, 6 Xavfli zona,
+    // 7 Sinxronizatsiya, 8 Dastur haqida
     in-out property <int> section: 1;
+    in property <string> app-version: "";
     init => { root.section = ReceiptCfg.start-section; }
     private property <bool> reset-armed: false;
     // the word the owner types to confirm wiping the database
@@ -248,6 +252,7 @@ export component SettingsTab inherits Rectangle {
                     SectionRow { label: "Telefon bilan kirish"; on: root.section == 4; clicked => { root.open-section(4); } }
                     SectionRow { label: "Zaxira nusxa"; on: root.section == 5; clicked => { root.open-section(5); } }
                     SectionRow { label: SyncHealth.failed-count > 0 ? "Sinxronizatsiya (" + SyncHealth.failed-count + ")" : "Sinxronizatsiya"; on: root.section == 7; clicked => { root.open-section(7); } }
+                    SectionRow { label: "Dastur haqida"; on: root.section == 8; clicked => { root.open-section(8); } }
                     SectionRow { label: "Xavfli zona"; danger: true; on: root.section == 6; last: true; clicked => { root.open-section(6); } }
                 }
             }
@@ -438,8 +443,14 @@ export component SettingsTab inherits Rectangle {
                                     title: "Chekda kirill harflar (CP866)";
                                     detail: "O'chiq bo'lsa, kirill matn lotinga o'giriladi";
                                     on: ReceiptCfg.encoding == "cp866";
-                                    last: true;
                                     clicked => { ReceiptCfg.encoding = ReceiptCfg.encoding == "cp866" ? "translit" : "cp866"; }
+                                }
+                                ToggleRow {
+                                    title: "Ko'r sanash (kassir kutilgan summani ko'rmaydi)";
+                                    detail: "Z-hisobotda kassir pulni sanaydi, kutilgan summa va farq tasdiqlagandan keyin chiqadi";
+                                    on: ReceiptCfg.blind-z;
+                                    last: true;
+                                    clicked => { ReceiptCfg.blind-z = !ReceiptCfg.blind-z; }
                                 }
                             }
                             if root.section == 1: Text { text: "Do'kon profili — " + ReceiptCfg.profile-summary; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
@@ -594,6 +605,44 @@ export component SettingsTab inherits Rectangle {
                             if root.section == 7 && SyncHealth.failed-count > 0: BigButton { label: "QAYTA URINISH"; clicked => { SyncHealth.retry(); } }
                             if root.section == 7 && SyncHealth.status != "": Text {
                                 text: SyncHealth.status; font-size: 12px; font-weight: 700; color: Theme.k-green; wrap: word-wrap;
+                            }
+
+                            // ---------------------------------------------------------- 8: Dastur haqida
+                            if root.section == 8: Text { text: "Dastur haqida"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
+                            if root.section == 8: Text {
+                                text: "Bari Biz! POS · " + root.app-version;
+                                font-size: 14px; font-weight: 700; color: Theme.k-text; wrap: word-wrap;
+                            }
+                            if root.section == 8: Text {
+                                text: "Grafik interfeys Slint kutubxonasida yaratilgan (Slint Royalty-free litsenziyasi 2.0).";
+                                font-size: 12px; color: Theme.k-muted; wrap: word-wrap;
+                            }
+                            // Slint's own widget, on the style's own background so its logo and text always contrast.
+                            if root.section == 8: Rectangle {
+                                height: 120px;
+                                border-radius: 12px;
+                                background: Palette.background;
+                                AboutSlint { width: parent.width; height: parent.height; }
+                            }
+                            if root.section == 8: Text { text: "Uchinchi tomon kutubxonalari"; font-size: 14px; font-weight: 800; color: Theme.k-text; }
+                            if root.section == 8: VerticalLayout {
+                                spacing: 3px;
+                                for row in [
+                                    "Slint 1.19 — GPL-3.0 / Royalty-free 2.0 / Commercial (Royalty-free 2.0 asosida)",
+                                    "rusqlite, libsqlite3-sys — MIT; SQLite — public domain",
+                                    "tokio, tracing, tracing-subscriber, hyper — MIT",
+                                    "reqwest, serde, serde_json, uuid, chrono, thiserror — MIT yoki Apache-2.0",
+                                    "rustls — Apache-2.0 / ISC / MIT; ring — Apache-2.0 va ISC",
+                                    "webpki-roots — CDLA-Permissive-2.0",
+                                    "qrcode, sha2, base64, windows — MIT yoki Apache-2.0",
+                                    "ed25519-dalek, curve25519-dalek — BSD-3-Clause",
+                                    "skia-safe — MIT; femtovg — MIT yoki Apache-2.0; winit — Apache-2.0",
+                                    "serialport 4.10 — MPL-2.0. Manba kodi: https://github.com/serialport/serialport-rs",
+                                ]: Text { text: row; font-size: 12px; color: Theme.k-text; wrap: word-wrap; }
+                            }
+                            if root.section == 8: Text {
+                                text: "To'liq ro'yxat: dastur manbasidagi docs/THIRD_PARTY_NOTICES.md fayli.";
+                                font-size: 12px; color: Theme.k-muted; wrap: word-wrap;
                             }
 
                             // ---------------------------------------------------------- 6: Xavfli zona

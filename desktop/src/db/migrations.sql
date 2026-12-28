@@ -356,3 +356,20 @@ CREATE TABLE IF NOT EXISTS assistant_log (
     outcome TEXT NOT NULL CHECK (outcome IN ('done', 'dismissed', 'failed')),
     detail TEXT NOT NULL DEFAULT ''
 );
+
+-- Receipt lines taken off before payment (line removed, quantity lowered, basket cleared, receipt cancelled):
+-- local anti-theft audit shown to the owner in Smenalar. LOCAL ONLY: not written to sync_outbox (not synced yet).
+CREATE TABLE IF NOT EXISTS cart_removals (
+    id TEXT PRIMARY KEY,
+    shift_id TEXT NOT NULL DEFAULT '',
+    staff_id TEXT NOT NULL DEFAULT '',
+    cashier_name TEXT NOT NULL DEFAULT '',
+    product_id TEXT NOT NULL DEFAULT '',
+    product_name TEXT NOT NULL DEFAULT '',
+    qty_base INTEGER NOT NULL CHECK (qty_base > 0),
+    unit TEXT NOT NULL DEFAULT 'dona',
+    amount INTEGER NOT NULL DEFAULT 0,
+    action TEXT NOT NULL DEFAULT 'remove',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cart_removals_shift ON cart_removals(shift_id, created_at);

@@ -2,7 +2,7 @@
 //! forgotten shift (K12). The banknote count shared by K8 and K11 lives here too.
 #![allow(unused_imports)]
 use crate::callbacks::shift::{finish_closed_shift, prompt_shift, sign_out, STALE_SHIFT_HOURS};
-use crate::db::staff::ROLE_CASHIER;
+use crate::db::staff::{ROLE_CASHIER, ROLE_OWNER};
 use crate::*;
 use chrono::{Datelike, Timelike};
 use std::cell::RefCell as StdRefCell;
@@ -16,6 +16,9 @@ struct ShiftUi {
     active: usize,
     touched: bool,
     foreign_target: Option<String>,
+    /// Blind Z close: (shift id, counted cash) fixed by the cashier's first confirm. Kept until the shift closes, so
+    /// leaving the Z screen and coming back cannot be used to re-type the count after the expected cash was shown.
+    z_lock: Option<(String, i64)>,
 }
 
 thread_local! {
@@ -200,9 +203,55 @@ fn open_with(ui: &MainWindow, st: &mut AppState, amount: i64, expected: Option<i
 
 // ------------------------------------------------------------------ K11 Z close
 
+/// Blind Z close: the expected cash (and therefore the difference and the cash lines it is made of) stays hidden
+/// while a non-owner counts the drawer. The owner always sees it; once the count is fixed it is shown to everyone.
+pub(crate) fn z_hides_expected(blind_setting: bool, role: &str, count_locked: bool) -> bool {
+    blind_setting && role != ROLE_OWNER && !count_locked
+}
+
+/// What the confirm button does on the Z screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZConfirmStep {
+    /// Nothing counted yet.
+    NeedCount,
+    /// Blind count fixed but it does not match: show expected + difference and ask for the reason.
+    RevealAndAskReason,
+    /// A difference without a reason.
+    NeedReason,
+    /// Close the shift with this count.
+    Close,
+}
+
+/// Pure decision of one confirm press. `hidden` is [`z_hides_expected`] before the press.
+pub(crate) fn z_confirm_step(hidden: bool, counted: Option<i64>, expected: i64, reason: &str) -> ZConfirmStep {
+    let Some(counted) = counted else { return ZConfirmStep::NeedCount };
+    if counted == expected {
+        ZConfirmStep::Close
+    } else if hidden {
+        ZConfirmStep::RevealAndAskReason
+    } else if reason.trim().is_empty() {
+        ZConfirmStep::NeedReason
+    } else {
+        ZConfirmStep::Close
+    }
+}
+
+/// The count fixed by a blind confirm for this shift, if any.
+pub(crate) fn z_locked_amount(shift_id: &str) -> Option<i64> {
+    with_ui(|u| u.z_lock.as_ref().filter(|(id, _)| id == shift_id).map(|(_, a)| *a))
+}
+
+fn z_hidden_now(st: &AppState, shift_id: &str) -> bool {
+    let role = st.current_staff.as_ref().map(|s| s.role.as_str()).unwrap_or(ROLE_CASHIER);
+    z_hides_expected(st.db.z_blind_close_enabled(), role, z_locked_amount(shift_id).is_some())
+}
+
 /// Computes everything the Z screen shows from the signed-in cashier's open shift.
 pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
     let Some(shift) = st.current_shift() else { return false };
+    let hidden = z_hidden_now(st, &shift.id);
+    ui.set_z_blind(hidden);
+    ui.set_z_count_locked(z_locked_amount(&shift.id).is_some());
     let b = st.db.shift_breakdown(&shift.id).unwrap_or_default();
     let mut lines: Vec<KvRow> = Vec::new();
     let mut push = |label: String, value: String, red: bool| {
@@ -217,12 +266,16 @@ pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
     if b.other != 0 {
         push("Nasiya to'lovi va boshqa".into(), signed(b.other, true), b.other < 0);
     }
+    if hidden {
+        // The cash lines add up to the expected amount: none of them reaches the screen during a blind count.
+        lines.clear();
+    }
     ui.set_z_lines(ModelRc::new(VecModel::from(lines)));
     let now = chrono::Utc::now().to_rfc3339();
     ui.set_z_sub(
         format!("{} · Smena №{} · {} dan {} gacha", shift.cashier_name, shift.shift_number, hhmm(&shift.opened_at), hhmm(&now)).into(),
     );
-    ui.set_z_expected(format_uzs(shift.expected_cash).into());
+    ui.set_z_expected(if hidden { "—".to_string() } else { format_uzs(shift.expected_cash) }.into());
     ui.set_z_card(format_uzs(shift.total_card_sales).into());
     ui.set_z_debt(format_uzs(shift.total_debt_sales).into());
     ui.set_z_count(shift.total_sales_count.to_string().into());
@@ -246,7 +299,7 @@ pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
     .into());
 
     ui.set_z_counted(digits_to_text(&st.shift_cash_digits).into());
-    if st.shift_cash_digits.is_empty() {
+    if st.shift_cash_digits.is_empty() || hidden {
         ui.set_z_diff_kind(0);
         ui.set_z_diff_text("".into());
     } else {
@@ -272,6 +325,10 @@ pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
 /// Opens the Z screen for the signed-in cashier (menu "Z-Hisobot" or K7 "Yopib, hisobotni topshirish").
 pub(crate) fn open_z(ui: &MainWindow, st: &mut AppState) {
     st.shift_cash_digits.clear();
+    // A blind count already fixed for this shift comes back as it was (it cannot be typed again).
+    if let Some(locked) = st.current_shift().and_then(|s| z_locked_amount(&s.id)) {
+        st.shift_cash_digits = locked.to_string();
+    }
     ui.set_z_reason("".into());
     ui.set_z_error("".into());
     ui.set_z_denom_open(false);
@@ -389,6 +446,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut st = st_rc.borrow_mut();
             st.touch_activity();
+            if st.current_shift().is_some_and(|s| z_locked_amount(&s.id).is_some()) {
+                return;
+            }
             let mut digits = std::mem::take(&mut st.shift_cash_digits);
             apply_digit_key(&mut digits, &key);
             st.shift_cash_digits = digits;
@@ -411,6 +471,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut st = st_rc.borrow_mut();
             st.touch_activity();
+            if st.current_shift().is_some_and(|s| z_locked_amount(&s.id).is_some()) {
+                return;
+            }
             reset_denoms();
             ui.set_z_denom_open(true);
             refresh_denoms(&ui, None);
@@ -422,7 +485,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut st = st_rc.borrow_mut();
             st.touch_activity();
-            if with_ui(|u| u.touched) {
+            let locked = st.current_shift().is_some_and(|s| z_locked_amount(&s.id).is_some());
+            if with_ui(|u| u.touched) && !locked {
                 st.shift_cash_digits = denom_total().to_string();
             }
             ui.set_z_denom_open(false);
@@ -440,16 +504,37 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 ui.set_z_error("Ochiq smena topilmadi".into());
                 return;
             };
-            if st.shift_cash_digits.is_empty() {
-                ui.set_z_error("Tortmadagi naqd pulni sanab kiriting (bo'sh bo'lsa 0)".into());
-                return;
-            }
-            let actual: i64 = st.shift_cash_digits.parse().unwrap_or(0);
+            let hidden = z_hidden_now(&st, &shift.id);
+            let counted: Option<i64> = match z_locked_amount(&shift.id) {
+                Some(locked) => Some(locked),
+                None if st.shift_cash_digits.is_empty() => None,
+                None => Some(st.shift_cash_digits.parse().unwrap_or(0)),
+            };
             let reason = ui.get_z_reason().to_string();
-            if actual != shift.expected_cash && reason.trim().is_empty() {
-                ui.set_z_error("Farq sababini yozing".into());
-                return;
+            if hidden {
+                if let Some(c) = counted {
+                    // The blind count is final from here on: the expected amount is about to be shown.
+                    with_ui(|u| u.z_lock = Some((shift.id.clone(), c)));
+                    st.shift_cash_digits = c.to_string();
+                }
             }
+            match z_confirm_step(hidden, counted, shift.expected_cash, &reason) {
+                ZConfirmStep::NeedCount => {
+                    ui.set_z_error("Tortmadagi naqd pulni sanab kiriting (bo'sh bo'lsa 0)".into());
+                    return;
+                }
+                ZConfirmStep::RevealAndAskReason => {
+                    fill_z(&ui, &st);
+                    ui.set_z_error("Sanalgan summa qayd etildi. Farq bor: sababini yozing va smenani yoping".into());
+                    return;
+                }
+                ZConfirmStep::NeedReason => {
+                    ui.set_z_error("Farq sababini yozing".into());
+                    return;
+                }
+                ZConfirmStep::Close => {}
+            }
+            let actual = counted.unwrap_or(0);
             let forgotten = ui.get_shift_modal_mode() == 1;
             if forgotten {
                 // Receipts left on hold in a forgotten shift are stale: drop them so they do not block the close.
@@ -458,6 +543,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             }
             match st.db.close_shift_with_reason(&shift.id, Some(actual), &staff.id, &reason) {
                 Ok(closed) => {
+                    with_ui(|u| u.z_lock = None);
                     close_z_screen(&ui, &mut st);
                     finish_closed_shift(&ui, &mut st, closed);
                     if forgotten {
@@ -468,7 +554,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         sign_out(&ui, &mut st);
                     }
                 }
-                Err(err) => ui.set_z_error(err.to_string().into()),
+                Err(err) => {
+                    // e.g. a waiting receipt: the (possibly just fixed) count is shown with its expected amount
+                    fill_z(&ui, &st);
+                    ui.set_z_error(err.to_string().into());
+                }
             }
         });
     }
@@ -589,6 +679,38 @@ mod tests {
         assert_eq!(denom_total(), 403_000);
         reset_denoms();
         assert_eq!(denom_total(), 0);
+    }
+
+    #[test]
+    fn blind_z_hides_the_expected_cash_from_everyone_but_the_owner_until_the_count_is_fixed() {
+        assert!(z_hides_expected(true, ROLE_CASHIER, false));
+        assert!(z_hides_expected(true, crate::db::staff::ROLE_WAREHOUSE, false));
+        assert!(!z_hides_expected(true, ROLE_OWNER, false), "the owner always sees the expected cash");
+        assert!(!z_hides_expected(true, ROLE_CASHIER, true), "shown once the count is fixed");
+        assert!(!z_hides_expected(false, ROLE_CASHIER, false), "setting off: the classic screen");
+    }
+
+    #[test]
+    fn z_confirm_steps() {
+        use ZConfirmStep::*;
+        assert_eq!(z_confirm_step(true, None, 100, ""), NeedCount);
+        assert_eq!(z_confirm_step(false, None, 100, "x"), NeedCount);
+        // blind: a matching count closes at once, a different one is revealed first (no reason asked blind)
+        assert_eq!(z_confirm_step(true, Some(100), 100, ""), Close);
+        assert_eq!(z_confirm_step(true, Some(90), 100, "sabab"), RevealAndAskReason);
+        // open (or after the reveal): a difference needs a reason
+        assert_eq!(z_confirm_step(false, Some(90), 100, "  "), NeedReason);
+        assert_eq!(z_confirm_step(false, Some(90), 100, "qaytim xato"), Close);
+        assert_eq!(z_confirm_step(false, Some(0), 0, ""), Close);
+    }
+
+    #[test]
+    fn a_blind_lock_belongs_to_one_shift() {
+        with_ui(|u| u.z_lock = Some(("s1".into(), 50_000)));
+        assert_eq!(z_locked_amount("s1"), Some(50_000));
+        assert_eq!(z_locked_amount("s2"), None);
+        with_ui(|u| u.z_lock = None);
+        assert_eq!(z_locked_amount("s1"), None);
     }
 
     #[test]

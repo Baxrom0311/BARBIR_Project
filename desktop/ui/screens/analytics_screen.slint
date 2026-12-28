@@ -7,6 +7,7 @@ import { SettingsTab } from "analytics_settings_tab.slint";
 
 export component AnalyticsScreen inherits Rectangle {
     in property <bool> keyboard-open: false;
+    in property <string> app-version: "";
     // 2 = Analitika, 3 = Ta'minotchi, 4 = Chiqim (Spisaniye), 5 = Hisobotlar
     in property <int> sub-tab: 2;
 
@@ -132,6 +133,7 @@ export component AnalyticsScreen inherits Rectangle {
 
         // SUB-TAB 5: HISOBOTLAR, SOZLAMALAR & BACKUP
         if root.sub-tab == 5: SettingsTab {
+            app-version: root.app-version;
             backup-now => { root.backup-now(); }
             db-path-text: root.db-path-text;
             exit-app => { root.exit-app(); }

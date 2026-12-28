@@ -19,6 +19,8 @@ fn harness() -> Harness {
     db.set_ombor_pin("1111").expect("owner pin");
     db.set_setting("pin_configured", "true").expect("setting");
     db.set_setting("shop_activated", "true").expect("setting");
+    // These flows check the classic Z screen (expected cash visible); the blind close test turns it back on.
+    db.set_z_blind_close(false).expect("setting");
     let dir = std::env::temp_dir().join(format!("baribiz-flow-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::create_dir_all(&dir);
     let ui = MainWindow::new().expect("window");
@@ -424,6 +426,126 @@ fn k11_z_close_needs_a_count_a_reason_for_the_difference_and_no_waiting_receipts
     assert_eq!((closed.status.as_str(), closed.actual_cash, closed.cash_diff), ("closed", Some(110_000), Some(-10_000)));
     assert_eq!(closed.cash_diff_reason, "qaytim xato berilgan");
     assert_eq!((closed.counted, closed.close_kind.as_str(), closed.handover_status.as_str()), (true, "normal", "pending"));
+    reset_pin_guard();
+}
+
+#[test]
+fn k11_blind_z_close_hides_the_expected_cash_until_the_count_is_confirmed() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.set_z_blind_close(true).expect("blind on");
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    h.sell_cash("Dilnoza", 10); // +20 000 -> expected 120 000
+    {
+        let mut st = h.state.borrow_mut();
+        crate::callbacks::shift_screens::open_z(&h.ui, &mut st);
+    }
+    assert!(h.ui.get_z_open());
+    assert!(h.ui.get_z_blind());
+    assert_eq!(h.ui.get_z_expected().as_str(), "—", "the expected cash is not shown to the cashier");
+    assert_eq!(h.ui.get_z_lines().row_count(), 0, "neither are the cash lines that add up to it");
+    for d in "110000".chars() {
+        h.ui.invoke_z_key(d.to_string().into());
+    }
+    assert_eq!(h.ui.get_z_counted().as_str(), "110 000");
+    assert_eq!(h.ui.get_z_diff_kind(), 0, "no difference while counting blind");
+    // the first confirm fixes the count and shows expected + difference (a difference needs a reason)
+    h.ui.invoke_z_confirm();
+    assert!(h.ui.get_z_open());
+    assert!(!h.ui.get_z_blind());
+    assert!(h.ui.get_z_count_locked());
+    assert_eq!(h.ui.get_z_expected().as_str(), "120 000");
+    assert_eq!(h.ui.get_z_diff_kind(), 2);
+    assert!(h.ui.get_z_lines().row_count() > 0);
+    // the fixed count cannot be changed, not even by leaving the screen and opening it again
+    h.ui.invoke_z_key("5".into());
+    assert_eq!(h.ui.get_z_counted().as_str(), "110 000");
+    h.ui.invoke_z_back();
+    {
+        let mut st = h.state.borrow_mut();
+        crate::callbacks::shift_screens::open_z(&h.ui, &mut st);
+    }
+    assert_eq!(h.ui.get_z_counted().as_str(), "110 000");
+    assert!(!h.ui.get_z_blind());
+    h.ui.invoke_z_confirm();
+    assert_eq!(h.ui.get_z_error().as_str(), "Farq sababini yozing");
+    h.ui.set_z_reason("qaytim xato berilgan".into());
+    h.ui.invoke_z_confirm();
+    assert!(!h.ui.get_z_open());
+    let st = h.state.borrow();
+    let closed = st.db.list_recent_shifts(5).expect("shifts").remove(0);
+    assert_eq!((closed.status.as_str(), closed.actual_cash, closed.cash_diff), ("closed", Some(110_000), Some(-10_000)));
+    assert_eq!(closed.cash_diff_reason, "qaytim xato berilgan");
+    drop(st);
+    reset_pin_guard();
+}
+
+#[test]
+fn k11_blind_z_close_with_a_matching_count_closes_on_the_first_confirm() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.set_z_blind_close(true).expect("blind on");
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    {
+        let mut st = h.state.borrow_mut();
+        crate::callbacks::shift_screens::open_z(&h.ui, &mut st);
+    }
+    for d in "100000".chars() {
+        h.ui.invoke_z_key(d.to_string().into());
+    }
+    h.ui.invoke_z_confirm();
+    assert!(!h.ui.get_z_open());
+    assert!(!h.ui.get_is_authenticated());
+    let st = h.state.borrow();
+    let closed = st.db.list_recent_shifts(5).expect("shifts").remove(0);
+    assert_eq!((closed.actual_cash, closed.cash_diff), (Some(100_000), Some(0)));
+    drop(st);
+    reset_pin_guard();
+}
+
+#[test]
+fn lines_taken_off_a_receipt_before_payment_are_audited_for_the_shift() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    {
+        let pid = h.product();
+        let mut st = h.state.borrow_mut();
+        let product = st.db.get_product_by_id(&pid).expect("product");
+        st.active_cart_mut().push(CartLine { product, sold_as_pack: false, qty: 3, marking_code: None });
+    }
+    h.ui.invoke_dec_qty(0); // 3 -> 2: one Suv off the receipt
+    h.ui.invoke_remove_item(0); // the remaining 2
+    h.ui.invoke_remove_item(0); // nothing left: no row
+    let st = h.state.borrow();
+    let shift = st.current_shift().expect("open shift");
+    let rows = st.db.list_cart_removals(&shift.id).expect("audit rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].qty_base, rows[0].amount, rows[0].action.as_str()), (1, 2_000, crate::db::cart_audit::ACTION_DECREASE));
+    assert_eq!((rows[1].qty_base, rows[1].amount, rows[1].action.as_str()), (2, 4_000, crate::db::cart_audit::ACTION_REMOVE));
+    assert_eq!((rows[0].cashier_name.as_str(), rows[0].product_name.as_str()), ("Dilnoza", "Suv"));
+    drop(st);
     reset_pin_guard();
 }
 

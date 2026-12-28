@@ -26,6 +26,7 @@ pub(crate) fn load_into_ui(ui: &MainWindow, db: &Database) {
     g.set_drawer(cfg.drawer);
     g.set_auto_print(cfg.auto_print);
     g.set_scale_barcodes(db.scale_barcodes_enabled());
+    g.set_blind_z(db.z_blind_close_enabled());
     g.set_kassa_no(cfg.kassa_no as i32);
     g.set_printer(printer_name(db).into());
     refresh_profile_summary(ui, db);
@@ -61,6 +62,11 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     if let Err(err) = st.db.set_setting("scale_barcodes", if g.get_scale_barcodes() { "true" } else { "false" }) {
                         g.set_status_error(true);
                         g.set_status(format!("Tarozi sozlamasi saqlanmadi: {err}").into());
+                        return;
+                    }
+                    if let Err(err) = st.db.set_z_blind_close(g.get_blind_z()) {
+                        g.set_status_error(true);
+                        g.set_status(format!("Ko'r sanash sozlamasi saqlanmadi: {err}").into());
                         return;
                     }
                     g.set_status_error(false);

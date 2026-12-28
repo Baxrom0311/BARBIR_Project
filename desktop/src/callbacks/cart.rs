@@ -186,7 +186,9 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_clear_cart(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 let mut st = st_rc.borrow_mut();
+                let before = st.active_cart().clone();
                 st.finish_active_cart();
+                crate::cart_audit::record(&st, &before, &[], crate::db::cart_audit::ACTION_CLEAR);
                 ui.set_discount_input("".into());
                 reset_pay_inputs(&ui);
                 refresh_cart_ui(&ui, &st);
@@ -296,6 +298,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 if st.active_cart().get(rm_idx).is_some_and(CartLine::is_weighed) {
                     return;
                 }
+                let before = st.active_cart().clone();
                 let mut removed = false;
                 {
                     let cart = st.active_cart_mut();
@@ -308,6 +311,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         }
                     }
                 }
+                let action = if removed { crate::db::cart_audit::ACTION_REMOVE } else { crate::db::cart_audit::ACTION_DECREASE };
+                crate::cart_audit::record(&st, &before, st.active_cart(), action);
                 if removed {
                     st.last_scanned_idx = match st.last_scanned_idx {
                         Some(last) if last == rm_idx => None,
@@ -327,6 +332,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             if let Some(ui) = ui_weak.upgrade() {
                 let mut st = st_rc.borrow_mut();
                 let rm_idx = idx as usize;
+                let before = st.active_cart().clone();
                 let mut removed = false;
                 {
                     let cart = st.active_cart_mut();
@@ -335,6 +341,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         removed = true;
                     }
                 }
+                crate::cart_audit::record(&st, &before, st.active_cart(), crate::db::cart_audit::ACTION_REMOVE);
                 if removed {
                     st.last_scanned_idx = match st.last_scanned_idx {
                         Some(last) if last == rm_idx => None,
@@ -661,6 +668,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         ui.on_cancel_check(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut st = st_rc.borrow_mut();
+            let before = st.active_cart().clone();
+            crate::cart_audit::record(&st, &before, &[], crate::db::cart_audit::ACTION_CANCEL);
             if st.carts.len() > 1 {
                 let slot = st.active_slot;
                 st.carts.remove(slot);

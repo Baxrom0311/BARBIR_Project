@@ -323,6 +323,8 @@ fn show_shift_detail(ui: &MainWindow, st: &AppState, id: &str, stale: &[Shift]) 
         ui.set_shifts_selected_id("".into());
         ui.set_shifts_detail_title("".into());
         ui.set_shifts_timeline(ModelRc::new(VecModel::from(Vec::<TimelineRow>::new())));
+        ui.set_shifts_removed_count(0);
+        ui.set_shifts_removed(ModelRc::new(VecModel::from(Vec::<TimelineRow>::new())));
         ui.set_shifts_h_title("".into());
         return;
     };
@@ -391,6 +393,30 @@ fn show_shift_detail(ui: &MainWindow, st: &AppState, id: &str, stale: &[Shift]) 
         .map(|e| TimelineRow { time_text: hhmm(&e.at).into(), title: e.title.into(), detail: e.detail.into() })
         .collect();
     ui.set_shifts_timeline(ModelRc::new(VecModel::from(timeline)));
+    // Lines taken off receipts before payment (local audit): only the owner sees them.
+    let removed: Vec<TimelineRow> = if owner {
+        st.db
+            .list_cart_removals(&s.id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                let mut detail = format!(
+                    "{} · {} so'm · {}",
+                    crate::cart_audit::removal_qty_text(r.qty_base, &r.unit),
+                    format_uzs(r.amount),
+                    crate::db::cart_audit::action_label(&r.action)
+                );
+                if !r.cashier_name.is_empty() && r.cashier_name != s.cashier_name {
+                    detail.push_str(&format!(" · {}", r.cashier_name));
+                }
+                TimelineRow { time_text: hhmm(&r.created_at).into(), title: r.product_name.into(), detail: detail.into() }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    ui.set_shifts_removed_count(i32::try_from(removed.len()).unwrap_or(i32::MAX));
+    ui.set_shifts_removed(ModelRc::new(VecModel::from(removed)));
     ui.set_shifts_can_force_close(owner && s.status == "open");
 
     // ---- O11: the hand-over panel

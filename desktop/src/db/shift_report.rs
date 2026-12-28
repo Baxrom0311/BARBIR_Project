@@ -80,6 +80,8 @@ pub struct ShiftEvent {
 
 /// Setting key: the opening cash the owner expects in every drawer (board K8 "egasi belgilagan").
 pub const SETTING_DEFAULT_OPENING_CASH: &str = "default_opening_cash";
+/// Blind Z close ("Ko'r sanash"): `"false"` turns it off; anything else (also a missing row) means ON.
+pub const SETTING_Z_BLIND_CLOSE: &str = "z_blind_close";
 
 impl Database {
     pub fn shift_breakdown(&self, shift_id: &str) -> DbResult<ShiftBreakdown> {
@@ -228,5 +230,14 @@ impl Database {
             return Err(DbError::Validation("Boshlang'ich pul manfiy bo'lishi mumkin emas".into()));
         }
         self.set_setting(SETTING_DEFAULT_OPENING_CASH, &amount.to_string())
+    }
+
+    /// True when a cashier must count the drawer before the expected cash is shown (default ON).
+    pub fn z_blind_close_enabled(&self) -> bool {
+        !matches!(self.get_setting(SETTING_Z_BLIND_CLOSE), Ok(Some(v)) if v.trim() == "false")
+    }
+
+    pub fn set_z_blind_close(&self, on: bool) -> DbResult<()> {
+        self.set_setting(SETTING_Z_BLIND_CLOSE, if on { "true" } else { "false" })
     }
 }

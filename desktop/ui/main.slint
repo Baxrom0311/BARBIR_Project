@@ -186,6 +186,8 @@ export component MainWindow inherits Window {
     in-out property <string> z-counted: "";
     in-out property <int> z-diff-kind: 0;
     in-out property <string> z-diff-text: "";
+    in-out property <bool> z-blind: false;
+    in-out property <bool> z-count-locked: false;
     in-out property <string> z-reason: "";
     in-out property <string> z-error: "";
     in-out property <bool> z-denom-open: false;
@@ -431,6 +433,8 @@ export component MainWindow inherits Window {
     in-out property <bool> shifts-d-diff-bad: false;
     in-out property <string> shifts-d-reason: "";
     in-out property <[TimelineRow]> shifts-timeline: [];
+    in-out property <int> shifts-removed-count: 0;
+    in-out property <[TimelineRow]> shifts-removed: [];
     in-out property <bool> shifts-can-force-close: false;
     in-out property <int> shifts-handover-filter: 0;
     in-out property <[HandoverRow]> shifts-handover-rows: [];
@@ -1443,6 +1447,8 @@ export component MainWindow inherits Window {
                     d-diff-bad: root.shifts-d-diff-bad;
                     d-reason: root.shifts-d-reason;
                     timeline: root.shifts-timeline;
+                    removed-count: root.shifts-removed-count;
+                    removed: root.shifts-removed;
                     can-force-close: root.shifts-can-force-close;
                     handover-filter: root.shifts-handover-filter;
                     forced-count: root.shifts-forced-count;
@@ -1644,6 +1650,7 @@ export component MainWindow inherits Window {
 
                 if Theme.is-ombor && (root.ombor-tab == 2 || root.ombor-tab == 5): AnalyticsScreen {
                     vertical-stretch: 1;
+                    app-version: root.app-version;
                     keyboard-open: root.any-keyboard-open;
                     sub-tab: root.ombor-tab;
                     analytics-period <=> root.analytics-period;
@@ -1977,6 +1984,8 @@ export component MainWindow inherits Window {
         counted-text: root.z-counted;
         diff-kind: root.z-diff-kind;
         diff-text: root.z-diff-text;
+        blind: root.z-blind;
+        count-locked: root.z-count-locked;
         reason <=> root.z-reason;
         error-text: root.z-error;
         keyboard-open: root.any-keyboard-open;

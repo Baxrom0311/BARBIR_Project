@@ -109,6 +109,9 @@ export component ShiftsScreen inherits Rectangle {
     in property <string> d-reason: "";
     in property <[TimelineRow]> timeline: [];
     in property <bool> can-force-close: false;
+    // Receipt lines taken off before payment (local audit, owner only): time, product, "qty · sum · action".
+    in property <int> removed-count: 0;
+    in property <[TimelineRow]> removed: [];
 
     // ---- O11
     in-out property <int> handover-filter: 0; // 0 all, 1 not handed over, 2 forced
@@ -410,6 +413,32 @@ export component ShiftsScreen inherits Rectangle {
                         Rectangle { height: 1px; background: Theme.border; }
                         KvLine { label: "Farq"; value: root.d-diff; bad: root.d-diff-bad; big: true; }
                         if root.d-reason != "": Text { text: "Sabab (kassir yozgan): «" + root.d-reason + "»"; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                    }
+                }
+                if root.show-profit: SwCard {
+                    height: root.removed.length == 0 ? 44px : min(150px, 52px + root.removed.length * 30px);
+                    clip: true;
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 8px;
+                        spacing: 4px;
+                        SwTh {
+                            text: "O'chirilgan qatorlar: " + root.removed-count;
+                            color: root.removed-count > 0 ? #B91C1C : Theme.k-muted;
+                        }
+                        if root.removed.length > 0: Flickable {
+                            vertical-stretch: 1;
+                            content-height: root.removed.length * 30px;
+                            VerticalLayout {
+                                alignment: start;
+                                for r in root.removed: HorizontalLayout {
+                                    height: 30px;
+                                    spacing: 8px;
+                                    Text { width: 44px; text: r.time-text; font-size: 12px; font-weight: 700; color: Theme.k-text; vertical-alignment: center; }
+                                    Text { horizontal-stretch: 1; text: r.title; font-size: 12px; color: Theme.k-text; vertical-alignment: center; overflow: elide; }
+                                    Text { text: r.detail; font-size: 12px; color: Theme.k-text2; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                        }
                     }
                 }
             }

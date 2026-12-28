@@ -15,6 +15,10 @@ export component ZCloseScreen inherits Rectangle {
     // 0 nothing typed yet, 1 matches, 2 shortage, 3 surplus
     in property <int> diff-kind: 0;
     in property <string> diff-text: "";
+    // Blind count ("Ko'r sanash"): the expected cash, its lines and the difference stay hidden until the count is confirmed.
+    in property <bool> blind: false;
+    // The blind count was confirmed: it can no longer be changed.
+    in property <bool> count-locked: false;
     in-out property <string> reason: "";
     in property <string> error-text: "";
     in property <bool> keyboard-open: false;
@@ -56,7 +60,21 @@ export component ZCloseScreen inherits Rectangle {
                 spacing: 12px;
                 Text { text: "Smenani yopish (Z-hisobot)"; font-size: 24px; font-weight: 800; color: Theme.k-text; }
                 Text { text: root.sub-text; font-size: 14px; color: Theme.k-muted; overflow: elide; }
-                SwCard {
+                if root.blind: SwCard {
+                    height: 120px;
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 14px; padding-bottom: 14px;
+                        spacing: 6px;
+                        SwTh { text: "KO'R SANASH"; }
+                        Text {
+                            text: "Tortmadagi naqd pulni sanang va summani kiriting. Kutilgan summa va farq tasdiqlagandan keyin ko'rsatiladi. Tasdiqlangan summani o'zgartirib bo'lmaydi.";
+                            font-size: 14px;
+                            color: Theme.k-text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if !root.blind: SwCard {
                     clip: true;
                     height: root.lines.length * 46px + 56px + 3px;
                     VerticalLayout {
@@ -115,7 +133,7 @@ export component ZCloseScreen inherits Rectangle {
                 spacing: 12px;
                 alignment: start;
                 SwCard {
-                    height: root.keyboard-open ? 108px : 136px;
+                    height: root.keyboard-open || root.count-locked ? 108px : 136px;
                     border-width: 2.5px;
                     border-color: Theme.k-green;
                     VerticalLayout {
@@ -127,11 +145,12 @@ export component ZCloseScreen inherits Rectangle {
                             Text { text: root.counted-text == "" ? "0" : root.counted-text; font-size: 36px; font-weight: 800; color: root.counted-text == "" ? Theme.k-muted : Theme.k-text; vertical-alignment: bottom; }
                             Text { text: "so'm"; font-size: 14px; color: Theme.k-muted; vertical-alignment: bottom; }
                         }
-                        if !root.keyboard-open: HorizontalLayout {
+                        if !root.keyboard-open && !root.count-locked: HorizontalLayout {
                             alignment: start;
                             padding-top: 6px;
                             SwPill { label: "Pulni dona-dona sanash"; clicked => { root.open-denom(); } }
                         }
+                        if root.count-locked: Text { text: "Qayd etildi, o'zgartirib bo'lmaydi"; font-size: 12px; color: Theme.k-muted; }
                     }
                 }
                 SwCard {
@@ -143,7 +162,7 @@ export component ZCloseScreen inherits Rectangle {
                         spacing: 2px;
                         SwTh { text: "FARQ"; color: root.diff-kind >= 2 ? #B91C1C : Theme.k-muted; }
                         Text {
-                            text: root.diff-kind == 0 ? "Sanab kiriting" : root.diff-text;
+                            text: root.diff-kind == 0 ? (root.blind ? "Tasdiqlagach ko'rinadi" : "Sanab kiriting") : root.diff-text;
                             font-size: root.diff-kind == 0 ? 16px : 28px;
                             font-weight: 800;
                             color: root.diff-kind >= 2 ? #B91C1C : (root.diff-kind == 1 ? #166534 : Theme.k-muted);
@@ -161,10 +180,10 @@ export component ZCloseScreen inherits Rectangle {
                         }
                     }
                 }
-                if !root.keyboard-open: SwKeypad { key(k) => { root.key(k); } }
+                if !root.keyboard-open && !root.count-locked: SwKeypad { key(k) => { root.key(k); } }
                 if root.error-text != "": Text { text: root.error-text; font-size: 12.5px; font-weight: 700; color: #B91C1C; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
-                SwBtn { kind: 4; font-size: 16px; label: "SMENANI YOPISH VA CHOP ETISH"; clicked => { root.confirm(); } }
+                SwBtn { kind: 4; font-size: 16px; label: root.blind ? "SANADIM, TASDIQLASH" : "SMENANI YOPISH VA CHOP ETISH"; clicked => { root.confirm(); } }
             }
         }
     }

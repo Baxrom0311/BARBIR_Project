@@ -455,6 +455,8 @@ export global ReceiptCfg {
     in-out property <bool> drawer: false;
     in-out property <bool> auto-print: false;
     in-out property <bool> scale-barcodes: false;
+    // Blind Z close: a cashier counts the drawer before the expected cash is shown (default ON).
+    in-out property <bool> blind-z: true;
     in-out property <int> kassa-no: 1;
     in-out property <string> printer: "XP-80C";
     in-out property <[string]> printers: [];

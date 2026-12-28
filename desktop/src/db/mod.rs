@@ -1,4 +1,5 @@
 pub mod analytics;
+pub mod cart_audit;
 pub mod customers;
 pub mod intake;
 pub mod product_tax;

@@ -132,6 +132,16 @@ fn default_opening_cash_roundtrip() {
 }
 
 #[test]
+fn blind_z_close_is_on_by_default_and_can_be_turned_off() {
+    let db = Database::open_in_memory().unwrap();
+    assert!(db.z_blind_close_enabled());
+    db.set_z_blind_close(false).unwrap();
+    assert!(!db.z_blind_close_enabled());
+    db.set_z_blind_close(true).unwrap();
+    assert!(db.z_blind_close_enabled());
+}
+
+#[test]
 fn one_totals_definition_excludes_refunds_and_keeps_nasiya_apart() {
     let db = Database::open_in_memory().unwrap();
     db.set_ombor_pin("1111").unwrap();

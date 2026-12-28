@@ -24,6 +24,7 @@ mod responsive;
 #[cfg(debug_assertions)]
 mod dev_preview;
 mod callbacks;
+mod cart_audit;
 mod cart_logic;
 mod view;
 
