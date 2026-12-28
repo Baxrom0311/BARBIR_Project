@@ -70,6 +70,9 @@ var heartbeatKassaSQL string
 //go:embed migrations/018_min_max_qty.sql
 var minMaxQtySQL string
 
+//go:embed migrations/022_alerts.sql
+var alertsSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 

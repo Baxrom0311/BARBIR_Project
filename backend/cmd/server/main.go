@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Vafoyev/baribr-backend/internal/ai"
+	"github.com/Vafoyev/baribr-backend/internal/alerts"
 	"github.com/Vafoyev/baribr-backend/internal/config"
 	"github.com/Vafoyev/baribr-backend/internal/db"
 	"github.com/Vafoyev/baribr-backend/internal/entitlements"
@@ -133,6 +134,9 @@ func main() {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("HEARTBEAT_ALERTS")), "true") {
 		go api.RunHeartbeatAlerts(ctx)
 	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("ALERTS_ENGINE")), "true") {
+		startAlertEngine(ctx, store, bot, licSvc)
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("DAILY_DIGEST")), "true") && bot != nil {
 		go bot.RunDailyDigest(ctx, telegram.DigestHourFromEnv(os.Getenv("DIGEST_HOUR")), telegram.DigestLocation())
 	}
@@ -159,6 +163,33 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
+}
+
+// startAlertEngine starts the vendor alert engine (ALERTS_ENGINE=true, PostgreSQL only). Messages go to
+// VENDOR_TELEGRAM_CHAT_ID through the existing bot token, never to the shop owner chat.
+func startAlertEngine(ctx context.Context, store db.Repository, bot *telegram.Bot, licSvc *license.Service) {
+	pg, ok := store.(*db.Store)
+	if !ok {
+		log.Printf("Vendor alertlari O'CHIQ: PostgreSQL kerak (DATABASE_URL)")
+		return
+	}
+	acfg, err := alerts.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		log.Printf("Vendor alertlari O'CHIQ (sozlama xato): %v", err)
+		return
+	}
+	var send alerts.Sender
+	if bot.Enabled() {
+		send = bot.SendTo
+	}
+	var lic alerts.LicenseLookup
+	if licSvc != nil {
+		lic = func(shopID string) alerts.LicenseState {
+			i := licSvc.ShopInfo(shopID)
+			return alerts.LicenseState{State: i.State, Plan: i.Plan, EndsAt: i.EndsAt, DaysLeft: i.DaysLeft}
+		}
+	}
+	go alerts.NewEngine(pg.Pool(), acfg, send, lic).Run(ctx)
 }
 
 // connectWithRetry tries to reach PostgreSQL with exponential backoff (1s, 2s, 4s, ... capped at 15s).

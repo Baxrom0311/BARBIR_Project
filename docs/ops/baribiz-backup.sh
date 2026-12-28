@@ -12,6 +12,7 @@
 #   TENANT_BACKUP_DIR   built-in per-shop export dir; included if it exists
 #   BACKUP_KEEP         archives to keep            (default 14)
 #   BACKUP_ENV_FILE     env file to source first    (default /etc/baribiz.env if readable)
+#   BACKUP_STAMP_FILE   touched after a successful run; the server's alert engine pages if it is > 26 h old
 set -euo pipefail
 umask 077
 
@@ -49,6 +50,10 @@ mv "$out.tmp" "$out"
 
 # 4. Retention.
 ls -1t "$BACKUP_DIR"/baribiz-*.tar.gz.age 2>/dev/null | tail -n +"$((BACKUP_KEEP + 1))" | xargs -r rm -f --
+
+if [ -n "${BACKUP_STAMP_FILE:-}" ]; then
+  touch "$BACKUP_STAMP_FILE"
+fi
 
 echo "backup ok: $out"
 # Off-host copy (rsync/rclone to another machine or bucket) is a separate step; configure it outside this file.

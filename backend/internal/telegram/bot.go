@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -33,6 +34,22 @@ func (b *Bot) Alert(text string) {
 	if b != nil {
 		b.sendAlert(text)
 	}
+}
+
+// ErrNoBot: the bot has no token (disabled mode), so nothing can be sent.
+var ErrNoBot = errors.New("telegram bot disabled")
+
+// Enabled reports whether the bot has a token (it can send messages).
+func (b *Bot) Enabled() bool { return b != nil && b.bot != nil }
+
+// SendTo sends text to an arbitrary chat (the vendor alert chat, never a shop owner's) and reports delivery, so
+// the caller can retry later. Safe on a nil/disabled bot.
+func (b *Bot) SendTo(chatID int64, text string) error {
+	if b == nil || b.bot == nil || chatID == 0 {
+		return ErrNoBot
+	}
+	_, err := b.bot.Send(&tele.Chat{ID: chatID}, truncateRunes(text, maxAlertRunes))
+	return err
 }
 
 func New(token string, ownerChatID int64, store db.Repository) (*Bot, error) {

@@ -40,6 +40,13 @@ var schemaMigrations = []migration{
 	{"016", "sku_unique_typed_ts", skuTypedTsSQL},
 	{"017", "heartbeat_kassa", heartbeatKassaSQL},
 	{"018", "min_max_qty", minMaxQtySQL},
+	// 019-021 are owned by parallel branches (tenants/licenses, server epoch, device telemetry). Until they are
+	// merged these entries are the documented no-op so the list stays gap-free; replace each line with the real
+	// migration when merging (a changed checksum makes the runner apply the real file).
+	{"019", "reserved_019", reservedSQL},
+	{"020", "reserved_020", reservedSQL},
+	{"021", "reserved_021", reservedSQL},
+	{"022", "alerts", alertsSQL},
 }
 
 // migrationLockKey is the session advisory lock that serializes migrations across server instances.
