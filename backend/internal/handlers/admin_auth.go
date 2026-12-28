@@ -379,6 +379,14 @@ func readAdminBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// adminName cleans an optional display name (empty is fine, at most 80 characters).
+func adminName(raw string) (string, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return "", true
+	}
+	return cleanText(raw, 80)
+}
+
 func validAdminPassword(p string) bool {
 	n := utf8.RuneCountInString(p)
 	return n >= adminMinPassword && n <= adminMaxPassword && len(p) <= adminMaxPassword*4
@@ -690,7 +698,7 @@ func (a *API) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_role"})
 		return
 	}
-	name, ok := cleanText(body.Name, 80)
+	name, ok := adminName(body.Name)
 	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_name"})
 		return
@@ -742,7 +750,7 @@ func (a *API) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	upd := db.AdminUserUpdate{Role: body.Role, Disabled: body.Disabled, ResetTOTP: body.ResetTOTP}
 	if body.Name != nil {
-		name, ok := cleanText(*body.Name, 80)
+		name, ok := adminName(*body.Name)
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_name"})
 			return
