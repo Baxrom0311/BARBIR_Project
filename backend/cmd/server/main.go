@@ -14,6 +14,7 @@ import (
 
 	"github.com/Vafoyev/baribr-backend/internal/ai"
 	"github.com/Vafoyev/baribr-backend/internal/alerts"
+	"github.com/Vafoyev/baribr-backend/internal/billing"
 	"github.com/Vafoyev/baribr-backend/internal/config"
 	"github.com/Vafoyev/baribr-backend/internal/db"
 	"github.com/Vafoyev/baribr-backend/internal/entitlements"
@@ -126,6 +127,7 @@ func main() {
 	}
 	entitlements.SetAIFreeMonthlyLimit(cfg.AIFreeMonthlyLimit)
 	entitlements.SetAITextCallsLimit(cfg.AITextMonthlyLimit)
+	billSvc := startBilling(ctx, store, licSvc)
 
 	api := &handlers.API{
 		AI:                  aiProv,
@@ -133,6 +135,7 @@ func main() {
 		AssistantEnabled:    cfg.AIAssistantEnabled,
 		AssistantDailyLimit: cfg.AIAssistantDaily,
 		License:             licSvc,
+		Billing:             billSvc,
 		LicenseAdminToken:   cfg.LicenseAdminToken,
 		LicenseTrustProxy:   cfg.LicenseTrustProxy,
 		LicenseEnforceSync:  cfg.LicenseEnforceSync,
@@ -310,6 +313,27 @@ func backupStatusDir() string {
 		return ""
 	}
 	return v
+}
+
+// startBilling builds the subscription billing service (PostgreSQL only) and starts its hourly status job.
+// Suspended shops keep selling: billing only gates cloud features (402 subscription_required).
+func startBilling(ctx context.Context, store db.Repository, licSvc *license.Service) *billing.Service {
+	pg, ok := store.(*db.Store)
+	if !ok {
+		log.Printf("Obuna billing O'CHIQ: PostgreSQL kerak (DATABASE_URL)")
+		return nil
+	}
+	bcfg := billing.ConfigFromEnv(os.Getenv)
+	var lic billing.LicenseExtender
+	if licSvc != nil {
+		lic = licSvc
+	}
+	svc := billing.NewService(pg.Pool(), bcfg, lic)
+	entitlements.SetCloudResolver(svc.CloudAllowed)
+	go svc.Run(ctx)
+	log.Printf("Obuna billing faol: grace %d kun, litsenziya sinxroni=%v, Payme=%v (test=%v), Click=%v",
+		bcfg.GraceDays, bcfg.LicenseSync && licSvc != nil, bcfg.PaymeEnabled(), bcfg.PaymeTest, bcfg.ClickEnabled())
+	return svc
 }
 
 // startAlertEngine starts the vendor alert engine (ALERTS_ENGINE=true, PostgreSQL only). Messages go to

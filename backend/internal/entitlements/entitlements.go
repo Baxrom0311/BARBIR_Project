@@ -77,6 +77,29 @@ func Has(shopID, feature string) bool {
 	return true
 }
 
+var cloudResolver func(shopID string) bool
+
+// SetCloudResolver installs the subscription check (billing.Service.CloudAllowed). nil clears it: every shop is
+// then allowed. The resolver must fail open (a lookup error is "allowed").
+func SetCloudResolver(f func(shopID string) bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	cloudResolver = f
+}
+
+// CloudAllowed reports whether the shop's subscription allows cloud features (AI, phone / web edits). A
+// suspended or canceled subscription answers false. It is NEVER consulted for /sync/push or anything a kassa
+// needs to sell: an unpaid shop keeps selling.
+func CloudAllowed(shopID string) bool {
+	mu.RLock()
+	f := cloudResolver
+	mu.RUnlock()
+	if f == nil {
+		return true
+	}
+	return f(shopID)
+}
+
 // SetAITextCallsLimit sets the default monthly AI text-call limit (analytics helpers).
 func SetAITextCallsLimit(n int) {
 	mu.Lock()

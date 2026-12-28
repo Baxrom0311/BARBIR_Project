@@ -219,3 +219,38 @@ Access in front of it.
 
 Without a separate host: set `ADMIN_STATIC_DIR=/srv/baribiz/admin` and open `https://<api-host>/admin/` (same
 origin, nothing else to configure).
+## Subscription billing (migration 037, env)
+
+PostgreSQL only (code in `backend/internal/billing`). Prepaid: the owner (website) or an admin opens an invoice
+(`BB-<year>-<6 digits>`), the owner pays it with a Payme / Click link, or an admin marks it paid (cash / bank
+transfer). A paid invoice extends the subscription (`subscriptions`), `tenants.status`, the PostgreSQL `licenses`
+rows and, with `BILLING_LICENSE_SYNC=true`, `licenses.json`. Nothing charges a card automatically
+(`subscriptions.auto_renew` stays false until card-token renewal exists).
+
+**Policy: an unpaid shop keeps selling.** `/sync/push` and everything a kassa needs never look at billing. A
+hourly job moves `active` / `trialing` subscriptions whose period ended to `past_due` (cloud features kept) and
+after the grace to `suspended`; only then do AI (`/ai/receipt`, `/ai/assistant`) and cloud edits
+(`POST /products`) answer 402 `subscription_required`. A shop with no subscription row (never billed) keeps every
+cloud feature, so deploying this changes nothing for existing shops. A database error never takes cloud features
+away (the check fails open).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BILLING_GRACE_DAYS` | `14` | Days between `past_due` and `suspended` (0-90). |
+| `BILLING_LICENSE_SYNC` | off | `true`: a paid invoice / admin trial also extends `licenses.json` to period end + grace (`ExtendShopUntil`, never shortens). The hourly job re-applies it, so a failed sync heals itself. Turn it on together with `LICENSE_DB_MIRROR`, otherwise the mirror copies the shorter JSON date back into PostgreSQL. |
+| `BILLING_TRIAL_PLAN` | `dokon` | Plan of an admin-started trial. |
+| `BILLING_RETURN_URL` | empty | Where Payme / Click send the payer back after paying (optional). |
+| `PAYME_MERCHANT_ID` | empty | Payme cashbox (kassa) id. Payme is off while this or the key is empty. |
+| `PAYME_MERCHANT_KEY` | empty | Secret key from the Payme business cabinet; Payme sends it as Basic auth `Paycom:<key>`. In test mode use the test key. **Secret.** |
+| `PAYME_TEST_MODE` | off | `true`: checkout links go to `test.paycom.uz` (sandbox). |
+| `CLICK_SERVICE_ID` | empty | Click service id. Click is off while any CLICK_* value is empty. |
+| `CLICK_MERCHANT_ID` | empty | Click merchant id (checkout link). |
+| `CLICK_SECRET_KEY` | empty | Click secret key for the md5 `sign_string`. **Secret.** |
+
+Provider settings to enter in their cabinets: Payme endpoint `https://<server>/api/v1/billing/payme`, account
+field `invoice_id`, amounts in tiyin. Click Prepare URL `https://<server>/api/v1/billing/click/prepare`, Complete
+URL `https://<server>/api/v1/billing/click/complete`, `merchant_trans_id` = invoice id. Run the Payme sandbox test
+suite before going live. Admin API (`LICENSE_ADMIN_TOKEN`, every change in `admin_audit_log`):
+`GET /api/v1/admin/billing/subscriptions`, `GET /api/v1/admin/billing/invoices`,
+`POST /api/v1/admin/billing/invoices/{id}/mark-paid`, `POST /api/v1/admin/billing/shops/{shop}/invoices|trial|plan`.
+`billing_events` is the append-only billing trail. Public offer draft: `docs/legal/oferta-billing-draft.md`.

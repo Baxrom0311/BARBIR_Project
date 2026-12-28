@@ -360,3 +360,43 @@ func TestPostgresTenantBackfillFromExistingShops(t *testing.T) {
 		t.Fatalf("dokon price %d (%v)", price, err)
 	}
 }
+
+// A tenant with a billing subscription (migration 037) owns its status: re-importing licenses.json must not flip
+// it back, and the import stays idempotent for it.
+func TestPostgresLicenseImportKeepsBilledTenantStatus(t *testing.T) {
+	st, ctx := pgTestStore(t)
+	cleanup := func(ctx context.Context) {
+		if _, err := st.pool.Exec(ctx, `DELETE FROM subscriptions WHERE tenant_id = ANY($1::text[])`, controlFixtureTenants); err != nil {
+			t.Fatal(err)
+		}
+		dropControlRows(t, st, ctx, controlFixtureTenants)
+	}
+	cleanup(ctx)
+	t.Cleanup(func() { cleanup(context.Background()) })
+	snap := controlFixture()
+	if _, err := st.ImportLicenseRegistry(ctx, snap, ""); err != nil {
+		t.Fatal(err)
+	}
+	// the trial shop paid: billing made it active
+	if _, err := st.pool.Exec(ctx, `INSERT INTO subscriptions (tenant_id, plan_code, status, period_start, period_end)
+		VALUES ('trial-cptest-t1', 'dokon', 'active', NOW(), NOW() + INTERVAL '30 days')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `UPDATE tenants SET status = 'active' WHERE id = 'trial-cptest-t1'`); err != nil {
+		t.Fatal(err)
+	}
+	again, err := st.ImportLicenseRegistry(ctx, snap, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Tenants != 0 {
+		t.Fatalf("re-import touched tenants: %+v", again)
+	}
+	var status string
+	if err := st.pool.QueryRow(ctx, `SELECT status FROM tenants WHERE id = 'trial-cptest-t1'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "active" {
+		t.Fatalf("billed tenant status overwritten by the license import: %s", status)
+	}
+}

@@ -129,6 +129,9 @@ func (a *API) handleAssistant(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "assistant_disabled"})
 		return
 	}
+	if !a.requireCloud(w, r) {
+		return
+	}
 	if !entitlements.Has(shop, entitlements.FeatureAssistant) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "plan_required", "feature": entitlements.FeatureAssistant})
 		return

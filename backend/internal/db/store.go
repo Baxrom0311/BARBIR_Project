@@ -121,6 +121,9 @@ var deviceCodesSQL string
 //go:embed migrations/036_admin_users.sql
 var adminUsersSQL string
 
+//go:embed migrations/037_billing.sql
+var billingSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 

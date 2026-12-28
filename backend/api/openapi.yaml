@@ -51,6 +51,11 @@ tags:
     description: Product search/upsert and warehouse movements.
   - name: Service
     description: Telemetry and OTA updates.
+  - name: Billing
+    description: |
+      Prepaid subscriptions (PostgreSQL only): plans, invoices, Payme / Click payments. Policy: an unpaid shop's kassas
+      keep selling offline and keep syncing; a suspended subscription only limits cloud features (AI, phone / web
+      edits), which answer 402 `subscription_required`.
   - name: Admin
     description: Vendor admin panel - licenses, customers, alerts, fleet, audit and admin accounts (LICENSE_ADMIN_TOKEN or an admin session).
   - name: Health
@@ -1237,6 +1242,7 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "402": {$ref: "#/components/responses/SubscriptionRequired"}
         "429":
           description: "`ai_quota_exceeded` (body also carries `usage`) or `rate_limited` (with `Retry-After`)."
           content:
@@ -1391,6 +1397,7 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "402": {$ref: "#/components/responses/SubscriptionRequired"}
         "403":
           description: "`plan_required`."
           content:
@@ -1653,6 +1660,7 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "402": {$ref: "#/components/responses/SubscriptionRequired"}
         "409": {$ref: "#/components/responses/TooManyDevices"}
         "422":
           description: "`product_rejected` (the store refused the event, e.g. is_weighed change on a product with history)."
@@ -3292,6 +3300,436 @@ paths:
         "404": {$ref: "#/components/responses/AuthError"}
         "415": {$ref: "#/components/responses/AuthError"}
         "429": {$ref: "#/components/responses/AuthError"}
+  /api/v1/web/shops/{shop_id}/billing:
+    get:
+      tags: [Billing]
+      summary: Subscription, plan offer and payment providers of one of the account's shops
+      description: |
+        `subscription` is null for a shop that was never billed (it keeps every cloud feature). `cloud_allowed` is
+        false only for a suspended / canceled subscription (or a plan without cloud): AI, phone and web edits then
+        answer 402 `subscription_required`. The kassa keeps selling and syncing in every state. Prices are per
+        period in so'm; annual = 10 months for 12 (DRAFT prices). A shop that is not linked to the account answers
+        404. PostgreSQL only (501 `billing_requires_postgresql`).
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Billing overview.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription:
+                    oneOf:
+                      - {$ref: "#/components/schemas/BillingSubscription"}
+                      - {type: "null"}
+                  plan:
+                    oneOf:
+                      - {$ref: "#/components/schemas/BillingPlan"}
+                      - {type: "null"}
+                  cloud_allowed: {type: boolean}
+                  grace_days: {type: integer}
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code: {type: string}
+                        name: {type: string}
+                        monthly_uzs: {type: integer, description: 0 for a free plan}
+                        annual_uzs: {type: integer}
+                        limits: {type: object, additionalProperties: true}
+                  providers:
+                    type: object
+                    properties:
+                      payme: {type: boolean}
+                      click: {type: boolean}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+  /api/v1/web/shops/{shop_id}/billing/invoices:
+    get:
+      tags: [Billing]
+      summary: Invoices of one of the account's shops (newest first, up to 100)
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Invoices.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invoices:
+                    type: array
+                    items: {$ref: "#/components/schemas/BillingInvoice"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+    post:
+      tags: [Billing]
+      summary: Open an invoice for the next period of a plan
+      description: |
+        Prepaid: nothing is charged automatically. The invoice is numbered `BB-<year>-<6 digits>` (yearly sequence,
+        Tashkent calendar). An open invoice for the same plan and cycle is returned as is (200); a different open one
+        is voided and replaced (201), unless a Payme / Click transaction is in flight on it (409
+        `invoice_in_progress`). Free plans cannot be invoiced (400 `invalid_plan`). The answer carries the
+        configured providers' checkout links. `period_start` / `period_end` are a forecast until paid: a late
+        payment starts the period at the payment time.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan_code]
+              properties:
+                plan_code: {type: string, examples: [dokon]}
+                billing_cycle: {type: string, enum: [monthly, annual], default: monthly}
+      responses:
+        "200": {$ref: "#/components/responses/BillingInvoiceCreated"}
+        "201": {$ref: "#/components/responses/BillingInvoiceCreated"}
+        "400":
+          description: "`invalid_plan | invalid_cycle | bad_request`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "403": {$ref: "#/components/responses/AuthError"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "409":
+          description: "`invoice_in_progress`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "415": {$ref: "#/components/responses/AuthError"}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+  /api/v1/web/shops/{shop_id}/billing/invoices/{id}/pay-links:
+    get:
+      tags: [Billing]
+      summary: Checkout links of an open invoice
+      description: |
+        Payme: `https://checkout.paycom.uz/<base64("m=<merchant>;ac.invoice_id=<id>;a=<tiyin>")>` (test.paycom.uz in
+        PAYME_TEST_MODE). Click: `https://my.click.uz/services/pay?service_id=&merchant_id=&amount=&transaction_param=<id>`.
+        A provider that is not configured is null. 409 `invoice_not_payable` when the invoice is paid or void; 404
+        for another shop's invoice.
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: shop_id, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {$ref: "#/components/responses/BillingInvoiceCreated"}
+        "401": {$ref: "#/components/responses/WebNotLoggedIn"}
+        "404": {$ref: "#/components/responses/AuthError"}
+        "409":
+          description: "`invoice_not_payable`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+  /api/v1/admin/billing/subscriptions:
+    get:
+      tags: [Admin]
+      summary: All subscriptions (vendor), soonest period end first
+      security: [{adminToken: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [trialing, active, past_due, suspended, canceled]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        "200":
+          description: Subscriptions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscriptions:
+                    type: array
+                    items: {$ref: "#/components/schemas/BillingSubscription"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/billing/invoices:
+    get:
+      tags: [Admin]
+      summary: All invoices (vendor), newest first
+      security: [{adminToken: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [draft, open, paid, void]}}
+        - {name: shop, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        "200":
+          description: Invoices.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invoices:
+                    type: array
+                    items: {$ref: "#/components/schemas/BillingInvoice"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/billing/invoices/{id}/mark-paid:
+    post:
+      tags: [Admin]
+      summary: Mark an open invoice paid by cash or bank transfer
+      description: |
+        Records a `cash` / `bank` payment and extends the subscription (and license) exactly like a provider payment,
+        in one transaction, with an `admin_audit_log` entry `billing_invoice_mark_paid`. Repeating the call with the
+        same method returns the stored result; an invoice paid by anything else answers 409 `invoice_not_payable`.
+      security: [{adminToken: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method]
+              properties:
+                method: {type: string, enum: [cash, bank]}
+                reference: {type: string, maxLength: 200, description: Bank payment order number or receipt note}
+      responses:
+        "200":
+          description: Paid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invoice: {$ref: "#/components/schemas/BillingInvoice"}
+                  subscription: {$ref: "#/components/schemas/BillingSubscription"}
+                  payment: {$ref: "#/components/schemas/BillingPayment"}
+        "400":
+          description: "`invalid_method | invalid_reference | bad_request`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: "`not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "409":
+          description: "`invoice_not_payable | conflict`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/billing/shops/{shop}/invoices:
+    post:
+      tags: [Admin]
+      summary: Open an invoice for a shop (vendor, e.g. for a bank transfer)
+      description: Same rules as the owner's `POST .../billing/invoices`; audited as `billing_invoice_create`.
+      security: [{adminToken: []}]
+      parameters:
+        - {name: shop, in: path, required: true, schema: {type: string, maxLength: 200}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan_code]
+              properties:
+                plan_code: {type: string}
+                billing_cycle: {type: string, enum: [monthly, annual], default: monthly}
+      responses:
+        "200": {$ref: "#/components/responses/BillingInvoiceCreated"}
+        "201": {$ref: "#/components/responses/BillingInvoiceCreated"}
+        "400":
+          description: "`invalid_shop | invalid_plan | invalid_cycle | bad_request`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409":
+          description: "`invoice_in_progress`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/billing/shops/{shop}/trial:
+    post:
+      tags: [Admin]
+      summary: Start or extend a shop's trial
+      description: |
+        No subscription (or a lapsed one): a trial of `days` from now on BILLING_TRIAL_PLAN (default `dokon`). A
+        running trial: `days` are added to its end. A paid (active) subscription: 409 `subscription_active`. With
+        BILLING_LICENSE_SYNC=true the license is extended to the trial end + grace. Audited as `billing_trial_extend`.
+      security: [{adminToken: []}]
+      parameters:
+        - {name: shop, in: path, required: true, schema: {type: string, maxLength: 200}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 366}
+      responses:
+        "200": {$ref: "#/components/responses/BillingSubscriptionOK"}
+        "400":
+          description: "`invalid_shop | invalid_days | bad_request`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409":
+          description: "`subscription_active`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/billing/shops/{shop}/plan:
+    post:
+      tags: [Admin]
+      summary: Change a shop's plan
+      description: |
+        Effective immediately, no proration: the next invoice uses the new price. A free plan reactivates a
+        past_due / suspended subscription (free plans never expire). 404 `no_subscription` for a shop that was never
+        billed (start a trial first). Audited as `billing_plan_change`.
+      security: [{adminToken: []}]
+      parameters:
+        - {name: shop, in: path, required: true, schema: {type: string, maxLength: 200}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan_code]
+              properties:
+                plan_code: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/BillingSubscriptionOK"}
+        "400":
+          description: "`invalid_shop | invalid_plan | bad_request`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404":
+          description: "`no_subscription`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/BillingNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/billing/payme:
+    post:
+      tags: [Billing]
+      summary: Payme Merchant API endpoint (called by Payme)
+      description: |
+        JSON-RPC 2.0: `CheckPerformTransaction`, `CreateTransaction`, `PerformTransaction`, `CancelTransaction`,
+        `CheckTransaction`, `GetStatement`. Authenticated by `Authorization: Basic base64("Paycom:" + PAYME_MERCHANT_KEY)`
+        (else error -32504). Always HTTP 200 with `result` or `error` (`code`, localized `message` ru/uz/en, `data`).
+        Amounts are tiyin, times Unix ms, the account field is `invoice_id`. Errors: -31001 amount, -31003 unknown
+        transaction, -31007 performed (no cancel), -31008 not allowed / timed out (12 h, cancel reason 4), -31050
+        invoice not found, -31051 invoice paid or void, -31099 another transaction pending, -32300 / -32700 / -32600 /
+        -32601 / -32400 protocol. 503 `payme_disabled` while PAYME_MERCHANT_ID / PAYME_MERCHANT_KEY are unset.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method, params]
+              properties:
+                id: {}
+                method: {type: string, enum: [CheckPerformTransaction, CreateTransaction, PerformTransaction, CancelTransaction, CheckTransaction, GetStatement]}
+                params: {type: object, additionalProperties: true}
+      responses:
+        "200":
+          description: JSON-RPC answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jsonrpc: {type: string}
+                  id: {}
+                  result: {type: object, additionalProperties: true}
+                  error:
+                    type: object
+                    properties:
+                      code: {type: integer}
+                      message: {type: object, additionalProperties: {type: string}}
+                      data: {}
+        "503":
+          description: "`payme_disabled`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/billing/click/prepare:
+    post:
+      tags: [Billing]
+      summary: Click SHOP API Prepare (action=0, called by Click)
+      description: |
+        Form-encoded. `sign_string` = md5(click_trans_id + service_id + CLICK_SECRET_KEY + merchant_trans_id + amount +
+        action + sign_time); `merchant_trans_id` is the invoice id, `amount` so'm. Idempotent by `click_trans_id`.
+        Error codes: 0 ok, -1 sign, -2 amount, -3 action, -4 already paid, -5 invoice not found, -6 transaction not
+        found, -7 update failed, -8 bad request, -9 cancelled. 503 `click_disabled` while the CLICK_* settings are unset.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: "#/components/schemas/ClickRequest"}
+      responses:
+        "200":
+          description: Click answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  click_trans_id: {type: string}
+                  merchant_trans_id: {type: string}
+                  merchant_prepare_id: {type: [integer, "null"]}
+                  error: {type: integer}
+                  error_note: {type: string}
+        "503":
+          description: "`click_disabled`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/billing/click/complete:
+    post:
+      tags: [Billing]
+      summary: Click SHOP API Complete (action=1, called by Click)
+      description: |
+        Like Prepare plus `merchant_prepare_id`, which is part of the sign: md5(click_trans_id + service_id +
+        CLICK_SECRET_KEY + merchant_trans_id + merchant_prepare_id + amount + action + sign_time). `error` < 0 from
+        Click cancels the payment (answer -9). Success pays the invoice and extends the subscription; a repeat answers
+        -4 (already paid) without paying twice.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: "#/components/schemas/ClickRequest"}
+      responses:
+        "200":
+          description: Click answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  click_trans_id: {type: string}
+                  merchant_trans_id: {type: string}
+                  merchant_confirm_id: {type: [integer, "null"]}
+                  error: {type: integer}
+                  error_note: {type: string}
+        "503":
+          description: "`click_disabled`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
 components:
   securitySchemes:
     cookieAuth:
@@ -3380,6 +3818,37 @@ components:
       required: true
       schema: {type: string}
   responses:
+    BillingNotPostgres:
+      description: "`billing_requires_postgresql`."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    SubscriptionRequired:
+      description: |
+        `subscription_required`: the shop's subscription is suspended or canceled. Only cloud features answer this
+        (AI, phone / web edits); the kassa keeps selling and `/sync/push` is never refused for billing reasons.
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    BillingInvoiceCreated:
+      description: The invoice and the configured providers' checkout links.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              invoice: {$ref: "#/components/schemas/BillingInvoice"}
+              pay_links:
+                type: object
+                properties:
+                  payme: {type: [string, "null"]}
+                  click: {type: [string, "null"]}
+    BillingSubscriptionOK:
+      description: The subscription after the change.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              subscription: {$ref: "#/components/schemas/BillingSubscription"}
     AnalyticsBadRequest:
       description: "`invalid_window | invalid_sort | invalid_order | invalid_status | invalid_paging | invalid_params | invalid_price | product_id_required`."
       content:
@@ -3529,6 +3998,81 @@ components:
       content:
         application/json: {schema: {$ref: "#/components/schemas/Error"}}
   schemas:
+    BillingSubscription:
+      type: object
+      description: |
+        One shop's subscription. Statuses: `trialing`, `active`, `past_due` (period ended, cloud kept for the grace,
+        BILLING_GRACE_DAYS, default 14), `suspended` (grace over: cloud features answer 402, the kassa keeps selling),
+        `canceled`. `auto_renew` stays false until card-token renewal exists.
+      properties:
+        shop_id: {type: string}
+        plan_code: {type: string}
+        status: {type: string, enum: [trialing, active, past_due, suspended, canceled]}
+        billing_cycle: {type: string, enum: [monthly, annual]}
+        period_start: {type: string, format: date-time}
+        period_end: {type: string, format: date-time}
+        grace_until: {type: [string, "null"], format: date-time}
+        cancel_at_period_end: {type: boolean}
+        auto_renew: {type: boolean}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    BillingPlan:
+      type: object
+      properties:
+        code: {type: string}
+        name: {type: string}
+        price_uzs: {type: integer, description: Monthly price in so'm (DRAFT)}
+        period_days: {type: integer}
+        limits: {type: object, additionalProperties: true}
+    BillingInvoice:
+      type: object
+      properties:
+        id: {type: string, format: uuid, description: Payme account `invoice_id` / Click `merchant_trans_id`}
+        number: {type: string, examples: [BB-2027-000123]}
+        shop_id: {type: string}
+        plan_code: {type: string}
+        billing_cycle: {type: string, enum: [monthly, annual]}
+        period_months: {type: integer}
+        amount_uzs: {type: integer}
+        period_start: {type: [string, "null"], format: date-time}
+        period_end: {type: [string, "null"], format: date-time}
+        status: {type: string, enum: [draft, open, paid, void]}
+        due_at: {type: string, format: date-time}
+        paid_at: {type: [string, "null"], format: date-time}
+        provider: {type: string, enum: ["", payme, click, cash, bank]}
+        provider_txn_id: {type: string}
+        created_by: {type: string}
+        created_at: {type: string, format: date-time}
+    BillingPayment:
+      type: object
+      properties:
+        id: {type: integer}
+        provider: {type: string, enum: [payme, click, cash, bank]}
+        provider_txn_id: {type: string}
+        invoice_id: {type: string, format: uuid}
+        shop_id: {type: string}
+        state: {type: string, enum: [created, performed, canceled, canceled_after_perform]}
+        amount_uzs: {type: integer}
+        provider_time: {type: integer}
+        cancel_reason: {type: [integer, "null"]}
+        created_at: {type: string, format: date-time}
+        performed_at: {type: [string, "null"], format: date-time}
+        canceled_at: {type: [string, "null"], format: date-time}
+    ClickRequest:
+      type: object
+      required: [click_trans_id, service_id, merchant_trans_id, amount, action, sign_time, sign_string]
+      properties:
+        click_trans_id: {type: string}
+        service_id: {type: string}
+        click_paydoc_id: {type: string}
+        merchant_trans_id: {type: string, description: Invoice id}
+        merchant_prepare_id: {type: string, description: Complete only}
+        amount: {type: string, description: "So'm, e.g. 149000 or 149000.00"}
+        action: {type: string, enum: ["0", "1"]}
+        error: {type: string}
+        error_note: {type: string}
+        sign_time: {type: string}
+        sign_string: {type: string}
     QRCall:
       type: object
       properties:
