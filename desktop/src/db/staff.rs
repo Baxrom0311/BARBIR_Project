@@ -77,6 +77,10 @@ pub struct HeldLine {
     /// Cafe combo: the picked component per slot (empty = not a combo / default components).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub combo: Vec<crate::cafe::combos::ComboSlotPick>,
+    /// Cafe delivery: the receipt's attached delivery details (phone, address, fee, payment), FIRST line only, like
+    /// `order_type`. Absent everywhere else, so older files and shop receipts are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::cafe::delivery::DeliveryInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

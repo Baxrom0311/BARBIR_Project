@@ -49,7 +49,7 @@ const MAX_TEXT_BYTES: usize = 500;
 
 /// Delivery details of a cafe sale: sent by the till (`CafeOrderMeta.delivery`) and carried by the sale record
 /// (`CafeOrderRecord.delivery`, so the sale sync payload has `cafe.delivery`). Absent for every other order.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeliveryInfo {
     /// Normalized `+998 90 123 45 67`.
     pub phone: String,

@@ -126,6 +126,25 @@ pub(crate) fn on_slot_closed(slot: usize, carts_before: usize) {
     });
 }
 
+/// `persist_carts` dan: `slot` chekiga biriktirilgan yetkazish ma'lumoti (kutayotgan chek bilan diskka yoziladi,
+/// dastur qayta ishga tushganda yo'qolmaydi). Do'konda / biriktirilmagan bo'lsa `None` (fayl o'zgarmaydi).
+pub(crate) fn held_info(slot: usize) -> Option<DeliveryInfo> {
+    SLOTS.with(|s| s.try_borrow().ok().and_then(|m| m.get(&slot).cloned()))
+}
+
+/// `restore_carts` dan: tiklangan cheklarning yetkazish ma'lumoti (tiklangan slot -> ma'lumot). Qayta normallanadi;
+/// yaroqsizi (masalan, qo'lda buzilgan fayl) tashlab yuboriladi — to'lovda oyna yana so'raydi.
+pub(crate) fn restore_held(items: &[(usize, DeliveryInfo)]) {
+    SLOTS.with(|s| {
+        let mut map = s.borrow_mut();
+        for (slot, info) in items {
+            if let Ok(clean) = delivery::normalize(info) {
+                map.insert(*slot, clean);
+            }
+        }
+    });
+}
+
 /// `callbacks/cafe.rs::forget_all_notes` dan (kirish / smena).
 pub(crate) fn forget_all() {
     SLOTS.with(|s| s.borrow_mut().clear());
