@@ -43,3 +43,24 @@ Other server state worth copying: `server.env` and the data directory (license s
 | `DIGEST_HOUR` | `21` | Hour 0-23 in Asia/Tashkent (UTC+5 fallback) at which the digest is sent. Invalid values fall back to 21. |
 
 The digest has no stored "last sent" marker: after a restart it waits for the next day's hour, so it is never sent twice, but it is skipped if the server is down exactly at that hour.
+
+## License registry in PostgreSQL (migration 019, opt-in)
+
+Migration 019 adds the control tables `tenants`, `plans`, `licenses`, `license_devices` and `admin_audit_log`, and creates a `tenants` row for every shop id already present in the database. `licenses.json` (`LICENSE_STORE_PATH`) stays the source of truth for every license check: nothing reads the new license tables on the request path yet. Both switches below are off by default, so a deploy changes nothing until they are set. Both need `DATABASE_URL` and `LICENSE_SIGNING_KEY` (licensed shop ids are derived from it).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LICENSE_DB_IMPORT` | off | `true` copies the whole `licenses.json` into the control tables once at start-up. Idempotent: rows that did not change are left alone, nothing is deleted, the JSON file is only read. |
+| `LICENSE_DB_MIRROR` | off | `true` writes every later registry change (new trial, activation, revoke, extend, release) to the control tables too, coalesced over about 2 seconds. A failed write is logged and retried after 30 seconds; it never affects the license answer. Changes in the last seconds before a shutdown can be missed, so enable `LICENSE_DB_IMPORT` together with it. |
+
+One-off import from the command line (same code, exits afterwards; safe while the server runs). Use the server's normal environment: start-up checks such as `SYNC_TOKEN` still apply, and migrations run first.
+
+```sh
+DATABASE_URL=... LICENSE_SIGNING_KEY=... LICENSE_STORE_PATH=/path/licenses.json baribiz-server -import-licenses
+```
+
+What lands where: each license becomes a `licenses` row with id `lk_<sha256 prefix>`, `key_hash` (SHA-256 of the key) and `key_last4`; the raw key is never stored in PostgreSQL. Each trial becomes a `licenses` row with `kind = 'trial'` and id `tr_<trial id>`. Activations and trial device ids go to `license_devices`. Tenant status is a snapshot: license `active` -> `active`, revoked -> `suspended`, trial -> `trial`, blocked trial -> `suspended`; expiry is only in `licenses.expires_at`. A trial removed from the JSON (failed signup compensation) stays in PostgreSQL.
+
+The seeded `plans` prices (bepul 0, dokon 149 000, biznes 249 000, tarmoq 199 000 per shop) are drafts and are not used anywhere yet.
+
+`admin_audit_log` is append-only: triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` (error code 42501). A database owner can still drop the triggers, so this protects against mistakes and the application, not against a superuser. Every import that changed rows adds one entry (`actor = system:license-import`).

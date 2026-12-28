@@ -18,6 +18,10 @@ type fileStore struct {
 	mu   sync.Mutex
 	path string
 	st   state
+
+	// onSave, when set (Service.StartMirror), runs after every successful save with mu held. It must not
+	// block: the mirror only queues a wake-up.
+	onSave func()
 }
 
 func openFileStore(path string) (*fileStore, error) {
@@ -44,6 +48,17 @@ func openFileStore(path string) (*fileStore, error) {
 
 // save must be called with mu held.
 func (f *fileStore) save() error {
+	if err := f.write(); err != nil {
+		return err
+	}
+	if f.onSave != nil {
+		f.onSave()
+	}
+	return nil
+}
+
+// write persists the registry (nothing for the in-memory store). Must be called with mu held.
+func (f *fileStore) write() error {
 	if f.path == "" {
 		return nil
 	}
