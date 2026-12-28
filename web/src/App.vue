@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { uz } from './i18n/uz'
 import { CONTACT } from './config'
 import { checkSession, session } from './lib/session'
@@ -8,6 +9,9 @@ const t = uz
 const dark = ref(false)
 const open = ref(false)
 const hasContact = Object.values(CONTACT).some(Boolean)
+const route = useRoute()
+// The owner cabinet is an app: no marketing footer under it.
+const inCabinet = computed(() => route.path.startsWith('/kabinet'))
 
 onMounted(() => {
   dark.value = document.documentElement.getAttribute('data-theme') === 'dark'
@@ -59,7 +63,7 @@ function toggle() {
 
   <main id="main"><RouterView /></main>
 
-  <footer class="print:hidden border-t border-line">
+  <footer v-if="!inCabinet" class="print:hidden border-t border-line">
     <div class="wrap flex flex-col gap-6 py-10 sm:flex-row sm:items-start sm:justify-between">
       <div>
         <p class="text-lg font-extrabold">{{ t.brand }}</p>
