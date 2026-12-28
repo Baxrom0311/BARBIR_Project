@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/business_modules.dart';
+import '../../models/price_lists.dart';
 import '../../models/product.dart';
 import '../../models/shop_features.dart';
 import '../../models/stocktake.dart';
@@ -18,6 +19,7 @@ import '../services/ai_api.dart';
 import '../services/analytics_api.dart';
 import '../services/api_client.dart';
 import '../services/cafe_stats_api.dart';
+import '../services/price_lists_api.dart';
 import '../services/device_api.dart';
 import '../services/device_identity.dart';
 import '../app_navigator.dart';

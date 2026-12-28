@@ -261,7 +261,7 @@ fn days_since_last_sale_counts_whole_days_and_skips_never_sold() {
     let never = product(&db, "Sok", "4780000000100", 1, 50);
     let cashier = db.create_staff("Dilnoza", super::staff::ROLE_CASHIER, "2222").expect("cashier");
     let shift = db.open_shift_for(&cashier.id, 0).expect("shift");
-    db.complete_sale(CheckoutInput { cafe: None,
+    db.complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None,
         split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Dilnoza".into(),

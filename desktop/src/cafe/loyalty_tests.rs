@@ -57,7 +57,7 @@ fn sell_split(
     cafe: Option<CafeOrderMeta>,
 ) -> Result<SaleRecord, DbError> {
     let shift = db.ensure_open_shift("Ali", 0).expect("shift");
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { price_list_id: String::new(),
         split,
         shift_id: shift.id,
         cashier_name: "Ali".into(),

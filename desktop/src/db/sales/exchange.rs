@@ -120,6 +120,8 @@ fn exchange_in_tx(
         paid_uzs: 0,
         items: input.new_items.clone(),
         cafe: None,
+        // Wholesale: the new goods keep the price list of the receipt they replace (if it still exists).
+        price_list_id: crate::wholesale::exchange_list_id(tx, input.original_sale_id.trim()),
     };
     let sale = sale_in_tx(
         tx,
@@ -304,6 +306,8 @@ fn partial_refund_in_tx(
         params![refund_total, refund_profit, input.shift_id],
     )?;
 
+    // Wholesale: the refund half keeps the price list snapshot of the receipt it reverses.
+    let (price_list_id, price_list_name) = crate::wholesale::copy_sale_list_tx(tx, orig_id, &refund_id)?;
     let record = SaleRecord {
         id: refund_id,
         receipt_number,
@@ -327,6 +331,8 @@ fn partial_refund_in_tx(
         kassa_no,
         cafe: None,
         exchange_id: Some(exchange_id.to_string()),
+        price_list_id,
+        price_list_name,
     };
     crate::db::remote::enqueue_refund_linked(tx, &record, Some(approver), Some(orig_id))?;
     Ok(record)

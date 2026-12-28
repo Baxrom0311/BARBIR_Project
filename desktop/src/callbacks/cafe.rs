@@ -184,7 +184,8 @@ pub(crate) fn on_slot_switched(ui: &MainWindow, st: &AppState) {
 pub(crate) fn checkout_meta(st: &AppState, after_discount: i64) -> Option<CafeOrderMeta> {
     let f = features(&st.db);
     if !f.is_cafe() {
-        return None;
+        // Do'kon: yetkazish ma'lumoti biriktirilgan chek (`delivery` moduli) — minimal yetkazish buyurtmasi; aks holda None.
+        return crate::callbacks::cafe_delivery::shop_checkout_meta(st);
     }
     let slot = st.active_slot;
     let lines = st
@@ -304,6 +305,7 @@ pub(crate) fn forget_slot_notes(slot: usize, carts_before: usize) {
     crate::callbacks::cafe_tables::on_slot_closed(slot, carts_before);
     crate::callbacks::cafe_loyalty::on_slot_closed(slot, carts_before);
     crate::callbacks::cafe_delivery::on_slot_closed(slot, carts_before);
+    crate::callbacks::wholesale::on_slot_closed(slot, carts_before);
 }
 
 /// Hamma cheklar yangidan boshlanganda (`AppState::reset_carts`: kirish / smena): eski turlar qolmaydi.
@@ -317,6 +319,7 @@ pub(crate) fn forget_all_notes() {
     crate::callbacks::cafe_tables::forget_all();
     crate::callbacks::cafe_loyalty::forget_all();
     crate::callbacks::cafe_delivery::forget_all();
+    crate::callbacks::wholesale::forget_all();
 }
 
 /// Ekrandagi chekning kafe qatorlari: [buyurtma, buyurtma turi, xizmat haqi nomi, xizmat haqi summasi] —
@@ -1244,7 +1247,7 @@ mod tests {
     }
 
     fn dish(id: &str) -> CartLine {
-        CartLine {
+        CartLine { list_price: Default::default(),
             product: Product {
                 id: id.into(),
                 name: format!("Taom {id}"),
@@ -1355,6 +1358,7 @@ mod tests {
             subtotal_uzs: 32_000, discount_uzs: 2_000, total_uzs: 33_000, paid_uzs: 33_000, change_uzs: 0,
             cash_uzs: 33_000, card_uzs: 0, debt_uzs: 0, total_cost_uzs: 0, net_profit_uzs: 0, is_refund: false,
             created_at: crate::db::now_iso(), items: vec![], kassa_no: 0, cafe,
+            price_list_id: String::new(), price_list_name: String::new(),
         }
     }
 

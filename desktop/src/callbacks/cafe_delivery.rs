@@ -2,10 +2,12 @@
 //! mo'ljal, izoh, narx, to'lov), jamiga yetkazish narxi, "Yetkazmalar" ro'yxati (Yo'lda / Yetkazildi / Bekor) va
 //! uning sozlamalari (standart narx, kuryerlar, MXIK). DB va qoidalar: `cafe/delivery.rs`.
 //!
-//! Do'kon rejimida, "Buyurtma turi" yoki "Yetkazib berish" moduli o'chiq bo'lsa hammasi inert: [`fee_at`] 0
-//! (bazaga so'rovsiz), [`checkout_info`] `None`, `CafeDelivery.enabled = false` (hech narsa ko'rinmaydi).
+//! Kafe: "Buyurtma turi" + "Yetkazib berish" kafe sozlamalari (o'zgarmagan). Do'kon rejimi (masalan, qurilish
+//! mollari): biznes profilidagi umumiy `delivery` moduli — chekka "Yetkazish" ma'lumoti biriktiriladi (buyurtma
+//! turi tugmasisiz), to'lovda [`shop_checkout_meta`] yetkazish buyurtmasini yuboradi (stol, oshxonasiz).
+//! Modul o'chiq bo'lsa hammasi inert: [`fee_at`] 0, [`checkout_info`] `None`, `CafeDelivery.enabled = false`.
 use crate::cafe::delivery::{self, DeliveryInfo, DeliverySettings, PAY_COD, PAY_PAID};
-use crate::cafe::CafeFeatures;
+use crate::cafe::{CafeFeatures, CafeLineMeta, CafeOrderMeta};
 use crate::callbacks::cafe::features;
 use crate::*;
 use std::collections::HashMap;
@@ -32,18 +34,45 @@ thread_local! {
     static CONFIRM_SALE: RefCell<String> = RefCell::new(String::new());
 }
 
-/// Kassada ko'rinadigan modul: kafe + "Buyurtma turi" + "Yetkazib berish" (segmentdagi "Yetkazish" tugmasi bilan bir xil).
-fn module_on(f: &CafeFeatures) -> bool {
+/// Kafe kassasida ko'rinadigan modul: kafe + "Buyurtma turi" + "Yetkazib berish" (segmentdagi "Yetkazish" tugmasi bilan bir xil).
+fn cafe_module_on(f: &CafeFeatures) -> bool {
     delivery::module_on(f) && f.order_types
 }
 
-/// Faol chek "Yetkazish" turida va modul yoqilgan bo'lsa, unga biriktirilgan ma'lumot.
+/// Kassada ko'rinadigan modul: kafeda kafe qoidasi, do'konda biznes profilidagi `delivery` moduli.
+fn module_on(db: &Database) -> bool {
+    let f = features(db);
+    if f.is_cafe() {
+        cafe_module_on(&f)
+    } else {
+        delivery::shop_module_on(db)
+    }
+}
+
+/// Faol chekka biriktirilgan ma'lumot: kafeda chek "Yetkazish" turida bo'lsa; do'konda biriktirilgan bo'lsa (modul yoqiq).
 fn active_info(st: &AppState) -> Option<DeliveryInfo> {
     let f = features(&st.db);
-    if !module_on(&f) || crate::callbacks::cafe::order_type_at(st) != "delivery" {
+    if f.is_cafe() {
+        if !cafe_module_on(&f) || crate::callbacks::cafe::order_type_at(st) != "delivery" {
+            return None;
+        }
+    } else if !SLOTS.with(|s| s.borrow().contains_key(&st.active_slot)) || !delivery::shop_module_on(&st.db) {
+        // Biriktirilmagan chek: bazaga so'rovsiz (oziq-ovqat do'konida har yangilanishda).
         return None;
     }
     SLOTS.with(|s| s.borrow().get(&st.active_slot).cloned())
+}
+
+/// Do'kon rejimi (kafe emas): yetkazish ma'lumoti biriktirilgan chek uchun minimal `delivery` buyurtma meta'si
+/// (stol, izoh, xizmat haqi, oshxona yo'q). Biriktirilmagan / modul o'chiq -> `None` (oddiy do'kon sotuvi).
+pub(crate) fn shop_checkout_meta(st: &AppState) -> Option<CafeOrderMeta> {
+    let info = active_info(st)?;
+    let lines = st
+        .active_cart()
+        .iter()
+        .map(|l| CafeLineMeta { product_id: l.product.id.clone(), qty: l.base_qty(), note: String::new(), kitchen_sent_qty: 0 })
+        .collect();
+    Some(CafeOrderMeta { order_type: "delivery".into(), lines, delivery: Some(info), ..CafeOrderMeta::default() })
 }
 
 // ------------------------------------------------------------------ ilgaklar (boshqa modullar chaqiradi)
@@ -66,7 +95,8 @@ pub(crate) fn is_cod(st: &AppState) -> bool {
 /// To'lovdan oldin: chek "Yetkazish" turida, lekin telefon / manzil kiritilmagan -> `true` (oyna ochiladi).
 pub(crate) fn needs_details(ui: &MainWindow, st: &AppState) -> bool {
     let f = features(&st.db);
-    if !module_on(&f) || crate::callbacks::cafe::order_type_at(st) != "delivery" {
+    // Do'konda yetkazish ixtiyoriy (ma'lumot biriktirilgan chekkina yetkaziladi): hech qachon to'xtatmaydi.
+    if !f.is_cafe() || !cafe_module_on(&f) || crate::callbacks::cafe::order_type_at(st) != "delivery" {
         return false;
     }
     if SLOTS.with(|s| s.borrow().contains_key(&st.active_slot)) {
@@ -103,7 +133,7 @@ pub(crate) fn refresh_ui(ui: &MainWindow, st: &AppState) {
 
 /// `callbacks/cafe.rs` buyurtma turi "Yetkazish" tanlanganda: ma'lumot hali yo'q bo'lsa oyna darhol ochiladi.
 pub(crate) fn on_delivery_chosen(ui: &MainWindow, st: &AppState) {
-    if module_on(&features(&st.db)) && !SLOTS.with(|s| s.borrow().contains_key(&st.active_slot)) {
+    if cafe_module_on(&features(&st.db)) && !SLOTS.with(|s| s.borrow().contains_key(&st.active_slot)) {
         open_popup(ui, st);
     }
 }
@@ -152,11 +182,33 @@ pub(crate) fn forget_all() {
     SLOTS.with(|s| s.borrow_mut().clear());
 }
 
-/// `callbacks/cafe.rs::apply_features_to_ui` dan.
+/// `callbacks/cafe.rs::apply_features_to_ui` dan (kafe rejimi). Do'kon rejimini [`apply_state`] boshqaradi
+/// (biznes modullari o'zgarganda ham chaqiriladi), shuning uchun bu yerda unga tegilmaydi.
 pub(crate) fn apply_features(ui: &MainWindow, f: &CafeFeatures) {
-    let on = module_on(f);
+    if !f.is_cafe() {
+        return;
+    }
+    set_enabled(ui, cafe_module_on(f), false);
+}
+
+/// `callbacks/biz_modules.rs::apply_to_ui` dan: kafeda kafe qoidasi, do'konda `delivery` moduli.
+pub(crate) fn apply_state(ui: &MainWindow, db: &Database) {
+    let f = features(db);
+    if f.is_cafe() {
+        apply_features(ui, &f);
+        return;
+    }
+    let on = delivery::shop_module_on(db);
+    set_enabled(ui, on, on);
+    if on {
+        ui.global::<CafeDelivery>().set_active_count(active_count(db));
+    }
+}
+
+fn set_enabled(ui: &MainWindow, on: bool, shop_mode: bool) {
     let g = ui.global::<CafeDelivery>();
     g.set_enabled(on);
+    g.set_shop_mode(shop_mode);
     if !on {
         g.set_popup_open(false);
         g.set_list_open(false);
@@ -263,7 +315,7 @@ fn status_variant(status: &str) -> i32 {
     }
 }
 
-fn row_of(r: &delivery::DeliveryRow) -> CafeDeliveryRow {
+fn row_of(r: &delivery::DeliveryRow, shop: bool) -> CafeDeliveryRow {
     let d = &r.info;
     let address = if d.landmark.trim().is_empty() { d.address.clone() } else { format!("{} · mo'ljal: {}", d.address, d.landmark) };
     let cod = d.payment == PAY_COD;
@@ -284,7 +336,7 @@ fn row_of(r: &delivery::DeliveryRow) -> CafeDeliveryRow {
         pay_text: pay.into(),
         cod,
         status: r.status.clone().into(),
-        status_text: delivery::status_label(&r.status).into(),
+        status_text: if shop { delivery::shop_status_label(&r.status) } else { delivery::status_label(&r.status) }.into(),
         status_variant: status_variant(&r.status),
         courier: r.courier.clone().into(),
         remote: r.remote,
@@ -297,7 +349,8 @@ fn load_list(ui: &MainWindow, st: &AppState) {
         Ok(rows) => {
             let open = rows.iter().filter(|r| matches!(r.status.as_str(), delivery::ST_COOKING | delivery::ST_ON_WAY)).count();
             g.set_active_count(i32::try_from(open).unwrap_or(0));
-            let model: Vec<CafeDeliveryRow> = rows.iter().map(row_of).collect();
+            let shop = !features(&st.db).is_cafe();
+            let model: Vec<CafeDeliveryRow> = rows.iter().map(|r| row_of(r, shop)).collect();
             g.set_rows(ModelRc::new(VecModel::from(model)));
         }
         Err(err) => g.set_list_status(err.to_string().into()),
@@ -338,7 +391,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     }
 
     on!(on_open, |ui, st| {
-        if !module_on(&features(&st.db)) {
+        if !module_on(&st.db) {
             return;
         }
         open_popup(&ui, &st);
@@ -408,7 +461,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     });
 
     on!(on_open_list, |ui, st| {
-        if !module_on(&features(&st.db)) {
+        if !module_on(&st.db) {
             return;
         }
         let g = ui.global::<CafeDelivery>();
@@ -573,6 +626,12 @@ mod tests {
         on_slot_closed(0, 1);
         assert_eq!(get(0), None);
         forget_all();
+    }
+
+    #[test]
+    fn grocery_shop_with_nothing_attached_stays_inert() {
+        forget_all();
+        assert_eq!(held_info(0), None);
     }
 
     #[test]

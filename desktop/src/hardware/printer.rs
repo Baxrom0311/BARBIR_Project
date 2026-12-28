@@ -186,6 +186,10 @@ pub fn build_receipt_escpos(store_name: &str, store_phone: &str, sale: &SaleReco
     if !sale.customer_name.is_empty() {
         push_ascii_line(&mut buf, &pad_lr("Mijoz:", &sale.customer_name, w));
     }
+    // Ulgurji narx ro'yxati (Chakana chekda bu qator yo'q).
+    if !sale.price_list_name.is_empty() {
+        push_ascii_line(&mut buf, &pad_lr("Narx:", &sale.price_list_name, w));
+    }
     push_ascii_line(&mut buf, &dash);
 
     for (idx, item) in sale.items.iter().enumerate() {
@@ -1598,6 +1602,8 @@ mod refund_qr_tests {
             exchange_id: None,
             id: id.into(),
             cafe: None,
+            price_list_id: String::new(),
+            price_list_name: String::new(),
             receipt_number: 7,
             shift_id: "sh".into(),
             cashier_name: "Kassir".into(),

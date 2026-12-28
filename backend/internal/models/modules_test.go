@@ -22,8 +22,8 @@ func TestModuleRegistryIsComplete(t *testing.T) {
 		got = append(got, m.Code)
 		switch m.Kind {
 		case ModuleGeneral, ModuleSoon:
-			if len(m.CafeAlias) != 0 {
-				t.Errorf("%s: only cafe modules alias cafe switches", m.Code)
+			if len(m.CafeAlias) != 0 && m.Code != ModDelivery {
+				t.Errorf("%s: only cafe modules (and delivery) alias cafe switches", m.Code)
 			}
 		case ModuleCafe:
 			if len(m.CafeAlias) == 0 {
@@ -36,7 +36,7 @@ func TestModuleRegistryIsComplete(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("registry = %v\nwant %v", got, want)
 	}
-	for _, code := range []string{"wholesale", "serials"} {
+	for _, code := range []string{"serials"} {
 		if m, _ := ModuleByCode(code); m.Kind != ModuleSoon {
 			t.Errorf("%s must be 'soon' (not built yet)", code)
 		}
@@ -44,6 +44,11 @@ func TestModuleRegistryIsComplete(t *testing.T) {
 	for _, code := range []string{"variants", "exchange", "seasonal_discounts"} {
 		if m, _ := ModuleByCode(code); m.Kind != ModuleGeneral {
 			t.Errorf("%s must be 'general' (clothing modules are built)", code)
+		}
+	}
+	for _, code := range []string{"wholesale", "delivery"} {
+		if m, _ := ModuleByCode(code); m.Kind != ModuleGeneral || !m.OptIn {
+			t.Errorf("%s must be an opt-in general module", code)
 		}
 	}
 }
@@ -98,8 +103,20 @@ func TestEffectiveModules(t *testing.T) {
 		// a grocery shop may switch a clothing module on explicitly
 		{"grocery plus variants", &BusinessModules{BusinessType: "grocery", Modules: map[string]bool{"variants": true}}, nil,
 			"expiry marking nasiya pack_units price_tags reorder suppliers_debt variants weighed", "grocery"},
-		// building: wholesale soon, delivery is cafe-only today
-		{"building", &BusinessModules{BusinessType: "building"}, shopFeatures, "nasiya reorder suppliers_debt weighed", "building"},
+		// building: wholesale + delivery by default (delivery outside cafe mode is a general module)
+		{"building", &BusinessModules{BusinessType: "building"}, shopFeatures, "delivery nasiya reorder suppliers_debt weighed wholesale", "building"},
+		{"building off", &BusinessModules{BusinessType: "building", Modules: map[string]bool{"delivery": false, "wholesale": false}}, nil, "nasiya reorder suppliers_debt weighed", "building"},
+		// grocery may opt in; a never configured shop never gets the opt-in modules
+		{"grocery opt-in", &BusinessModules{BusinessType: "grocery", Modules: map[string]bool{"wholesale": true, "delivery": true}}, nil,
+			"delivery expiry marking nasiya pack_units price_tags reorder suppliers_debt weighed wholesale", "grocery"},
+		// a cafe_features delivery switch outside cafe mode does nothing
+		{"shop delivery switch", nil, json.RawMessage(`{"business_type":"shop","delivery":true,"order_types":true}`),
+			"expiry marking nasiya pack_units price_tags reorder suppliers_debt weighed", "grocery"},
+		// in cafe mode the delivery override is ignored: the cafe switch decides (order_types is off here)
+		{"cafe ignores delivery override", &BusinessModules{BusinessType: "cafe", Modules: map[string]bool{"delivery": true}}, cafeFeatures, "kitchen tables", "cafe"},
+		// clothing shop opting into wholesale (both module families together)
+		{"clothing plus wholesale", &BusinessModules{BusinessType: "clothing", Modules: map[string]bool{"wholesale": true}}, nil,
+			"exchange nasiya price_tags seasonal_discounts variants wholesale", "clothing"},
 		// cafe profile: no general defaults besides overrides; cafe modules from cafe_features
 		{"cafe", &BusinessModules{BusinessType: "cafe", Modules: map[string]bool{"weighed": true}}, cafeFeatures, "kitchen tables weighed", "cafe"},
 		// module profile says cafe but the kassas run shop mode: grocery defaults, no cafe modules

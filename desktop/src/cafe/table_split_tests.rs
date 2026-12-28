@@ -50,7 +50,7 @@ fn pay_part(db: &Database, open_order_id: &str, items: &[(&str, i64, &str)]) -> 
         .filter(|(_, (_, _, lid))| !lid.is_empty())
         .map(|(i, (_, q, lid))| OpenOrderTake { item_index: i, line_id: (*lid).into(), qty: *q })
         .collect();
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { price_list_id: String::new(),
         split: None,
         shift_id: shift.id,
         cashier_name: "Ali".into(),
@@ -232,7 +232,7 @@ fn a_stale_take_rolls_the_whole_sale_back() {
     assert!(err.to_string().contains("o'zgargan"), "{err}");
     // the same line twice on one receipt line of 1 cannot take 2
     let shift = db.ensure_open_shift("Ali", 0).unwrap();
-    let twice = db.complete_sale(CheckoutInput {
+    let twice = db.complete_sale(CheckoutInput { price_list_id: String::new(),
         split: None,
         shift_id: shift.id,
         cashier_name: "Ali".into(),

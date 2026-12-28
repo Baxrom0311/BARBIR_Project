@@ -167,6 +167,26 @@ pub(super) fn sale_in_tx(
             } else {
                 Vec::new()
             };
+            // Ulgurji narx (module `wholesale`): the chosen list + quantity tiers, resolved here from the database. Inert
+            // (no rows read) with the module off; tiers count each product's TOTAL base units on the receipt.
+            let product_ids: Vec<String> = input.items.iter().map(|i| i.product_id.clone()).collect();
+            let pricing = crate::wholesale::CheckoutPricing::load_tx(tx, &input.price_list_id, &product_ids)?;
+            let mut product_qty: HashMap<String, i64> = HashMap::new();
+            if pricing.on {
+                for item in &input.items {
+                    let (pq, weighed): (i64, bool) = tx
+                        .query_row("SELECT pack_qty, is_weighed FROM products WHERE id = ?1", params![item.product_id], |r| {
+                            Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))
+                        })
+                        .optional()?
+                        .unwrap_or((1, false));
+                    // A variant line is always dona (see below), so it never counts as packs.
+                    let as_pack = item.sold_as_pack && !weighed && item.variant_id.as_deref().map(str::trim).unwrap_or("").is_empty();
+                    let base = if as_pack { item.input_qty.saturating_mul(pq.max(1)) } else { item.input_qty };
+                    let e = product_qty.entry(item.product_id.clone()).or_insert(0);
+                    *e = e.saturating_add(base.max(0));
+                }
+            }
 
             for (item_idx, item) in input.items.iter().enumerate() {
                 if item.input_qty <= 0 {
@@ -305,11 +325,19 @@ pub(super) fn sale_in_tx(
                     }
                 }
 
-                let unit_price = if sold_as_pack {
-                    pack_sale_price.unwrap_or_else(|| sale_price.saturating_mul(pq))
-                } else {
-                    sale_price
-                };
+                // Retail formula unless the wholesale module prices this product (list price / tier reached).
+                // Variant + price list rule: a variant's own price replaces `sale_price` (the BASE price; variant lines
+                // are never packs); a price list price / tier set for the PRODUCT then wins over it for every variant
+                // (lists price products, not sizes); tiers count all variants of the product together. The seasonal
+                // discount below is taken off whatever this resolves to.
+                let unit_price = pricing.line_unit_price(
+                    &item.product_id,
+                    sale_price,
+                    pack_sale_price,
+                    pq,
+                    sold_as_pack,
+                    product_qty.get(&item.product_id).copied().unwrap_or(base_qty),
+                );
                 // Combo: price of the combo product + surcharges of the picked swaps (from the stored definition).
                 let unit_price = match &combo {
                     Some(c) => sale_price.saturating_add(c.surcharge()),
@@ -510,6 +538,13 @@ pub(super) fn sale_in_tx(
                 ],
             )?;
 
+            if !pricing.list_id.is_empty() {
+                tx.execute(
+                    "UPDATE sales SET price_list_id = ?1, price_list_name = ?2 WHERE id = ?3",
+                    params![pricing.list_id, pricing.list_name, sale_id],
+                )?;
+            }
+
             for (si, &moved) in sale_items.iter().zip(stock_moved.iter()) {
                 tx.execute(
                     "INSERT INTO sale_items (
@@ -702,6 +737,8 @@ pub(super) fn sale_in_tx(
                 kassa_no,
                 cafe: None,
                 exchange_id,
+                price_list_id: pricing.list_id.clone(),
+                price_list_name: pricing.list_name.clone(),
             };
             if let Some(meta) = &input.cafe {
                 record.cafe = Some(crate::cafe::orders::insert_order_tx_with_components(

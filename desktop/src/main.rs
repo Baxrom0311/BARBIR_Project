@@ -20,6 +20,7 @@ mod sync;
 mod updater;
 mod validation;
 mod weight;
+mod wholesale;
 mod app_state;
 mod assistant;
 mod bootstrap;

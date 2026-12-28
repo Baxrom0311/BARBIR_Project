@@ -23,8 +23,20 @@ class BusinessModules {
   /// server list keeps them off, while [has] stays true here (read-only display only, e.g. product variants).
   final Set<String> effective;
 
-  /// Whether a screen / button of module [code] is shown. Not configured = always true.
-  bool has(String code) => !configured || effective.contains(code);
+  /// Modules built after the module profile existed (same list as the server's `opt_in`): OFF for a shop that never
+  /// saved a profile, so grocery shops see nothing new.
+  static const optIn = {'wholesale', 'delivery'};
+
+  /// Every built module code (the server registry minus the "Tez orada" ones). Cafe-only: tables, kitchen,
+  /// modifiers, recipes, waiter.
+  static const built = {
+    'pack_units', 'weighed', 'marking', 'nasiya', 'suppliers_debt', 'reorder', 'price_tags', 'expiry',
+    'variants', 'exchange', 'seasonal_discounts',
+    'wholesale', 'delivery', 'tables', 'kitchen', 'modifiers', 'recipes', 'waiter',
+  };
+
+  /// Whether a screen / button of module [code] is shown. Not configured = every module except the opt-in ones.
+  bool has(String code) => configured ? effective.contains(code) : !optIn.contains(code);
 
   static const _types = {'grocery', 'cafe', 'fastfood', 'clothing', 'building'};
 

@@ -282,6 +282,10 @@ type SaleRecord struct {
 	// ExchangeID links the refund record and the new sale of one exchange (clothing module "exchange"): both
 	// carry the same value. The refund may cover only some lines of the original sale. Optional.
 	ExchangeID string `json:"exchange_id,omitempty"`
+	// PriceListID / PriceListName: the wholesale price list the sale was rung up at (module wholesale; absent =
+	// Chakana, every other sale). Snapshot: renaming the list later does not change old receipts.
+	PriceListID   string `json:"price_list_id,omitempty"`
+	PriceListName string `json:"price_list_name,omitempty"`
 }
 
 // NormalizeRefundLink trims RefundOfSaleID and drops it on a non-refund sale or when it points at the sale itself.

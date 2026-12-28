@@ -160,7 +160,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     })
                     .collect();
 
-                let checkout_input = CheckoutInput {
+                let checkout_input = CheckoutInput { price_list_id: crate::callbacks::wholesale::checkout_list_id(&st),
                     shift_id: shift.id,
                     cashier_name: cashier,
                     payment_method: PaymentMethod::Cash,

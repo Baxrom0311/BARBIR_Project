@@ -49,7 +49,7 @@ func TestPostgresShopModules(t *testing.T) {
 	if bm.BusinessType != "building" || !bm.Modules["teleport"] {
 		t.Fatalf("newer profile = %+v", bm)
 	}
-	if got := strings.Join(models.EffectiveModules(bm, features), " "); got != "nasiya reorder suppliers_debt weighed" {
+	if got := strings.Join(models.EffectiveModules(bm, features), " "); got != "delivery nasiya reorder suppliers_debt weighed" {
 		t.Fatalf("building effective = %s", got)
 	}
 	// other shops are untouched

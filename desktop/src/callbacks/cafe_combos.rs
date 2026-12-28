@@ -126,7 +126,7 @@ pub(crate) fn push_combo(cart: &mut Vec<CartLine>, product: Product, pick: Combo
         cart[i].qty = cart[i].qty.saturating_add(1);
         return i;
     }
-    cart.push(CartLine { product, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: Some(pick), variant_id: None });
+    cart.push(CartLine { list_price: Default::default(), product, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: Some(pick), variant_id: None });
     cart.len() - 1
 }
 
@@ -668,7 +668,7 @@ mod tests {
         assert_eq!(component_demand(&cart, "fanta"), 2);
         assert_eq!(component_demand(&cart, "burger"), 3);
         // a plain line of the same product counts too
-        cart.push(CartLine { product: product("cola", 8_000), sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None, variant_id: None });
+        cart.push(CartLine { list_price: Default::default(), product: product("cola", 8_000), sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None, variant_id: None });
         assert_eq!(component_demand(&cart, "cola"), 7);
         // a deactivated component refuses the add (checkout would refuse the sale)
         let mut gone = product("cola", 8_000);

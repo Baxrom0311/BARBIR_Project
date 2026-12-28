@@ -26,6 +26,8 @@ export struct CafeDeliveryRow {
 export global CafeDelivery {
     // Kassa (kafe + "Buyurtma turi" + "Yetkazib berish")
     in-out property <bool> enabled: false;
+    // Do'kon rejimi (qurilish va h.k.): kassa ekranida "Yetkazish" tugmasi (kafeda buyurtma turi segmenti bor).
+    in-out property <bool> shop-mode: false;
     in-out property <bool> attached: false;     // faol chekka manzil biriktirilgan
     in-out property <string> chip-text: "";     // "90 123 45 67 · Chilonzor 9"
     in-out property <string> fee-text: "";      // "+10 000 so'm" ("" = narxsiz)

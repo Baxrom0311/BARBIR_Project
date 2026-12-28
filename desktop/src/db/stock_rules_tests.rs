@@ -67,7 +67,7 @@ fn count(db: &Database, sql: &str) -> i64 {
 
 fn sell(db: &Database, pid: &str, qty: i64) -> Result<SaleRecord, DbError> {
     let shift = db.ensure_open_shift("Kassir", 0).expect("shift");
-    db.complete_sale(CheckoutInput { cafe: None, split: None,
+    db.complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None, split: None,
         shift_id: shift.id,
         cashier_name: "Kassir".into(),
         payment_method: PaymentMethod::Card,

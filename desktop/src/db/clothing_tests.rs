@@ -39,7 +39,13 @@ fn item(pid: &str, variant: Option<&str>, qty: i64) -> CheckoutItemInput {
 }
 
 fn sell(db: &Database, shift: &str, items: Vec<CheckoutItemInput>) -> Result<sales::SaleRecord, DbError> {
+    sell_at(db, shift, "", items)
+}
+
+/// A sale rung up at wholesale price list `list` ("" = Chakana).
+fn sell_at(db: &Database, shift: &str, list: &str, items: Vec<CheckoutItemInput>) -> Result<sales::SaleRecord, DbError> {
     db.complete_sale(CheckoutInput {
+        price_list_id: list.into(),
         split: None,
         shift_id: shift.into(),
         cashier_name: "Dilnoza".into(),
@@ -327,4 +333,103 @@ fn seasonal_discount_is_a_line_discount_only_with_the_module_on() {
     assert!(matches!(db.apply_remote_event(&remote("discount_rule_upsert", bad), "me").unwrap(), RemoteOutcome::Malformed(_)));
     let last = sell(&db, &shift.id, vec![item(&pid, Some(&m), 1)]).unwrap();
     assert_eq!(last.total_uzs, 108_000);
+}
+
+/// Clothing + wholesale together (integration rule, docs/design/business-types.md "Narx qoidasi"): the variant's own
+/// price is the base, a price list price / tier for the PRODUCT wins over it for every variant (tiers count all
+/// variants together), the seasonal discount comes off the result; refunds and exchanges keep the list snapshot.
+#[test]
+fn variant_price_is_the_base_a_price_list_wins_and_the_seasonal_discount_comes_off_last() {
+    use crate::wholesale::PriceTier;
+    let db = Database::open_in_memory().unwrap();
+    crate::modules::BusinessModules {
+        business_type: "clothing".into(),
+        modules: [("wholesale".to_string(), true)].into_iter().collect(),
+        ..Default::default()
+    }
+    .save(&db)
+    .unwrap();
+    let shift = db.ensure_open_shift("Dilnoza", 0).unwrap();
+    let (pid, m, l) = stocked(&db); // M 5, L 3
+    db.update_variant(&m, "", Some(130_000), true).unwrap();
+
+    // Chakana: M at its own price, L at the product price
+    let retail = sell_at(&db, &shift.id, "", vec![item(&pid, Some(&m), 1), item(&pid, Some(&l), 1)]).unwrap();
+    assert_eq!((retail.items[0].unit_price, retail.items[1].unit_price), (130_000, 120_000));
+    assert!(retail.price_list_id.is_empty());
+
+    // a list price of the product wins over both variants
+    let ulgurji = db.save_price_list(None, "Ulgurji").unwrap();
+    db.set_product_price(&pid, &ulgurji.id, Some(100_000), &[]).unwrap();
+    let whole = sell_at(&db, &shift.id, &ulgurji.id, vec![item(&pid, Some(&m), 1), item(&pid, Some(&l), 1)]).unwrap();
+    assert_eq!((whole.items[0].unit_price, whole.items[1].unit_price), (100_000, 100_000));
+    assert_eq!((whole.price_list_id.as_str(), whole.price_list_name.as_str()), (ulgurji.id.as_str(), "Ulgurji"));
+    assert_eq!(whole.items[0].extra.variant_label, "M · Qora");
+
+    // a tier counts every variant of the product: 1 M + 1 L = 2 dona reach "from 2"
+    db.set_product_price(&pid, &ulgurji.id, Some(100_000), &[PriceTier { min_qty: 2, price: 90_000 }]).unwrap();
+    let tier = sell_at(&db, &shift.id, &ulgurji.id, vec![item(&pid, Some(&m), 1), item(&pid, Some(&l), 1)]).unwrap();
+    assert_eq!(tier.total_uzs, 2 * 90_000);
+    assert_eq!((variant_stock(&db, &m), variant_stock(&db, &l)), (2, 0));
+
+    // the seasonal discount comes off the list price
+    let today = discounts::today_tashkent();
+    db.save_discount_rule(&DiscountRule {
+        id: String::new(),
+        name: "Yozgi".into(),
+        percent: 20,
+        starts_on: today.clone(),
+        ends_on: today,
+        scope: "all".into(),
+        categories: Vec::new(),
+        product_ids: Vec::new(),
+        is_active: true,
+        created_at: String::new(),
+        updated_at: String::new(),
+    })
+    .unwrap();
+    let disc = sell_at(&db, &shift.id, &ulgurji.id, vec![item(&pid, Some(&m), 1)]).unwrap();
+    assert_eq!((disc.items[0].unit_price, disc.items[0].extra.discount_uzs, disc.total_uzs), (100_000, 20_000, 80_000));
+
+    // exchange: the refund half keeps the list snapshot, the new goods are priced at the same list
+    let res = db
+        .complete_exchange(ExchangeInput {
+            original_sale_id: disc.id.clone(),
+            return_item_ids: vec![disc.items[0].id.clone()],
+            new_items: vec![item(&pid, Some(&m), 1)],
+            shift_id: shift.id.clone(),
+            cashier_name: "Dilnoza".into(),
+            pay_by_card: false,
+            approved_by: Some("Egasi".into()),
+            allow_oversell: false,
+        })
+        .unwrap();
+    assert_eq!((res.refund.total_uzs, res.sale.total_uzs, res.difference), (-80_000, 80_000, 0));
+    assert_eq!(res.refund.price_list_name, "Ulgurji");
+    assert_eq!(res.sale.price_list_id, ulgurji.id);
+
+    // a full refund keeps it too (stored, synced and reprinted)
+    let refund = db.refund_sale(&whole.id, "Dilnoza").unwrap();
+    assert_eq!((refund.total_uzs, refund.price_list_name.as_str()), (-200_000, "Ulgurji"));
+    let stored = db.get_sale_with_items(&refund.id).unwrap().unwrap();
+    assert_eq!(stored.price_list_name, "Ulgurji");
+    let payload = outbox(&db, "sale").into_iter().find(|p| p["id"] == serde_json::json!(refund.id)).unwrap();
+    assert_eq!(payload["price_list_name"], "Ulgurji");
+
+    // the list is deleted: an exchange of a list receipt falls back to Chakana instead of failing
+    db.delete_price_list(&ulgurji.id).unwrap();
+    let back = db
+        .complete_exchange(ExchangeInput {
+            original_sale_id: res.sale.id.clone(),
+            return_item_ids: vec![res.sale.items[0].id.clone()],
+            new_items: vec![item(&pid, Some(&m), 1)],
+            shift_id: shift.id.clone(),
+            cashier_name: "Dilnoza".into(),
+            pay_by_card: true,
+            approved_by: Some("Egasi".into()),
+            allow_oversell: false,
+        })
+        .unwrap();
+    assert!(back.sale.price_list_id.is_empty());
+    assert_eq!(back.sale.total_uzs, 130_000 - 26_000, "M at its own price minus 20%");
 }

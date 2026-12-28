@@ -164,7 +164,15 @@ pub(crate) fn populate_receipt_preview(ui: &MainWindow, store_name: &str, store_
     ui.set_receipt_date(date_clean.into());
     ui.set_receipt_cashier(sale.cashier_name.clone().into());
     ui.set_receipt_payment(sale.payment_summary().into());
-    ui.set_receipt_customer(sale.customer_name.clone().into());
+    // Ulgurji narx ro'yxati chekda mijoz qatorida ko'rinadi ("Karim · Narx: Ulgurji").
+    ui.set_receipt_customer(
+        match (sale.customer_name.is_empty(), sale.price_list_name.is_empty()) {
+            (_, true) => sale.customer_name.clone(),
+            (true, false) => format!("Narx: {}", sale.price_list_name),
+            (false, false) => format!("{} · Narx: {}", sale.customer_name, sale.price_list_name),
+        }
+        .into(),
+    );
     ui.set_receipt_lines(ModelRc::new(VecModel::from(lines)));
     ui.set_receipt_subtotal(format!("{} so'm", format_uzs(sale.subtotal_uzs)).into());
     ui.set_receipt_discount(

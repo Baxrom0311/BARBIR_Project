@@ -1,0 +1,618 @@
+// Ulgurji narx ro'yxatlari (modul `wholesale`): kassadagi "Narx turi" tanlash oynasi va Ombordagi boshqaruv oynasi
+// (ro'yxatlar, tovar narxlari va miqdor narxlari, mijozlarga ro'yxat biriktirish).
+// Rust: `callbacks/wholesale.rs`, DB va qoidalar: `wholesale.rs`. Modul o'chiq bo'lsa `enabled = false`: hech narsa
+// ko'rinmaydi (oziq-ovqat do'konida doim).
+import { Theme, KeyboardCtl } from "theme.slint";
+import { Icon } from "components/icons.slint";
+
+export struct WsListRow {
+    id: string,          // "" = Chakana
+    name: string,
+    detail: string,      // "12 ta tovar"
+    selected: bool,
+}
+
+export struct WsCustomerRow {
+    id: string,
+    name: string,
+    phone: string,
+    list-id: string,
+    list-name: string,   // "Chakana" / "Ulgurji"
+}
+
+export struct WsPriceRow {
+    product-id: string,
+    name: string,
+    detail: string,      // shtrix-kod · birlik
+    retail-text: string, // "60 000 so'm"
+    price-text: string,  // ro'yxat narxi ("—" = chakana)
+    tiers-text: string,  // "50+ dona: 52 000"
+    has-own: bool,
+}
+
+export global Wholesale {
+    in-out property <bool> enabled: false;
+
+    // ---- kassa: faol chekning narx turi
+    in-out property <string> chip-text: "Chakana";
+    in-out property <bool> chip-active: false;      // ro'yxat yoki mijoz tanlangan
+    in-out property <string> banner-text: "";       // savat ustidagi ko'rsatkich
+    in-out property <bool> picker-open: false;
+    in-out property <[WsListRow]> lists: [];
+    in-out property <[WsCustomerRow]> customers: [];
+    in-out property <string> customer-query: "";
+    callback open-picker();
+    callback close-picker();
+    callback pick-list(string);
+    callback pick-customer(string);
+    callback search-customers(string);
+
+    // ---- Ombor: boshqaruv oynasi
+    in-out property <bool> admin-open: false;
+    in-out property <int> admin-tab: 0;             // 0 Ro'yxatlar, 1 Narxlar, 2 Mijozlar
+    in-out property <string> selected-list-id: "";  // "" = Chakana (faqat miqdor narxlari)
+    in-out property <string> selected-list-name: "Chakana";
+    in-out property <[WsListRow]> admin-lists: [];
+    in-out property <string> list-name: "";
+    in-out property <string> admin-status: "";
+    in-out property <bool> admin-error: false;
+    callback open-admin();
+    callback close-admin();
+    callback select-list(string);
+    callback add-list();
+    callback rename-list();
+    callback delete-list(string);
+    // narxlar
+    in-out property <string> product-query: "";
+    in-out property <[WsPriceRow]> price-rows: [];
+    callback search-products(string);
+    callback edit-price(string);
+    // narx tahrirlash
+    in-out property <bool> editor-open: false;
+    in-out property <string> editor-title: "";
+    in-out property <string> editor-hint: "";       // "Chakana: 60 000 so'm · birlik: dona"
+    in-out property <bool> editor-retail: false;    // Chakana: narx maydoni yo'q (faqat miqdor narxlari)
+    in-out property <string> editor-unit: "dona";
+    in-out property <string> editor-price: "";
+    in-out property <string> tier1-qty: "";
+    in-out property <string> tier1-price: "";
+    in-out property <string> tier2-qty: "";
+    in-out property <string> tier2-price: "";
+    in-out property <string> tier3-qty: "";
+    in-out property <string> tier3-price: "";
+    in-out property <string> editor-error: "";
+    callback save-price();
+    callback clear-price();
+    callback close-editor();
+    // mijozlar
+    in-out property <string> admin-customer-query: "";
+    in-out property <[WsCustomerRow]> admin-customers: [];
+    in-out property <string> new-customer-name: "";
+    in-out property <string> new-customer-phone: "";
+    callback search-admin-customers(string);
+    callback assign-customer(string);               // tanlangan ro'yxatni biriktirish
+    callback unassign-customer(string);             // Chakana
+    callback add-customer();
+}
+
+component WButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> font-px: 14px;
+    callback clicked();
+    height: 48px;
+    border-radius: 12px;
+    background: !root.enabled ? Theme.k-off-bg : (root.primary ? Theme.ombor-accent : (root.danger ? #DC2626 : Theme.k-key-bg));
+    border-width: root.primary || root.danger ? 0px : 1.5px;
+    border-color: Theme.k-border;
+    opacity: root.enabled ? 1.0 : 0.6;
+    TouchArea { mouse-cursor: pointer; enabled: root.enabled; clicked => { root.clicked(); } }
+    Text {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text: root.label;
+        font-size: root.font-px;
+        font-weight: 800;
+        color: !root.enabled ? Theme.k-muted : (root.primary || root.danger ? #FFFFFF : Theme.k-text);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Ekran klaviaturasi bilan matn maydoni. numeric: raqamli klaviatura so'raladi.
+component WField inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> numeric: false;
+    in-out property <string> value;
+    callback request-keyboard(bool);
+    callback edited(string);
+    height: 48px;
+    border-radius: 12px;
+    background: Theme.k-field-bg;
+    border-width: 1.5px;
+    border-color: ti.has-focus ? Theme.ombor-accent : Theme.k-border;
+    TouchArea { clicked => { ti.focus(); root.request-keyboard(root.numeric); } }
+    if root.value == "": Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.placeholder;
+        font-size: 14px;
+        color: Theme.k-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ti := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text <=> root.value;
+        font-size: 15px;
+        color: Theme.k-text;
+        vertical-alignment: center;
+        single-line: true;
+        changed text => {
+            if (self.has-focus) { KeyboardCtl.field-value = self.text; }
+            root.edited(self.text);
+        }
+        changed has-focus => { if (self.has-focus) { KeyboardCtl.field-label = root.label; KeyboardCtl.field-value = self.text; KeyboardCtl.field-secret = false; } }
+    }
+}
+
+component CloseButton inherits Rectangle {
+    callback clicked();
+    width: 48px;
+    height: 48px;
+    border-radius: 24px;
+    background: Theme.k-field-bg;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Icon { name: "close"; size: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; icon-color: Theme.k-text; }
+}
+
+component ListChip inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> selected;
+    callback clicked();
+    height: 56px;
+    border-radius: 12px;
+    background: root.selected ? Theme.ombor-accent : Theme.k-key-bg;
+    border-width: root.selected ? 0px : 1.5px;
+    border-color: Theme.k-border;
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        Text { text: root.label; font-size: 15px; font-weight: 800; color: root.selected ? #FFFFFF : Theme.k-text; horizontal-alignment: center; overflow: elide; }
+        if root.detail != "": Text { text: root.detail; font-size: 11px; color: root.selected ? #FFEDD5 : Theme.k-muted; horizontal-alignment: center; overflow: elide; }
+    }
+}
+
+// Kassa: faol chekning narx turi — ro'yxat (Chakana / Ulgurji / Usta ...) yoki ro'yxat biriktirilgan mijoz.
+export component WholesalePicker inherits Rectangle {
+    in property <bool> keyboard-open: false;
+    callback request-keyboard(bool);
+    background: #131B268C;
+    TouchArea { clicked => { Wholesale.close-picker(); } }
+
+    Rectangle {
+        width: Math.min(820px, parent.width - 24px);
+        height: Math.min(560px, parent.height - 16px);
+        x: (parent.width - self.width) / 2;
+        y: root.keyboard-open ? 8px : (parent.height - self.height) / 2;
+        border-radius: 20px;
+        background: Theme.k-key-bg;
+        drop-shadow-blur: 50px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #00000059;
+        clip: true;
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "Narx turi"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                    Text { text: "Chek shu ro'yxat narxlarida hisoblanadi (miqdor narxlari ham)"; font-size: 13px; color: Theme.k-muted; overflow: elide; }
+                }
+                CloseButton { clicked => { Wholesale.close-picker(); } }
+            }
+            HorizontalLayout {
+                height: 56px;
+                spacing: 8px;
+                for l in Wholesale.lists: ListChip {
+                    label: l.name;
+                    detail: l.detail;
+                    selected: l.selected;
+                    clicked => { Wholesale.pick-list(l.id); }
+                }
+            }
+            Text { text: "Mijoz bo'yicha"; font-size: 13px; font-weight: 700; color: Theme.k-muted; }
+            WField {
+                label: "Mijoz";
+                placeholder: "Mijoz ismi yoki telefoni";
+                value <=> Wholesale.customer-query;
+                request-keyboard(n) => { root.request-keyboard(n); }
+                edited(t) => { Wholesale.search-customers(t); }
+            }
+            if Wholesale.customers.length == 0: Rectangle {
+                vertical-stretch: 1;
+                Text { text: "Mijoz topilmadi"; font-size: 14px; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if Wholesale.customers.length > 0: Flickable {
+                vertical-stretch: 1;
+                viewport-height: Wholesale.customers.length * 56px;
+                VerticalLayout {
+                    alignment: start;
+                    for c in Wholesale.customers: Rectangle {
+                        height: 56px;
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        TouchArea { mouse-cursor: pointer; clicked => { Wholesale.pick-customer(c.id); } }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: c.name; font-size: 15px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                Text { text: c.phone; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                            }
+                            Rectangle {
+                                width: 140px;
+                                height: 32px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 16px;
+                                background: c.list-id != "" ? Theme.ombor-accent-soft : Theme.k-field-bg;
+                                Text { text: c.list-name; font-size: 13px; font-weight: 800; color: c.list-id != "" ? Theme.ombor-accent : Theme.k-text2; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Ombor: narx ro'yxatlari, tovar narxlari / miqdor narxlari va mijozlar.
+export component WholesaleAdmin inherits Rectangle {
+    in property <bool> keyboard-open: false;
+    callback request-keyboard(bool);
+    background: #131B268C;
+    TouchArea { }
+
+    Rectangle {
+        x: 12px;
+        y: 8px;
+        width: parent.width - 24px;
+        height: parent.height - 16px;
+        border-radius: 16px;
+        background: Theme.k-key-bg;
+        border-width: 1.5px;
+        border-color: Theme.k-border;
+        clip: true;
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            HorizontalLayout {
+                height: 52px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "Narx ro'yxatlari"; font-size: 19px; font-weight: 800; color: Theme.k-text; }
+                    Text {
+                        text: Wholesale.admin-status != "" ? Wholesale.admin-status : "Tanlangan: " + Wholesale.selected-list-name;
+                        font-size: 12px;
+                        font-weight: Wholesale.admin-status != "" ? 700 : 400;
+                        color: Wholesale.admin-error ? Theme.danger : Theme.k-muted;
+                        overflow: elide;
+                    }
+                }
+                for tab[ti] in ["Ro'yxatlar", "Narxlar", "Mijozlar"]: Rectangle {
+                    width: 120px;
+                    height: 44px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 22px;
+                    background: Wholesale.admin-tab == ti ? Theme.ombor-accent : Theme.k-field-bg;
+                    TouchArea { mouse-cursor: pointer; clicked => { Wholesale.admin-tab = ti; } }
+                    Text { text: tab; font-size: 14px; font-weight: 800; color: Wholesale.admin-tab == ti ? #FFFFFF : Theme.k-text; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                CloseButton { y: (parent.height - self.height) / 2; clicked => { Wholesale.close-admin(); } }
+            }
+
+            // ro'yxat tanlash (hamma tablarda): Chakana + nomli ro'yxatlar
+            HorizontalLayout {
+                height: 56px;
+                spacing: 8px;
+                for l in Wholesale.admin-lists: ListChip {
+                    label: l.name;
+                    detail: l.detail;
+                    selected: l.selected;
+                    clicked => { Wholesale.select-list(l.id); }
+                }
+            }
+
+            // ---- Ro'yxatlar
+            if Wholesale.admin-tab == 0: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 10px;
+                Text {
+                    text: "Chakana — asosiy narx (tovar kartochkasidagi sotuv narxi). Ulgurji, Usta kabi ro'yxatlarda tovarga o'z narxi va miqdor narxlari beriladi; narx berilmagan tovar chakana narxda sotiladi.";
+                    font-size: 13px;
+                    color: Theme.k-text2;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    WField {
+                        horizontal-stretch: 1;
+                        label: "Ro'yxat nomi";
+                        placeholder: "Yangi ro'yxat nomi (masalan, Ulgurji)";
+                        value <=> Wholesale.list-name;
+                        request-keyboard(n) => { root.request-keyboard(n); }
+                    }
+                    WButton { width: 150px; label: "Qo'shish"; primary: true; enabled: Wholesale.list-name != ""; clicked => { Wholesale.add-list(); } }
+                    WButton { width: 170px; label: "Nomini o'zgartirish"; enabled: Wholesale.list-name != "" && Wholesale.selected-list-id != ""; clicked => { Wholesale.rename-list(); } }
+                }
+                if Wholesale.selected-list-id != "": HorizontalLayout {
+                    alignment: start;
+                    WButton { width: 260px; label: "«" + Wholesale.selected-list-name + "» ni o'chirish"; danger: true; clicked => { Wholesale.delete-list(Wholesale.selected-list-id); } }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            // ---- Narxlar
+            if Wholesale.admin-tab == 1: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+                WField {
+                    label: "Tovar";
+                    placeholder: "Tovar nomi, SKU yoki shtrix-kod";
+                    value <=> Wholesale.product-query;
+                    request-keyboard(n) => { root.request-keyboard(n); }
+                    edited(t) => { Wholesale.search-products(t); }
+                }
+                Rectangle {
+                    height: 30px;
+                    background: Theme.k-field-bg;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text { text: "TOVAR"; horizontal-stretch: 1; font-size: 11px; font-weight: 700; color: Theme.k-muted; vertical-alignment: center; }
+                        Text { text: "CHAKANA"; width: 110px; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { text: Wholesale.selected-list-id == "" ? "" : "RO'YXAT NARXI"; width: 120px; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { text: "MIQDOR NARXI"; width: 220px; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+                }
+                if Wholesale.price-rows.length == 0: Rectangle {
+                    vertical-stretch: 1;
+                    Text { text: "Tovar topilmadi"; font-size: 14px; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                if Wholesale.price-rows.length > 0: Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: Wholesale.price-rows.length * 56px;
+                    VerticalLayout {
+                        alignment: start;
+                        for r in Wholesale.price-rows: Rectangle {
+                            height: 56px;
+                            background: r.has-own ? Theme.ombor-accent-soft : transparent;
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                            TouchArea { mouse-cursor: pointer; clicked => { Wholesale.edit-price(r.product-id); } }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 6px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
+                                    Text { text: r.name; font-size: 15px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                    Text { text: r.detail; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                                }
+                                Text { width: 110px; text: r.retail-text; font-size: 14px; color: Theme.k-text2; horizontal-alignment: right; vertical-alignment: center; }
+                                Text { width: 120px; text: r.price-text; font-size: 14px; font-weight: 800; color: Theme.k-text; horizontal-alignment: right; vertical-alignment: center; }
+                                Text { width: 220px; text: r.tiers-text; font-size: 12px; color: Theme.k-text2; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Mijozlar
+            if Wholesale.admin-tab == 2: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    WField {
+                        horizontal-stretch: 2;
+                        label: "Yangi mijoz";
+                        placeholder: "Yangi mijoz ismi";
+                        value <=> Wholesale.new-customer-name;
+                        request-keyboard(n) => { root.request-keyboard(n); }
+                    }
+                    WField {
+                        horizontal-stretch: 1;
+                        label: "Telefon";
+                        placeholder: "Telefon (ixtiyoriy)";
+                        numeric: true;
+                        value <=> Wholesale.new-customer-phone;
+                        request-keyboard(n) => { root.request-keyboard(n); }
+                    }
+                    WButton { width: 170px; label: "Mijoz qo'shish"; primary: true; enabled: Wholesale.new-customer-name != ""; clicked => { Wholesale.add-customer(); } }
+                }
+                WField {
+                    label: "Qidirish";
+                    placeholder: "Mijoz ismi yoki telefoni";
+                    value <=> Wholesale.admin-customer-query;
+                    request-keyboard(n) => { root.request-keyboard(n); }
+                    edited(t) => { Wholesale.search-admin-customers(t); }
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    viewport-height: Wholesale.admin-customers.length * 60px;
+                    VerticalLayout {
+                        alignment: start;
+                        for c in Wholesale.admin-customers: Rectangle {
+                            height: 60px;
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 6px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
+                                    Text { text: c.name; font-size: 15px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                                    Text { text: c.phone != "" ? c.phone + " · " + c.list-name : c.list-name; font-size: 12px; color: c.list-id != "" ? Theme.ombor-accent : Theme.k-muted; overflow: elide; }
+                                }
+                                WButton {
+                                    width: 210px;
+                                    y: (parent.height - self.height) / 2;
+                                    label: Wholesale.selected-list-id == "" ? "Avval ro'yxatni tanlang" : "«" + Wholesale.selected-list-name + "» berish";
+                                    primary: true;
+                                    enabled: Wholesale.selected-list-id != "" && c.list-id != Wholesale.selected-list-id;
+                                    font-px: 13px;
+                                    clicked => { Wholesale.assign-customer(c.id); }
+                                }
+                                WButton {
+                                    width: 110px;
+                                    y: (parent.height - self.height) / 2;
+                                    label: "Chakana";
+                                    enabled: c.list-id != "";
+                                    font-px: 13px;
+                                    clicked => { Wholesale.unassign-customer(c.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // narx tahrirlash oynasi
+        if Wholesale.editor-open: Rectangle {
+            background: #131B268C;
+            TouchArea { clicked => { Wholesale.close-editor(); } }
+            Rectangle {
+                width: Math.min(640px, parent.width - 24px);
+                height: Math.min(470px, parent.height - 16px);
+                x: (parent.width - self.width) / 2;
+                y: root.keyboard-open ? 8px : (parent.height - self.height) / 2;
+                border-radius: 20px;
+                background: Theme.k-key-bg;
+                drop-shadow-blur: 50px;
+                drop-shadow-color: #00000059;
+                TouchArea { }
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: Wholesale.editor-title; font-size: 18px; font-weight: 800; color: Theme.k-text; overflow: elide; }
+                            Text { text: Wholesale.editor-hint; font-size: 12px; color: Theme.k-muted; overflow: elide; }
+                        }
+                        CloseButton { clicked => { Wholesale.close-editor(); } }
+                    }
+                    if !Wholesale.editor-retail: HorizontalLayout {
+                        spacing: 8px;
+                        Text { width: 170px; text: Wholesale.selected-list-name + " narxi (1 " + Wholesale.editor-unit + ")"; font-size: 13px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; wrap: word-wrap; }
+                        WField {
+                            horizontal-stretch: 1;
+                            label: "Narx";
+                            placeholder: "Bo'sh = chakana narx";
+                            numeric: true;
+                            value <=> Wholesale.editor-price;
+                            request-keyboard(n) => { root.request-keyboard(n); }
+                        }
+                    }
+                    Text { text: "Miqdor narxlari: shu miqdordan boshlab 1 " + Wholesale.editor-unit + " narxi (chekdagi jami miqdor bo'yicha)"; font-size: 12px; color: Theme.k-muted; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { width: 70px; text: "1-pog'ona"; font-size: 13px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
+                        WField {
+                            horizontal-stretch: 1;
+                            label: "Miqdor (" + Wholesale.editor-unit + ")";
+                            placeholder: "Dan (" + Wholesale.editor-unit + ")";
+                            numeric: true;
+                            value <=> Wholesale.tier1-qty;
+                            request-keyboard(n) => { root.request-keyboard(n); }
+                        }
+                        WField {
+                            horizontal-stretch: 1;
+                            label: "Narx";
+                            placeholder: "Narx (so'm)";
+                            numeric: true;
+                            value <=> Wholesale.tier1-price;
+                            request-keyboard(n) => { root.request-keyboard(n); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { width: 70px; text: "2-pog'ona"; font-size: 13px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
+                        WField {
+                            horizontal-stretch: 1;
+                            label: "Miqdor (" + Wholesale.editor-unit + ")";
+                            placeholder: "Dan (" + Wholesale.editor-unit + ")";
+                            numeric: true;
+                            value <=> Wholesale.tier2-qty;
+                            request-keyboard(n) => { root.request-keyboard(n); }
+                        }
+                        WField {
+                            horizontal-stretch: 1;
+                            label: "Narx";
+                            placeholder: "Narx (so'm)";
+                            numeric: true;
+                            value <=> Wholesale.tier2-price;
+                            request-keyboard(n) => { root.request-keyboard(n); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { width: 70px; text: "3-pog'ona"; font-size: 13px; font-weight: 700; color: Theme.k-text2; vertical-alignment: center; }
+                        WField {
+                            horizontal-stretch: 1;
+                            label: "Miqdor (" + Wholesale.editor-unit + ")";
+                            placeholder: "Dan (" + Wholesale.editor-unit + ")";
+                            numeric: true;
+                            value <=> Wholesale.tier3-qty;
+                            request-keyboard(n) => { root.request-keyboard(n); }
+                        }
+                        WField {
+                            horizontal-stretch: 1;
+                            label: "Narx";
+                            placeholder: "Narx (so'm)";
+                            numeric: true;
+                            value <=> Wholesale.tier3-price;
+                            request-keyboard(n) => { root.request-keyboard(n); }
+                        }
+                    }
+                    Text { text: Wholesale.editor-error; font-size: 12px; font-weight: 700; color: Theme.danger; wrap: word-wrap; }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        WButton { horizontal-stretch: 1; label: "Tozalash"; clicked => { Wholesale.clear-price(); } }
+                        WButton { horizontal-stretch: 2; label: "Saqlash"; primary: true; clicked => { Wholesale.save-price(); } }
+                    }
+                }
+            }
+        }
+    }
+}

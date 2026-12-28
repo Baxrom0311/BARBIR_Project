@@ -323,6 +323,7 @@ pub(crate) fn add_variant_to_cart(
             note: String::new(),
             combo: None,
             variant_id: Some(variant.id.clone()),
+            list_price: Default::default(),
         });
         state.last_scanned_idx = Some(cart.len().saturating_sub(1));
     }
@@ -401,7 +402,7 @@ pub(crate) fn add_matched_product_to_cart(
         }
     }
 
-    cart.push(CartLine {
+    cart.push(CartLine { list_price: Default::default(),
         product: scan_match.product,
         sold_as_pack,
         qty: 1,
@@ -515,9 +516,9 @@ pub(crate) fn push_dish_group(cart: &mut Vec<CartLine>, dish: Product, options: 
         }
     }
     let idx = cart.len();
-    cart.push(CartLine { product: dish, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None });
+    cart.push(CartLine { list_price: Default::default(), product: dish, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None });
     for product in options {
-        cart.push(CartLine { product, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None });
+        cart.push(CartLine { list_price: Default::default(), product, sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None });
     }
     idx
 }
@@ -587,7 +588,7 @@ pub(crate) fn apply_weight_checked(
             Ok(i)
         }
         None => {
-            cart.push(CartLine { product: live.clone(), sold_as_pack: false, qty: grams, marking_code: None, note: String::new(), combo: None, variant_id: None });
+            cart.push(CartLine { list_price: Default::default(), product: live.clone(), sold_as_pack: false, qty: grams, marking_code: None, note: String::new(), combo: None, variant_id: None });
             Ok(cart.len() - 1)
         }
     }
@@ -806,7 +807,7 @@ mod tests {
     }
 
     fn piece(p: &Product) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None }
+        CartLine { list_price: Default::default(), product: p.clone(), sold_as_pack: false, qty: 1, marking_code: None, note: String::new(), combo: None, variant_id: None }
     }
 
     #[test]
@@ -894,7 +895,7 @@ mod tests {
         apply_weight(&mut cart, &new_line("a"), &apple, 1_250).expect("add");
         assert_eq!((cart[0].qty, cart[0].base_qty(), cart[0].unit_price(), cart[0].line_total()), (1_250, 1_250, 12_000, 15_000));
         let water = product("w", false, 10, 3_000);
-        cart.push(CartLine { product: water, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None, variant_id: None });
+        cart.push(CartLine { list_price: Default::default(), product: water, sold_as_pack: false, qty: 3, marking_code: None, note: String::new(), combo: None, variant_id: None });
         assert_eq!(cart[1].line_total(), 9_000);
         let subtotal: i64 = cart.iter().map(CartLine::line_total).sum();
         assert_eq!(subtotal, 24_000);
@@ -983,7 +984,7 @@ mod drift_tests {
     }
 
     fn line(p: &Product, qty: i64) -> CartLine {
-        CartLine { product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None, variant_id: None }
+        CartLine { list_price: Default::default(), product: p.clone(), sold_as_pack: false, qty, marking_code: None, note: String::new(), combo: None, variant_id: None }
     }
 
     fn set(db: &Database, sql: &str, id: &str, v: i64) {

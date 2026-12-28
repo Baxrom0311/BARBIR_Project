@@ -53,7 +53,7 @@ fn meta(order_type: &str, d: Option<DeliveryInfo>) -> Option<CafeOrderMeta> {
 
 fn sell(db: &Database, pid: &str, split: Option<PaymentSplit>, cafe: Option<CafeOrderMeta>) -> Result<SaleRecord, DbError> {
     let shift = db.ensure_open_shift("Ali", 0).expect("shift");
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { price_list_id: String::new(),
         split,
         shift_id: shift.id,
         cashier_name: "Ali".into(),
@@ -748,4 +748,54 @@ fn shop_sales_are_not_mirrored() {
     replay(&a, &b, 1);
     assert!(b.delivery_rows(50).unwrap().is_empty());
     assert!(status_events(&a).is_empty());
+}
+
+#[test]
+fn building_shop_delivers_without_cafe_mode() {
+    let db = Database::open_in_memory().unwrap();
+    let pid = product(&db, 25_000);
+    // never configured / grocery: the opt-in module is off, a delivery meta is refused
+    let err = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "paid")))).unwrap_err();
+    assert!(err.to_string().contains("moduli o'chiq"), "{err}");
+    assert!(!shop_module_on(&db));
+    crate::modules::BusinessModules { business_type: "grocery".into(), ..Default::default() }.save(&db).unwrap();
+    assert!(!shop_module_on(&db));
+    // building: delivery is in the default set, in shop mode (no cafe features at all)
+    crate::modules::BusinessModules { business_type: "building".into(), ..Default::default() }.save(&db).unwrap();
+    assert!(shop_module_on(&db));
+    let sale = sell(&db, &pid, None, meta("delivery", Some(info(15_000, "cod")))).unwrap();
+    assert_eq!(sale.total_uzs, 65_000, "fee on top");
+    let d = sale.cafe.as_ref().and_then(|o| o.delivery.clone()).expect("delivery stored");
+    assert_eq!(d.phone, PHONE);
+    assert_eq!(status_of(&db, &sale.id).0, ST_COOKING);
+    db.delivery_add_courier("Jasur").unwrap();
+    db.delivery_set_status(&sale.id, ST_ON_WAY, "Jasur").unwrap();
+    db.delivery_set_status(&sale.id, ST_DELIVERED, "").unwrap();
+    assert_eq!(status_of(&db, &sale.id).0, ST_DELIVERED);
+    assert_eq!(sale_payload(&db, &sale.id)["cafe"]["delivery"]["payment"], "cod");
+    assert_eq!(shop_status_label(ST_COOKING), "Yig'ilmoqda");
+    assert_eq!(shop_status_label(ST_ON_WAY), status_label(ST_ON_WAY));
+    // the owner switches it off: refused again, existing rows stay
+    crate::modules::BusinessModules {
+        business_type: "building".into(),
+        modules: [("delivery".to_string(), false)].into_iter().collect(),
+        ..Default::default()
+    }
+    .save(&db)
+    .unwrap();
+    assert!(!shop_module_on(&db));
+    assert!(sell(&db, &pid, None, meta("delivery", Some(info(0, "paid")))).is_err());
+    assert_eq!(status_of(&db, &sale.id).0, ST_DELIVERED);
+}
+
+#[test]
+fn cafe_delivery_ignores_the_business_profile() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, false);
+    // a building-type module profile cannot switch delivery on while the kassa runs cafe mode
+    crate::modules::BusinessModules { business_type: "building".into(), ..Default::default() }.save(&db).unwrap();
+    let pid = product(&db, 25_000);
+    let err = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "paid")))).unwrap_err();
+    assert!(err.to_string().contains("moduli o'chiq"), "{err}");
+    assert!(!shop_module_on(&db));
 }

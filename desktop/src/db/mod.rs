@@ -151,6 +151,7 @@ impl Database {
         crate::cafe::schema::migrate(conn)?;
         // Clothing modules: product variants, seasonal discount rules, exchange links.
         variants::migrate(conn)?;
+        crate::wholesale::migrate(conn)?;
         Ok(())
     }
 

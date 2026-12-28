@@ -1,6 +1,7 @@
 import { Theme, ProductRow, OrderRow } from "../theme.slint";
 import { Modules } from "../modules.slint";
 import { ClothingState } from "../clothing.slint";
+import { Wholesale } from "../wholesale.slint";
 import { Icon } from "../components/icons.slint";
 
 // O2: product list. Chips (all / low / out / not selling) with a one-line money summary, six columns, "+ Kirim" and "⋯".
@@ -77,6 +78,17 @@ export component OmborScreen inherits Rectangle {
                 border-color: #FDBA74;
                 TouchArea { mouse-cursor: pointer; clicked => { ClothingState.open-discounts(); } }
                 disc-text := Text { text: "% Chegirmalar"; font-size: 13px; font-weight: 700; color: #C2410C; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            // Ulgurji narx ro'yxatlari (modul yoqilgan, egasi)
+            if Modules.wholesale && root.show-cost: Rectangle {
+                width: ws-text.preferred-width + 32px;
+                height: 40px;
+                border-radius: 20px;
+                background: Theme.k-key-bg;
+                border-width: 1.5px;
+                border-color: #C2410C;
+                TouchArea { mouse-cursor: pointer; clicked => { Wholesale.open-admin(); } }
+                ws-text := Text { text: "Narx ro'yxatlari"; font-size: 13px; font-weight: 800; color: #C2410C; horizontal-alignment: center; vertical-alignment: center; }
             }
             if root.show-cost: HorizontalLayout {
                 spacing: 4px;

@@ -371,6 +371,8 @@ impl Database {
             crate::cafe::delivery::refund_tx(&tx, original_sale_id, &now)?;
 
             let pm = refund_pay.dominant();
+            // Wholesale: the refund keeps the price list snapshot of the sale it reverses.
+            let (price_list_id, price_list_name) = crate::wholesale::copy_sale_list_tx(&tx, original_sale_id, &refund_id)?;
 
             let record = SaleRecord {
                 id: refund_id.clone(),
@@ -395,6 +397,8 @@ impl Database {
                 kassa_no,
                 cafe: None,
                 exchange_id: None,
+                price_list_id,
+                price_list_name,
             };
 
             // Only a cafe sale's refund names the sale it reverses (cafe analytics on the server); a shop refund

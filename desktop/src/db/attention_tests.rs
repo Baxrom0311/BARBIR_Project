@@ -23,7 +23,7 @@ fn product(db: &Database, name: &str, barcode: &str, stock: i64, min: i64) -> Pr
 
 fn sell(db: &Database, product_id: &str, qty: i64) {
     let shift = db.ensure_open_shift("Kassir", 0).expect("shift");
-    db.complete_sale(CheckoutInput { cafe: None,
+    db.complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None,
         split: None,
         shift_id: shift.id,
         cashier_name: "Kassir".into(),

@@ -124,6 +124,9 @@ var adminUsersSQL string
 //go:embed migrations/037_billing.sql
 var billingSQL string
 
+//go:embed migrations/039_wholesale.sql
+var wholesaleSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -504,16 +507,16 @@ ON CONFLICT (shop_id, id) DO UPDATE SET
 				id, device_id, receipt_number, shift_id, cashier_name, payment_method,
 				customer_name, subtotal_uzs, discount_uzs, total_uzs, paid_uzs,
 				change_uzs, total_cost_uzs, net_profit_uzs, is_refund, created_at, shop_id, kassa_no,
-				cash_uzs, card_uzs, debt_uzs, refund_of_sale_id, exchange_id
+				cash_uzs, card_uzs, debt_uzs, refund_of_sale_id, exchange_id, price_list_id, price_list_name
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
 	COALESCE(NULLIF($18::int, 0), (SELECT kassa_no FROM devices WHERE shop_id = $17 AND device_id = $2), 0),
-	$19, $20, $21, $22, $23)
+	$19, $20, $21, $22, $23, $24, $25)
 ON CONFLICT (shop_id, id) DO NOTHING
 		`, sale.ID, deviceID, sale.ReceiptNumber, sale.ShiftID, sale.CashierName,
 			sale.PaymentMethod, sale.CustomerName, sale.SubtotalUZS, sale.DiscountUZS,
 			sale.TotalUZS, sale.PaidUZS, sale.ChangeUZS, sale.TotalCostUZS,
 			sale.NetProfitUZS, sale.IsRefund, sale.CreatedAt, shop, sale.KassaNo,
-			saleCash, saleCard, saleDebt, sale.RefundOfSaleID, sale.ExchangeID)
+			saleCash, saleCard, saleDebt, sale.RefundOfSaleID, sale.ExchangeID, clipText(sale.PriceListID, 64), clipText(sale.PriceListName, 80))
 		if err != nil {
 			return err
 		}
@@ -982,6 +985,17 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			return reject("malformed payload: %v", err)
 		}
 		won, err := putDiscountRule(ctx, tx, shop, r)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
+	case "price_list_upsert", "product_price_upsert", "customer_price_list":
+		// Wholesale price lists (models/pricelist.go, migration 039): last writer wins per row by updated_at. A stale
+		// row changes nothing and is not relayed.
+		won, err := applyWholesaleEvent(ctx, tx, shop, deviceID, ev)
 		if err != nil {
 			return err
 		}

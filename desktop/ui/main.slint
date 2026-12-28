@@ -87,7 +87,8 @@ import { CafeModifierState, CafeModOptionRow, CafeModGroupRow, CafeModAssignRow,
 import { CafeRecipe, CafeRecipeRow, CafeRecipePick } from "cafe/cafe_recipe_editor.slint";
 import { CafeCombo, CafeComboOptionRow, CafeComboSlotRow, CafeComboEditChoice, CafeComboEditSlot, CafeComboPickRow } from "cafe/cafe_combos.slint";
 import { CafeLoyalty } from "cafe/cafe_loyalty.slint";
-import { CafeDelivery, CafeDeliveryRow } from "cafe/cafe_delivery.slint";
+import { CafeDelivery, CafeDeliveryRow, CafeDeliveryPopup, CafeDeliveryList } from "cafe/cafe_delivery.slint";
+import { Wholesale, WsListRow, WsCustomerRow, WsPriceRow, WholesalePicker, WholesaleAdmin } from "wholesale.slint";
 import { CafeQrMenu, QrTableCard } from "cafe/cafe_qr_menu.slint";
 import { CafeQrCall, QrCallRow, QrCallBanner } from "cafe/cafe_qr_call.slint";
 import { CafeTablesState, CafeTableTile, CafeZoneChip, CafeSplitRow, CafeEqualShare } from "cafe/cafe_tables.slint";
@@ -143,6 +144,7 @@ export { CafeRecipe, CafeRecipeRow, CafeRecipePick }
 export { CafeCombo, CafeComboOptionRow, CafeComboSlotRow, CafeComboEditChoice, CafeComboEditSlot, CafeComboPickRow }
 export { CafeLoyalty }
 export { CafeDelivery, CafeDeliveryRow }
+export { Wholesale, WsListRow, WsCustomerRow, WsPriceRow }
 export { CafeQrMenu, QrTableCard }
 export { CafeQrCall, QrCallRow }
 export { CafeTablesState, CafeTableTile, CafeZoneChip, CafeSplitRow, CafeEqualShare }
@@ -2277,6 +2279,25 @@ export component MainWindow inherits Window {
     if !root.splash-visible && (CafeState.setup-open || (CafeState.first-run && root.is-authenticated && root.is-owner-session)): CafeSetup {
         keyboard-open: root.keyboard-open;
         request-keyboard => { root.keyboard-numeric = false; root.keyboard-open = true; }
+    }
+
+    // Do'kon rejimida yetkazish (qurilish va h.k.): ma'lumot oynasi va "Yetkazmalar" ro'yxati (kafeda menyu ekranida).
+    if !root.splash-visible && CafeDelivery.shop-mode && CafeDelivery.list-open: CafeDeliveryList {
+        keyboard-open: root.keyboard-open;
+        request-keyboard => { root.keyboard-numeric = false; root.keyboard-open = true; }
+    }
+    if !root.splash-visible && CafeDelivery.shop-mode && CafeDelivery.popup-open: CafeDeliveryPopup {
+        keyboard-open: root.keyboard-open;
+        request-keyboard => { root.keyboard-numeric = false; root.keyboard-open = true; }
+    }
+    // Ulgurji narx: kassadagi narx turi tanlash va Ombordagi narx ro'yxatlari oynasi (modul o'chiq: hech qachon).
+    if !root.splash-visible && Wholesale.enabled && Wholesale.picker-open: WholesalePicker {
+        keyboard-open: root.keyboard-open;
+        request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
+    }
+    if !root.splash-visible && Wholesale.enabled && Wholesale.admin-open: WholesaleAdmin {
+        keyboard-open: root.keyboard-open;
+        request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
     }
 
     if root.keyboard-open && !root.splash-visible: TouchKeyboard {

@@ -77,6 +77,26 @@ extension AppControllerAnalytics on AppController {
 
   /// Cafe analytics of the last [days] Tashkent days (today included) from the cloud. An old server (404) gives
   /// `unsupported` and the card stays hidden; a revoked session is handled like everywhere else.
+  /// Wholesale price lists (module `wholesale`) from the cloud, read-only. Old server / Wi-Fi kassa: `unsupported`.
+  Future<PriceListsFetch<PriceLists>> fetchPriceLists() async {
+    final r = await fetchPriceListsRequest(client: _httpClient, baseUrl: _aiBase, token: syncToken, deviceId: deviceId);
+    if (r.sessionRevoked) await handleSessionRevoked();
+    return r;
+  }
+
+  /// Product prices of one list ([kRetailPriceListId] = retail quantity tiers).
+  Future<PriceListsFetch<List<ProductPrice>>> fetchProductPrices(String listId) async {
+    final r = await fetchProductPricesRequest(
+      client: _httpClient,
+      baseUrl: _aiBase,
+      token: syncToken,
+      deviceId: deviceId,
+      listId: listId,
+    );
+    if (r.sessionRevoked) await handleSessionRevoked();
+    return r;
+  }
+
   Future<CafeStatsFetch> fetchCafeStats({int days = 1}) async {
     final (from, to) = cafeStatsRange(days);
     final r = await fetchCafeStatsRequest(

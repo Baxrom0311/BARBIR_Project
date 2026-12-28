@@ -216,6 +216,8 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("PUT /api/v1/shop/features", a.requireAuth(a.handlePutShopFeatures))
 	mux.HandleFunc("GET /api/v1/shop/modules", a.requireAuth(a.handleGetShopModules))
 	mux.HandleFunc("PUT /api/v1/shop/modules", a.requireAuth(a.handlePutShopModules))
+	mux.HandleFunc("GET /api/v1/price-lists", a.requireAuth(a.handleListPriceLists))
+	mux.HandleFunc("GET /api/v1/price-lists/{id}/prices", a.requireAuth(a.handleListProductPrices))
 	mux.HandleFunc("GET /api/v1/cafe/stats", a.requireAuth(a.handleCafeStats))
 	mux.HandleFunc("GET /api/v1/loyalty/{phone}", a.requireAuth(a.handleLoyaltyBalance))
 	mux.HandleFunc("GET /api/v1/cafe/calls", a.requireAuth(a.handleQRCallsList))

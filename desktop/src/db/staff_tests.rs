@@ -33,7 +33,7 @@ fn product(db: &Database) -> String {
 }
 
 fn sell_cash(db: &Database, pid: &str, shift: &Shift, name: &str, qty: i64) -> sales::SaleRecord {
-    db.complete_sale(CheckoutInput { cafe: None,
+    db.complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None,
         split: None,
         shift_id: shift.id.clone(),
         cashier_name: name.into(),
@@ -585,7 +585,7 @@ fn successful_logins_do_not_clear_failed_logins_but_the_owner_pin_does_end_guess
 }
 
 fn sell_with_discount(db: &Database, pid: &str, shift: &Shift, discount: i64) -> Result<sales::SaleRecord, DbError> {
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { price_list_id: String::new(),
         split: None,
         shift_id: shift.id.clone(),
         cashier_name: "Dilnoza".into(),

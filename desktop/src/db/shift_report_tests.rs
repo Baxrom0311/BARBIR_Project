@@ -24,7 +24,7 @@ fn product(db: &Database) -> String {
 }
 
 fn sell(db: &Database, pid: &str, shift_id: &str, qty: i64, split: Option<PaymentSplit>) -> sales::SaleRecord {
-    db.complete_sale(CheckoutInput { cafe: None,
+    db.complete_sale(CheckoutInput { price_list_id: String::new(), cafe: None,
         split,
         shift_id: shift_id.into(),
         cashier_name: "Dilnoza".into(),
@@ -170,7 +170,7 @@ fn nasiya_cash_without_a_shift_never_lands_in_a_drawer() {
     let d = db.create_staff("Dilnoza", ROLE_CASHIER, "2222").unwrap();
     let shift = db.open_shift_for(&d.id, 0).unwrap();
     let pid = product(&db);
-    db.complete_sale(CheckoutInput {
+    db.complete_sale(CheckoutInput { price_list_id: String::new(),
         split: Some(PaymentSplit { cash_tendered: 0, card: 0, debt: 20_000 }),
         shift_id: shift.id.clone(),
         cashier_name: "Dilnoza".into(),

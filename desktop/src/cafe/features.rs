@@ -270,7 +270,7 @@ impl CafeFeatures {
         Ok(())
     }
 
-    fn sanitized(mut self) -> Self {
+    pub(crate) fn sanitized(mut self) -> Self {
         if !known_business_type(&self.business_type) {
             self.business_type = "shop".into();
         }

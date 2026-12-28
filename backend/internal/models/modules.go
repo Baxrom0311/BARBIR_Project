@@ -16,8 +16,9 @@ import (
 // Turning a module off only hides screens and buttons: no data is ever deleted.
 //
 // Cafe mode keeps its own switches in the cafe_features profile (shop_features). The cafe modules of this
-// registry (tables, kitchen, modifiers, recipes, waiter, delivery) are ALIASES of those switches: their state is
-// read from cafe_features, never from the overrides, so older cafe kassas keep working unchanged.
+// registry (tables, kitchen, modifiers, recipes, waiter) and, IN CAFE MODE, delivery are ALIASES of those switches:
+// their state is read from cafe_features, never from the overrides, so older cafe kassas keep working unchanged.
+// Outside cafe mode delivery is an ordinary (opt-in) general module, e.g. for building materials shops.
 
 // Business types (the new list). "shop" of the cafe profile is the grocery type.
 const (
@@ -68,8 +69,12 @@ const (
 type ModuleDef struct {
 	Code string `json:"code"`
 	Kind string `json:"kind"`
-	// CafeAlias names the cafe_features switches this module mirrors (any of them on = module on).
+	// CafeAlias names the cafe_features switches this module mirrors (any of them on = module on). A general module
+	// with an alias (delivery) follows the alias in cafe mode and the overrides / defaults otherwise.
 	CafeAlias []string `json:"cafe_alias,omitempty"`
+	// OptIn: built after the module profile existed, so a shop that never saved a profile does NOT get it (only
+	// an explicit override or the business type's default switches it on). Grocery shops stay unchanged.
+	OptIn bool `json:"opt_in,omitempty"`
 }
 
 // Modules is the registry in display order.
@@ -85,8 +90,8 @@ var Modules = []ModuleDef{
 	{Code: ModVariants, Kind: ModuleGeneral},
 	{Code: ModExchange, Kind: ModuleGeneral},
 	{Code: ModSeasonalDiscounts, Kind: ModuleGeneral},
-	{Code: ModWholesale, Kind: ModuleSoon},
-	{Code: ModDelivery, Kind: ModuleCafe, CafeAlias: []string{"delivery"}},
+	{Code: ModWholesale, Kind: ModuleGeneral, OptIn: true},
+	{Code: ModDelivery, Kind: ModuleGeneral, OptIn: true, CafeAlias: []string{"delivery"}},
 	{Code: ModTables, Kind: ModuleCafe, CafeAlias: []string{"tables"}},
 	{Code: ModKitchen, Kind: ModuleCafe, CafeAlias: []string{"kitchen_printer", "kds", "kitchen_stations"}},
 	{Code: ModModifiers, Kind: ModuleCafe, CafeAlias: []string{"modifiers"}},
@@ -235,20 +240,21 @@ func ResolveBusinessType(p *BusinessModules, features json.RawMessage) string {
 
 // EffectiveModules is the sorted list of modules that are ON for a shop.
 //   - soon modules: never on;
-//   - cafe modules: on when the cafe profile is in cafe mode and any aliased switch is on (delivery also needs
-//     order_types, like the kassa);
+//   - cafe modules (and delivery in cafe mode): on when the cafe profile is in cafe mode and any aliased switch is
+//     on (delivery also needs order_types, like the kassa);
 //   - general modules: p == nil (never configured, every shop before this feature) = ON only when the module is
 //     in the grocery default set (exactly the 8 modules built before the profile existed), so nothing disappears
-//     for existing shops and later modules (variants, exchange, seasonal_discounts) never appear uninvited;
-//     otherwise the owner's override, else the business type's default.
+//     for existing shops and later modules (variants, exchange, seasonal_discounts and the opt-in wholesale,
+//     delivery) never appear uninvited; otherwise the owner's override, else the business type's default.
 func EffectiveModules(p *BusinessModules, features json.RawMessage) []string {
 	cafe, sw := cafeSwitches(features)
 	t := ResolveBusinessType(p, features)
 	out := []string{}
 	for _, m := range Modules {
 		on := false
-		switch m.Kind {
-		case ModuleCafe:
+		aliased := m.Kind == ModuleCafe || (m.Kind == ModuleGeneral && cafe && len(m.CafeAlias) > 0)
+		switch {
+		case aliased:
 			if cafe {
 				for _, a := range m.CafeAlias {
 					on = on || sw[a]
@@ -257,7 +263,7 @@ func EffectiveModules(p *BusinessModules, features json.RawMessage) []string {
 					on = on && sw["order_types"]
 				}
 			}
-		case ModuleGeneral:
+		case m.Kind == ModuleGeneral:
 			if p == nil {
 				on = DefaultOn(BizGrocery, m.Code)
 			} else if v, ok := p.Modules[m.Code]; ok {

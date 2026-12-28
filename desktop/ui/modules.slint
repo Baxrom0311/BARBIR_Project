@@ -25,7 +25,10 @@ export global Modules {
     in-out property <bool> variants: false;
     in-out property <bool> exchange: false;
     in-out property <bool> seasonal-discounts: false;
-    // Kafe modullari (CafeFeatures dan, faqat kafe / fast-food rejimida)
+    // Ulgurji narx ro'yxatlari (opt-in: sozlama saqlanmagan do'konda o'chiq)
+    in-out property <bool> wholesale: false;
+    // Kafe modullari (CafeFeatures dan, faqat kafe / fast-food rejimida). delivery: kafeda kafe sozlamasidan,
+    // boshqa turlarda (qurilish) umumiy modul sifatida.
     in-out property <bool> tables: false;
     in-out property <bool> kitchen: false;
     in-out property <bool> modifiers: false;

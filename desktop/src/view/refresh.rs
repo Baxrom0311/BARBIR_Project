@@ -142,7 +142,7 @@ pub(crate) fn restore_carts(state: &mut AppState) {
                 } else {
                     state.db.cafe_combo(&product.id).ok().flatten().map(|d| crate::cafe::combos::resolve_pick(&d, &l.combo))
                 };
-                Some(CartLine { product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code, note: l.note, combo, variant_id: l.variant_id })
+                Some(CartLine { list_price: Default::default(), product, sold_as_pack: l.sold_as_pack, qty: l.qty, marking_code: l.marking_code, note: l.note, combo, variant_id: l.variant_id })
             })
             .collect();
         if !restored.is_empty() {
@@ -174,6 +174,8 @@ pub(crate) fn clear_done_card(ui: &MainWindow, state: &AppState) {
 }
 
 pub(crate) fn refresh_cart_ui(ui: &MainWindow, state: &AppState) {
+    // Ulgurji narx: faol chek narx ro'yxati / miqdor narxi bo'yicha qayta narxlanadi (modul o'chiq: inert).
+    crate::callbacks::wholesale::reprice_active(ui, state);
     // The change card belongs to the receipt that was on screen when the sale ended: any change to it (a scan,
     // another slot, a removed line) means the next customer has started.
     if let Some(sig) = state.done_card_sig.get() {

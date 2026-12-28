@@ -1000,8 +1000,9 @@ paths:
       description: |
         Business type (grocery|cafe|fastfood|clothing|building) and module switches (docs/design/business-types.md).
         `effective` is what the kassas and phones show. `configured: false` = never saved: every built module is on.
-        Cafe modules (tables, kitchen, modifiers, recipes, waiter, delivery) mirror the cafe feature profile
-        (`/shop/features`); modules of kind `soon` are not built yet and are never effective.
+        Cafe modules (tables, kitchen, modifiers, recipes, waiter; delivery in cafe mode) mirror the cafe feature
+        profile (`/shop/features`); modules of kind `soon` are not built yet and are never effective. `opt_in` modules
+        (wholesale, delivery) are off for a shop that never saved a profile.
       responses:
         "200":
           description: Module profile.
@@ -1037,6 +1038,57 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "500": {$ref: "#/components/responses/InternalError"}
+  /api/v1/price-lists:
+    get:
+      tags: [Dashboard]
+      summary: Wholesale price lists (read-only)
+      description: |
+        Module `wholesale`: the shop's named price lists ("Ulgurji", "Usta" ...; the default "Chakana" is each product's
+        `sale_price` and is not listed) with the number of products priced in each, plus the customers assigned to a
+        list. The kassa owns the data (sync events `price_list_upsert`, `product_price_upsert`, `customer_price_list`).
+        PostgreSQL deployments only (501 `price_lists_unsupported` on the single-shop local store).
+      responses:
+        "200":
+          description: Price lists.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PriceLists"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`price_lists_unsupported`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+  /api/v1/price-lists/{id}/prices:
+    get:
+      tags: [Dashboard]
+      summary: Product prices of one wholesale price list (read-only)
+      description: |
+        Products with an own price or quantity tiers in list `id` (`chakana` = the retail tiers). `price` null = the
+        product's `sale_price`. A tier `{min_qty, price}`: from `min_qty` base units (dona, or thousandths of kg / litr /
+        metr) the price per base unit is `price`.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, maxLength: 64}}
+      responses:
+        "200":
+          description: Prices.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  price_list_id: {type: string}
+                  prices: {type: array, items: {$ref: "#/components/schemas/ProductPriceView"}}
+        "400":
+          description: "`invalid_price_list`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "501":
+          description: "`price_lists_unsupported`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
   /api/v1/cafe/stats:
     get:
       tags: [Dashboard]
@@ -5663,7 +5715,47 @@ components:
       properties:
         code: {type: string}
         kind: {type: string, enum: [general, cafe, soon]}
-        cafe_alias: {type: array, items: {type: string}, description: "Cafe feature switches a cafe module mirrors."}
+        cafe_alias: {type: array, items: {type: string}, description: "Cafe feature switches a cafe module (or delivery, in cafe mode) mirrors."}
+        opt_in: {type: boolean, description: "Off for a shop that never saved a module profile (wholesale, delivery)."}
+    PriceTier:
+      type: object
+      properties:
+        min_qty: {type: integer, format: int64, description: "From this many base units."}
+        price: {type: integer, format: int64, description: "Price per base unit (so'm)."}
+    PriceLists:
+      type: object
+      properties:
+        lists:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              name: {type: string}
+              sort_order: {type: integer}
+              products: {type: integer}
+              updated_at: {type: string}
+        customers:
+          type: array
+          items:
+            type: object
+            properties:
+              customer_id: {type: string}
+              customer_name: {type: string}
+              phone: {type: string}
+              price_list_id: {type: string}
+              updated_at: {type: string}
+    ProductPriceView:
+      type: object
+      properties:
+        product_id: {type: string}
+        product_name: {type: string}
+        barcode: {type: string}
+        unit: {type: string}
+        sale_price: {type: integer, format: int64}
+        price: {type: [integer, "null"], format: int64}
+        tiers: {type: array, items: {$ref: "#/components/schemas/PriceTier"}}
+        updated_at: {type: string}
     ShopModules:
       type: object
       properties:
