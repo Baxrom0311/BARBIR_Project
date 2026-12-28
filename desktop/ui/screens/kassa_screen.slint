@@ -144,21 +144,55 @@ export component KassaScreen inherits Rectangle {
                 clip: true;
 
                 VerticalLayout {
-                    // Ulgurji narx: chek chakana emas, tanlangan ro'yxat narxida (aniq ko'rsatkich)
-                    if Wholesale.enabled && Wholesale.chip-active: Rectangle {
-                        height: 32px;
-                        background: Theme.dark-mode ? #271406 : #FFEDD5;
-                        TouchArea { mouse-cursor: pointer; clicked => { Wholesale.open-picker(); } }
-                        Text {
-                            x: 14px;
-                            width: parent.width - 28px;
-                            height: parent.height;
-                            text: Wholesale.banner-text;
-                            font-size: 13px;
-                            font-weight: 800;
-                            color: #C2410C;
-                            vertical-alignment: center;
-                            overflow: elide;
+                    // Ulgurji narx turi (ro'yxat / mijoz) va do'kon yetkazishi (qurilish): faqat modul yoqilganda,
+                    // oziq-ovqatda bu qator yo'q. Ro'yxat tanlansa qator to'q sariq: chek chakana emas (aniq ko'rsatkich).
+                    if Wholesale.enabled || (CafeDelivery.enabled && CafeDelivery.shop-mode): Rectangle {
+                        height: 46px;
+                        background: Wholesale.enabled && Wholesale.chip-active ? (Theme.dark-mode ? #271406 : #FFEDD5) : Theme.k-key-bg;
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 8px;
+                        if Wholesale.enabled: Rectangle {
+                            horizontal-stretch: 1; border-radius: 17px;
+                            background: Wholesale.chip-active ? (Theme.dark-mode ? #271406 : #FFEDD5) : Theme.k-key-bg;
+                            border-width: 1.5px; border-color: Wholesale.chip-active ? #C2410C : Theme.k-border;
+                            TouchArea { mouse-cursor: pointer; clicked => { Wholesale.open-picker(); } }
+                            Text {
+                                x: 6px; width: parent.width - 12px; height: parent.height;
+                                text: "Narx: " + Wholesale.chip-text;
+                                font-size: 12px; font-weight: 800;
+                                color: Wholesale.chip-active ? #C2410C : Theme.k-text;
+                                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                            }
+                        }
+                        if CafeDelivery.enabled && CafeDelivery.shop-mode: Rectangle {
+                            horizontal-stretch: 1; border-radius: 17px;
+                            background: CafeDelivery.attached ? (CafeDelivery.chip-cod ? Theme.k-amber-bg : Theme.k-green-soft) : Theme.k-key-bg;
+                            border-width: 1.5px; border-color: CafeDelivery.attached ? (CafeDelivery.chip-cod ? #F59E0B : Theme.k-green) : Theme.k-border;
+                            TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.open(); } }
+                            Text {
+                                x: 6px; width: parent.width - 12px; height: parent.height;
+                                text: CafeDelivery.attached ? (CafeDelivery.fee-text != "" ? CafeDelivery.chip-text + " " + CafeDelivery.fee-text : CafeDelivery.chip-text) : "+ Yetkazish";
+                                font-size: 12px; font-weight: 800; color: Theme.k-text;
+                                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                            }
+                        }
+                        if CafeDelivery.enabled && CafeDelivery.shop-mode: Rectangle {
+                            width: 88px; border-radius: 17px;
+                            background: CafeDelivery.active-count > 0 ? #EA580C : Theme.k-key-bg;
+                            border-width: CafeDelivery.active-count > 0 ? 0px : 1.5px; border-color: Theme.k-border;
+                            TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.open-list(); } }
+                            Text {
+                                text: CafeDelivery.active-count > 0 ? "Ro'yxat " + CafeDelivery.active-count : "Ro'yxat";
+                                font-size: 12px; font-weight: 800;
+                                color: CafeDelivery.active-count > 0 ? #FFFFFF : Theme.k-text;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                        }
                         }
                     }
                     // header
@@ -550,48 +584,6 @@ export component KassaScreen inherits Rectangle {
                         alignment: end;
                         Text { text: root.total-text; font-size: 36px; font-weight: 800; color: root.cart-items.length == 0 ? #8B97A8 : Theme.k-text; vertical-alignment: bottom; }
                         Text { text: "so'm"; font-size: 13px; font-weight: 600; color: Theme.k-muted; vertical-alignment: bottom; }
-                    }
-                }
-                // Ulgurji narx turi va do'kon yetkazishi (qurilish): faqat modul yoqilganda (oziq-ovqatda bu qator yo'q).
-                if Wholesale.enabled || (CafeDelivery.enabled && CafeDelivery.shop-mode): HorizontalLayout {
-                    height: 34px;
-                    spacing: 6px;
-                    if Wholesale.enabled: Rectangle {
-                        horizontal-stretch: 1; border-radius: 17px;
-                        background: Wholesale.chip-active ? (Theme.dark-mode ? #271406 : #FFEDD5) : Theme.k-key-bg;
-                        border-width: 1.5px; border-color: Wholesale.chip-active ? #C2410C : Theme.k-border;
-                        TouchArea { mouse-cursor: pointer; clicked => { Wholesale.open-picker(); } }
-                        Text {
-                            x: 6px; width: parent.width - 12px; height: parent.height;
-                            text: "Narx: " + Wholesale.chip-text;
-                            font-size: 12px; font-weight: 800;
-                            color: Wholesale.chip-active ? #C2410C : Theme.k-text;
-                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
-                        }
-                    }
-                    if CafeDelivery.enabled && CafeDelivery.shop-mode: Rectangle {
-                        horizontal-stretch: 1; border-radius: 17px;
-                        background: CafeDelivery.attached ? (CafeDelivery.chip-cod ? Theme.k-amber-bg : Theme.k-green-soft) : Theme.k-key-bg;
-                        border-width: 1.5px; border-color: CafeDelivery.attached ? (CafeDelivery.chip-cod ? #F59E0B : Theme.k-green) : Theme.k-border;
-                        TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.open(); } }
-                        Text {
-                            x: 6px; width: parent.width - 12px; height: parent.height;
-                            text: CafeDelivery.attached ? (CafeDelivery.fee-text != "" ? CafeDelivery.chip-text + " " + CafeDelivery.fee-text : CafeDelivery.chip-text) : "+ Yetkazish";
-                            font-size: 12px; font-weight: 800; color: Theme.k-text;
-                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
-                        }
-                    }
-                    if CafeDelivery.enabled && CafeDelivery.shop-mode: Rectangle {
-                        width: 88px; border-radius: 17px;
-                        background: CafeDelivery.active-count > 0 ? #EA580C : Theme.k-key-bg;
-                        border-width: CafeDelivery.active-count > 0 ? 0px : 1.5px; border-color: Theme.k-border;
-                        TouchArea { mouse-cursor: pointer; clicked => { CafeDelivery.open-list(); } }
-                        Text {
-                            text: CafeDelivery.active-count > 0 ? "Ro'yxat " + CafeDelivery.active-count : "Ro'yxat";
-                            font-size: 12px; font-weight: 800;
-                            color: CafeDelivery.active-count > 0 ? #FFFFFF : Theme.k-text;
-                            horizontal-alignment: center; vertical-alignment: center;
-                        }
                     }
                 }
                 HorizontalLayout {

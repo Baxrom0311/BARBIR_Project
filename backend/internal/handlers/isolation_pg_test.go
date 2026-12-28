@@ -492,7 +492,7 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 			body: models.SyncPushRequest{DeviceID: "kassa1-" + v.marker, Events: isoSeed(v, i)}})
 		var pr models.SyncPushResponse
 		_ = json.Unmarshal(rec.Body.Bytes(), &pr)
-		if rec.Code != http.StatusOK || len(pr.RejectedIDs) != 0 || len(pr.AcceptedIDs) != 10+i {
+		if rec.Code != http.StatusOK || len(pr.RejectedIDs) != 0 || len(pr.AcceptedIDs) != 13+i {
 			t.Fatalf("seed %s: %d %s", v.name, rec.Code, rec.Body)
 		}
 		expect(run("seed", v, isoCase{route: "post /api/v1/heartbeat", method: "POST", path: "/api/v1/heartbeat", hdr: kassa,
