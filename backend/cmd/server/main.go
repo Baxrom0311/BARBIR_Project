@@ -26,6 +26,9 @@ import (
 
 func main() {
 	importLicensesOnly := flag.Bool("import-licenses", false, "copy licenses.json (LICENSE_STORE_PATH) into the PostgreSQL control tables once, then exit")
+	createAdmin := flag.String("create-admin", "", "create a vendor admin panel account with this email (password from ADMIN_BOOTSTRAP_PASSWORD or stdin), then exit")
+	adminRole := flag.String("admin-role", "owner", "role of the -create-admin account: owner | support | readonly")
+	adminName := flag.String("admin-name", "", "display name of the -create-admin account")
 	flag.Parse()
 
 	cfg := config.Load()
@@ -55,6 +58,11 @@ func main() {
 		}
 		store = localStore
 		log.Printf("Lokal avtonom server bazasi ishga tushdi: %s", cfg.LocalStorePath)
+	}
+	if *createAdmin != "" {
+		code := runCreateAdmin(ctx, store, *createAdmin, *adminRole, *adminName, os.Stdin)
+		store.Close()
+		os.Exit(code)
 	}
 	if *importLicensesOnly {
 		code := runLicenseImportOnly(ctx, cfg, store)
@@ -142,6 +150,16 @@ func main() {
 		StartedAt:               time.Now(),
 		MetricsToken:            strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
 		BackupStatusDir:         backupStatusDir(),
+		AdminAllowedOrigins:     splitList(os.Getenv("ADMIN_ALLOWED_ORIGINS")),
+		AdminAllowNoTOTP:        envTrue("ADMIN_ALLOW_NO_TOTP"),
+		AdminTOTPBox:            adminTOTPBox(),
+		AdminStaticDir:          strings.TrimSpace(os.Getenv("ADMIN_STATIC_DIR")),
+	}
+	if api.AdminAllowNoTOTP {
+		log.Printf("ADMIN_ALLOW_NO_TOTP=true: admin panel TOTP majburiy emas (faqat sinov uchun)")
+	}
+	if api.AdminStaticDir != "" {
+		log.Printf("Admin panel /admin/ dan beriladi: %s", api.AdminStaticDir)
 	}
 	switch t := api.MetricsToken; {
 	case t == "":
@@ -153,6 +171,7 @@ func main() {
 	}
 
 	go api.RunWebJanitor(ctx)
+	go api.RunAdminJanitor(ctx)
 	go api.RunTelemetryJanitor(ctx)
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("HEARTBEAT_ALERTS")), "true") {
 		go api.RunHeartbeatAlerts(ctx)

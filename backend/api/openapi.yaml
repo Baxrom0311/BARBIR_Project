@@ -52,7 +52,7 @@ tags:
   - name: Service
     description: Telemetry and OTA updates.
   - name: Admin
-    description: License administration, vendor alerts and fleet view (LICENSE_ADMIN_TOKEN).
+    description: Vendor admin panel - licenses, customers, alerts, fleet, audit and admin accounts (LICENSE_ADMIN_TOKEN or an admin session).
   - name: Health
     description: Liveness and service index.
 security:
@@ -2241,11 +2241,357 @@ paths:
                 properties:
                   ok: {type: boolean}
         "401": {$ref: "#/components/responses/Unauthorized"}
+  /api/v1/admin/auth/login:
+    post:
+      tags: [Admin]
+      summary: Admin panel sign-in (email + password, then TOTP)
+      description: |
+        Sets the `bz_admin` session cookie (8 h absolute, 2 h idle). An admin with TOTP enabled who sends no
+        `totp_code` gets 401 `totp_required` (not counted as a failure) and sends all three fields again. A TOTP
+        code is single use. Failed attempts are limited per client address (20 / 15 min) and per email
+        (10 / 15 min). With an `Origin` header the origin must be an allowed admin origin. PostgreSQL only.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string}
+                password: {type: string}
+                totp_code: {type: string, description: 6 digits}
+      responses:
+        "200":
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  admin: {$ref: "#/components/schemas/AdminMe"}
+        "400": {$ref: "#/components/responses/AdminBadRequest"}
+        "401":
+          description: "`invalid_credentials`, `totp_required` or `invalid_totp`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "429": {$ref: "#/components/responses/AdminTooMany"}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+  /api/v1/admin/auth/logout:
+    post:
+      tags: [Admin]
+      summary: Admin panel sign-out (idempotent)
+      security: [{adminSession: []}]
+      responses:
+        "200":
+          description: Signed out; the cookie is cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+  /api/v1/admin/auth/me:
+    get:
+      tags: [Admin]
+      summary: Current admin (session only; works before TOTP is set up)
+      security: [{adminSession: []}]
+      responses:
+        "200":
+          description: The signed-in admin.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AdminMe"}
+        "401": {$ref: "#/components/responses/AdminNotLoggedIn"}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+  /api/v1/admin/auth/totp/setup:
+    post:
+      tags: [Admin]
+      summary: Start TOTP enrolment (new pending secret)
+      description: |
+        RFC 6238 (HMAC-SHA1, 30 s, 6 digits). Returns the base32 secret, the `otpauth://` URI and a QR code PNG.
+        TOTP stays off until `/totp/verify` accepts a code. The secret is stored encrypted when ADMIN_TOTP_KEY is set.
+      security: [{adminSession: []}]
+      responses:
+        "200":
+          description: Pending secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  secret: {type: string}
+                  otpauth_url: {type: string}
+                  qr_png_base64: {type: string}
+        "401": {$ref: "#/components/responses/AdminNotLoggedIn"}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "409":
+          description: "`totp_already_enabled`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+  /api/v1/admin/auth/totp/verify:
+    post:
+      tags: [Admin]
+      summary: Confirm TOTP enrolment with the first code
+      security: [{adminSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string}
+      responses:
+        "200":
+          description: TOTP is on.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  admin: {$ref: "#/components/schemas/AdminMe"}
+        "400": {$ref: "#/components/responses/AdminBadRequest"}
+        "401":
+          description: "`not_logged_in` or `invalid_totp`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "409":
+          description: "`totp_already_enabled` or `totp_not_started`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "429": {$ref: "#/components/responses/AdminTooMany"}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List admin accounts (owner)
+      security: [{adminToken: []}, {adminSession: []}]
+      responses:
+        "200":
+          description: Admins.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  admins: {type: array, items: {$ref: "#/components/schemas/AdminUser"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+    post:
+      tags: [Admin]
+      summary: Add an admin account (owner)
+      security: [{adminToken: []}, {adminSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role, password]
+              properties:
+                email: {type: string}
+                name: {type: string}
+                role: {type: string, enum: [owner, support, readonly]}
+                password: {type: string, minLength: 12, maxLength: 128}
+      responses:
+        "201":
+          description: Created (TOTP is set up by the new admin at first sign-in).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AdminUser"}
+        "400": {$ref: "#/components/responses/AdminBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "409":
+          description: "`admin_email_taken`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/users/{id}:
+    patch:
+      tags: [Admin]
+      summary: Change, disable or reset an admin account (owner)
+      description: |
+        Disabling, a new password or `reset_totp` revoke all sessions of that admin. The last enabled owner can be
+        neither demoted nor disabled (409 `last_owner`); an admin cannot disable themself.
+      security: [{adminToken: []}, {adminSession: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                role: {type: string, enum: [owner, support, readonly]}
+                disabled: {type: boolean}
+                password: {type: string}
+                reset_totp: {type: boolean}
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AdminUser"}
+        "400": {$ref: "#/components/responses/AdminBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "404":
+          description: "`admin_not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "409":
+          description: "`last_owner`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/tenants:
+    get:
+      tags: [Admin]
+      summary: Customers (every shop, also those without a tenants row yet)
+      description: |
+        One row per shop id found in tenants, account_shops or devices (`registered` = has a tenants row), with
+        status, plan, owner phone, device count, last seen, open alerts and receipts / revenue of the last 7 days.
+      security: [{adminToken: []}, {adminSession: []}]
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [lead, trial, active, past_due, suspended, churned]}}
+        - {name: plan, in: query, schema: {type: string}}
+        - {name: q, in: query, description: "Substring of shop id, name or owner phone.", schema: {type: string, maxLength: 100}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 5000}}
+      responses:
+        "200":
+          description: Customers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  generated_at: {type: string, format: date-time}
+                  tenants: {type: array, items: {$ref: "#/components/schemas/AdminTenant"}}
+                  plans: {type: array, items: {$ref: "#/components/schemas/Plan"}}
+                  statuses: {type: array, items: {type: string}}
+        "400": {$ref: "#/components/responses/AdminBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/tenants/{shop}:
+    get:
+      tags: [Admin]
+      summary: Customer card
+      description: |
+        The tenant with its devices (latest telemetry), licenses (Postgres mirror and JSON registry; raw keys only
+        for support / owner), license state, modules, alerts, recent sync rejections, audit trail and plans.
+      security: [{adminToken: []}, {adminSession: []}]
+      parameters: [{$ref: "#/components/parameters/AdminShop"}]
+      responses:
+        "200":
+          description: Customer card.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenant: {$ref: "#/components/schemas/AdminTenant"}
+                  devices: {type: array, items: {type: object}}
+                  licenses: {type: array, items: {type: object}}
+                  registry_licenses: {type: array, items: {type: object}}
+                  registry_trials: {type: array, items: {type: object}}
+                  license_info: {type: [object, "null"]}
+                  modules: {type: object}
+                  alerts: {type: array, items: {$ref: "#/components/schemas/VendorAlert"}}
+                  sync_rejections: {type: array, items: {type: object}}
+                  audit: {type: array, items: {$ref: "#/components/schemas/AdminAuditEntry"}}
+                  plans: {type: array, items: {$ref: "#/components/schemas/Plan"}}
+                  statuses: {type: array, items: {type: string}}
+        "400": {$ref: "#/components/responses/AdminBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "404":
+          description: "`tenant_not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+    patch:
+      tags: [Admin]
+      summary: Change customer status, plan or notes (support)
+      description: |
+        A vendor record only: it does not revoke or extend a license (use the license routes). Audited with the
+        before / after values (notes as lengths only).
+      security: [{adminToken: []}, {adminSession: []}]
+      parameters: [{$ref: "#/components/parameters/AdminShop"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: {type: string, enum: [lead, trial, active, past_due, suspended, churned]}
+                plan_code: {type: string, description: Empty string clears the plan.}
+                notes: {type: string, maxLength: 4000}
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenant: {$ref: "#/components/schemas/AdminTenant"}
+        "400": {$ref: "#/components/responses/AdminBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "404":
+          description: "`tenant_not_found`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/audit:
+    get:
+      tags: [Admin]
+      summary: Admin audit log (newest first)
+      security: [{adminToken: []}, {adminSession: []}]
+      parameters:
+        - {name: tenant, in: query, schema: {type: string}}
+        - {name: actor, in: query, schema: {type: string}}
+        - {name: action, in: query, schema: {type: string}}
+        - {name: before_id, in: query, schema: {type: integer}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500}}
+      responses:
+        "200":
+          description: Entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries: {type: array, items: {$ref: "#/components/schemas/AdminAuditEntry"}}
+        "400": {$ref: "#/components/responses/AdminBadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/AdminForbidden"}
+        "501": {$ref: "#/components/responses/AdminNotPostgres"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
   /api/v1/admin/licenses:
     get:
       tags: [Admin]
       summary: List licenses
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       responses:
         "200":
           description: All licenses.
@@ -2259,7 +2605,7 @@ paths:
     post:
       tags: [Admin]
       summary: Create a license
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       requestBody:
         required: true
         content:
@@ -2286,7 +2632,7 @@ paths:
     post:
       tags: [Admin]
       summary: Revoke a license
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       parameters: [{$ref: "#/components/parameters/LicenseKey"}]
       responses:
         "200": {$ref: "#/components/responses/AdminStatus"}
@@ -2297,7 +2643,7 @@ paths:
     post:
       tags: [Admin]
       summary: Extend a license by N days
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       parameters: [{$ref: "#/components/parameters/LicenseKey"}]
       requestBody:
         required: true
@@ -2321,7 +2667,7 @@ paths:
     post:
       tags: [Admin]
       summary: Set the shop profile delivered inside the signed token
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       parameters: [{$ref: "#/components/parameters/LicenseKey"}]
       requestBody:
         required: true
@@ -2342,7 +2688,7 @@ paths:
     post:
       tags: [Admin]
       summary: Release all device bindings of a license
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       parameters: [{$ref: "#/components/parameters/LicenseKey"}]
       responses:
         "200": {$ref: "#/components/responses/AdminStatus"}
@@ -2354,7 +2700,7 @@ paths:
       tags: [Admin]
       summary: Vendor view of a shop's devices with their latest telemetry
       description: Same answer as `GET /api/v1/devices`, for any shop.
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       parameters:
         - {name: shop, in: path, required: true, schema: {type: string, maxLength: 128}}
       responses:
@@ -2382,7 +2728,7 @@ paths:
       tags: [Admin]
       summary: Vendor view of a shop's business type and modules
       description: Same answer as `GET /api/v1/shop/modules`, for any shop.
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       responses:
         "200":
           description: Module profile.
@@ -2400,7 +2746,7 @@ paths:
       tags: [Admin]
       summary: Vendor sets a shop's business type and module overrides
       description: Same as `PUT /api/v1/shop/modules`, for any shop.
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       requestBody:
         required: true
         content:
@@ -2431,7 +2777,7 @@ paths:
       tags: [Admin]
       summary: Vendor asks a kassa of any shop to send diagnostics
       description: Same as `POST /api/v1/devices/{id}/diagnostics`, for any shop.
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       responses:
         "200":
           description: An open command already existed.
@@ -2458,7 +2804,7 @@ paths:
     get:
       tags: [Admin]
       summary: Vendor reads the recent diagnostics of a kassa of any shop
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       parameters:
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 20, default: 5}}
       responses:
@@ -2490,7 +2836,7 @@ paths:
         Alerts of the vendor alert engine (`ALERTS_ENGINE=true`), newest and most severe first. PostgreSQL only
         (501 `alerts_require_postgresql`). Same LICENSE_ADMIN_TOKEN and failed-attempt limiter as the license admin
         API, but the license registry is not required. Details carry technical counters only (no personal data).
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       parameters:
         - {name: status, in: query, schema: {type: string, enum: [open, resolved, all], default: open}}
         - {name: shop_id, in: query, schema: {type: string, maxLength: 128}}
@@ -2523,7 +2869,7 @@ paths:
       description: |
         Stops re-notification (critical alerts repeat every 6 h until acked). Idempotent: the first acknowledgement
         (time and name) is kept. The alert still resolves by itself when its condition is gone.
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       parameters:
         - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
       requestBody:
@@ -2563,7 +2909,7 @@ paths:
         heartbeat counters, the distinct versions, open alert counts by severity and, when the license registry
         is configured, the licensing state. `server_open_alerts` counts server-level alerts (no shop). No personal
         data. PostgreSQL only.
-      security: [{adminToken: []}]
+      security: [{adminToken: []}, {adminSession: []}]
       responses:
         "200":
           description: Fleet.
@@ -2969,7 +3315,25 @@ components:
       type: http
       scheme: bearer
       description: LICENSE_ADMIN_TOKEN (sent as `Authorization`, not a separate header).
+    adminSession:
+      type: apiKey
+      in: cookie
+      name: bz_admin
+      description: |
+        Admin panel session cookie from `/api/v1/admin/auth/login` (opaque 32 random bytes, only the SHA-256 is
+        stored). HttpOnly, Secure, SameSite=Strict, Path=/api/v1/admin, 8 h absolute and 2 h idle. State-changing
+        requests need an allowed `Origin` (ADMIN_ALLOWED_ORIGINS or the server's own origin) and a JSON body.
+        Roles: readonly (read only), support (also tenant changes, alert ack, diagnostics, modules, license extend /
+        release), owner (everything, incl. admins and license create / revoke / profile). Until the admin enabled
+        TOTP every route except `/admin/auth/*` answers 403 `totp_setup_required` (unless ADMIN_ALLOW_NO_TOTP=true).
+        A request with an `Authorization` header is checked as a LICENSE_ADMIN_TOKEN request, never by cookie.
   parameters:
+    AdminShop:
+      name: shop
+      in: path
+      required: true
+      description: Shop (tenant) id, 1-128 characters.
+      schema: {type: string, maxLength: 128}
     DeviceId:
       name: X-Device-ID
       in: header
@@ -3140,6 +3504,26 @@ components:
             type: object
             properties:
               status: {type: string, enum: [revoked, extended, profile_set, released]}
+    AdminBadRequest:
+      description: "Validation error (`bad_request`, `invalid_status`, `invalid_query`, `invalid_limit`, `invalid_email`, `invalid_role`, `invalid_password`, `invalid_name`, `invalid_notes`, `unknown_plan`, `nothing_to_change`, `cannot_disable_self`, `invalid_shop`)."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    AdminForbidden:
+      description: "`forbidden_role` (role too weak), `totp_setup_required`, `bad_origin` (cookie request from a foreign origin)."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    AdminNotLoggedIn:
+      description: "`not_logged_in` (no, expired, idle or revoked admin session; the cookie is cleared)."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    AdminNotPostgres:
+      description: "`admin_requires_postgresql`."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
+    AdminTooMany:
+      description: "`too_many_attempts` with Retry-After."
+      content:
+        application/json: {schema: {$ref: "#/components/schemas/Error"}}
     AdminDisabled:
       description: "`license_not_configured` or `license_admin_disabled` (LICENSE_ADMIN_TOKEN shorter than 16 chars)."
       content:
@@ -3349,6 +3733,62 @@ components:
       type: object
       properties:
         error: {type: string}
+    AdminMe:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string}
+        name: {type: string}
+        role: {type: string, enum: [owner, support, readonly]}
+        totp_enabled: {type: boolean}
+        totp_required: {type: boolean}
+        last_login_at: {type: [string, "null"], format: date-time}
+    AdminUser:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string}
+        name: {type: string}
+        role: {type: string, enum: [owner, support, readonly]}
+        totp_enabled: {type: boolean}
+        disabled: {type: boolean}
+        created_at: {type: string, format: date-time}
+        last_login_at: {type: [string, "null"], format: date-time}
+    AdminTenant:
+      type: object
+      properties:
+        shop_id: {type: string}
+        registered: {type: boolean}
+        name: {type: string}
+        status: {type: string, enum: [lead, trial, active, past_due, suspended, churned]}
+        plan_code: {type: string}
+        business_type: {type: string}
+        notes: {type: string}
+        owner_phone: {type: string}
+        created_at: {type: [string, "null"], format: date-time}
+        devices: {type: integer}
+        last_seen: {type: [string, "null"], format: date-time}
+        open_alerts: {type: integer}
+        open_critical: {type: integer}
+        sales_7d: {type: integer}
+        revenue_7d_uzs: {type: integer}
+        updated_at: {type: [string, "null"], format: date-time}
+    Plan:
+      type: object
+      properties:
+        code: {type: string}
+        name: {type: string}
+        price_uzs: {type: integer}
+        period_days: {type: integer}
+    AdminAuditEntry:
+      type: object
+      properties:
+        id: {type: integer}
+        at: {type: string, format: date-time}
+        actor: {type: string, description: "`admin:<email>`, `token` or `system:*`."}
+        action: {type: string}
+        tenant_id: {type: string}
+        details: {type: object}
     VendorAlert:
       type: object
       description: |

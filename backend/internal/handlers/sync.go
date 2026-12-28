@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Vafoyev/baribr-backend/internal/adminauth"
 	"github.com/Vafoyev/baribr-backend/internal/ai"
 	"github.com/Vafoyev/baribr-backend/internal/db"
 	"github.com/Vafoyev/baribr-backend/internal/license"
@@ -127,6 +128,16 @@ type API struct {
 	MetricsToken    string
 	BackupStatusDir string
 	metricsInit     sync.Once
+
+	// Vendor admin panel (admin_auth.go). AdminAllowedOrigins (ADMIN_ALLOWED_ORIGINS, default
+	// https://admin.baribiz.uz) are the panel origins allowed to change state with a session cookie;
+	// AdminAllowNoTOTP (ADMIN_ALLOW_NO_TOTP=true) lets admins without TOTP use the API; AdminTOTPBox seals TOTP
+	// secrets (ADMIN_TOTP_KEY); AdminStaticDir (ADMIN_STATIC_DIR) serves the built panel at /admin/.
+	AdminAllowedOrigins []string
+	AdminAllowNoTOTP    bool
+	AdminTOTPBox        *adminauth.SecretBox
+	AdminStaticDir      string
+	adminState
 }
 
 func (a *API) Routes() http.Handler {
@@ -140,6 +151,11 @@ func (a *API) Routes() http.Handler {
 	})
 	// Operator endpoint, outside registerRoutes on purpose: it is not part of the public API (openapi.yaml).
 	mux.HandleFunc("GET /metrics", withRoute("GET /metrics", a.handleMetrics))
+	// Built admin panel (ADMIN_STATIC_DIR, optional): a static file server with SPA fallback at /admin/.
+	if a.AdminStaticDir != "" {
+		mux.HandleFunc("GET /admin", withRoute("GET /admin", a.handleAdminRedirect))
+		mux.HandleFunc("GET /admin/", withRoute("GET /admin/", a.handleAdminStatic))
+	}
 	return a.metricsMiddleware(a.recoverMiddleware(securityHeaders(a.corsMiddleware(a.gzipMiddleware(mux)))))
 }
 
@@ -205,23 +221,40 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("POST /api/v1/license/trial", a.handleLicenseTrial)
 	mux.HandleFunc("POST /api/v1/license/activate", a.handleLicenseActivate)
 	mux.HandleFunc("POST /api/v1/license/refresh", a.handleLicenseRefresh)
-	mux.HandleFunc("POST /api/v1/admin/licenses", a.requireLicenseAdmin(a.handleAdminCreateLicense))
-	mux.HandleFunc("GET /api/v1/admin/licenses", a.requireLicenseAdmin(a.handleAdminListLicenses))
-	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/revoke", a.requireLicenseAdmin(a.handleAdminRevokeLicense))
-	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/extend", a.requireLicenseAdmin(a.handleAdminExtendLicense))
-	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/profile", a.requireLicenseAdmin(a.handleAdminSetProfile))
-	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/release", a.requireLicenseAdmin(a.handleAdminReleaseDevices))
+	// Vendor admin API: LICENSE_ADMIN_TOKEN (Bearer, acts as owner) or an admin session cookie (admin_auth.go).
+	// adminGate(min role, audit action, needs license registry, handler); state-changing calls are audited.
+	const ro, sup, own = db.AdminRoleReadonly, db.AdminRoleSupport, db.AdminRoleOwner
+	mux.HandleFunc("POST /api/v1/admin/licenses", a.adminGate(own, "license.create", true, a.handleAdminCreateLicense))
+	mux.HandleFunc("GET /api/v1/admin/licenses", a.adminGate(ro, "", true, a.handleAdminListLicenses))
+	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/revoke", a.adminGate(own, "license.revoke", true, a.handleAdminRevokeLicense))
+	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/extend", a.adminGate(sup, "license.extend", true, a.handleAdminExtendLicense))
+	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/profile", a.adminGate(own, "license.profile", true, a.handleAdminSetProfile))
+	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/release", a.adminGate(sup, "license.release", true, a.handleAdminReleaseDevices))
 	// Vendor view of any shop's kassas: latest telemetry and remote diagnostics.
-	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices", a.requireLicenseAdmin(a.adminShopScope(a.handleListDevices)))
-	mux.HandleFunc("POST /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.requireLicenseAdmin(a.adminShopScope(a.handleRequestDiagnostics)))
-	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.requireLicenseAdmin(a.adminShopScope(a.handleListDiagnostics)))
+	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices", a.adminGate(ro, "", true, a.adminShopScope(a.handleListDevices)))
+	mux.HandleFunc("POST /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.adminGate(sup, "device.diagnostics_request", true, a.adminShopScope(a.handleRequestDiagnostics)))
+	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.adminGate(ro, "", true, a.adminShopScope(a.handleListDiagnostics)))
 	// Vendor view / change of any shop's business type and modules.
-	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/modules", a.requireLicenseAdmin(a.adminShopScope(a.handleGetShopModules)))
-	mux.HandleFunc("PUT /api/v1/admin/shops/{shop}/modules", a.requireLicenseAdmin(a.adminShopScope(a.handleAdminPutShopModules)))
-	// Vendor alerts and fleet view (LICENSE_ADMIN_TOKEN, PostgreSQL only).
-	mux.HandleFunc("GET /api/v1/admin/alerts", a.requireAdminToken(a.handleAdminAlerts))
-	mux.HandleFunc("POST /api/v1/admin/alerts/{id}/ack", a.requireAdminToken(a.handleAdminAckAlert))
-	mux.HandleFunc("GET /api/v1/admin/fleet", a.requireAdminToken(a.handleAdminFleet))
+	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/modules", a.adminGate(ro, "", true, a.adminShopScope(a.handleGetShopModules)))
+	mux.HandleFunc("PUT /api/v1/admin/shops/{shop}/modules", a.adminGate(sup, "shop.modules_update", true, a.adminShopScope(a.handleAdminPutShopModules)))
+	// Vendor alerts and fleet view (PostgreSQL only; the license registry is not needed).
+	mux.HandleFunc("GET /api/v1/admin/alerts", a.adminGate(ro, "", false, a.handleAdminAlerts))
+	mux.HandleFunc("POST /api/v1/admin/alerts/{id}/ack", a.adminGate(sup, "alert.ack", false, a.handleAdminAckAlert))
+	mux.HandleFunc("GET /api/v1/admin/fleet", a.adminGate(ro, "", false, a.handleAdminFleet))
+	// Admin panel: customers (tenants), audit log, admin accounts.
+	mux.HandleFunc("GET /api/v1/admin/tenants", a.adminGate(ro, "", false, a.handleAdminTenants))
+	mux.HandleFunc("GET /api/v1/admin/tenants/{shop}", a.adminGate(ro, "", false, a.adminShopScope(a.handleAdminTenant)))
+	mux.HandleFunc("PATCH /api/v1/admin/tenants/{shop}", a.adminGate(sup, "tenant.update", false, a.adminShopScope(a.handleAdminPatchTenant)))
+	mux.HandleFunc("GET /api/v1/admin/audit", a.adminGate(ro, "", false, a.handleAdminAudit))
+	mux.HandleFunc("GET /api/v1/admin/users", a.adminGate(own, "", false, a.handleAdminListUsers))
+	mux.HandleFunc("POST /api/v1/admin/users", a.adminGate(own, "admin_user.create", false, a.handleAdminCreateUser))
+	mux.HandleFunc("PATCH /api/v1/admin/users/{id}", a.adminGate(own, "admin_user.update", false, a.handleAdminUpdateUser))
+	// Admin panel sign-in (session cookie; rate limited; TOTP per RFC 6238).
+	mux.HandleFunc("POST /api/v1/admin/auth/login", a.handleAdminLogin)
+	mux.HandleFunc("POST /api/v1/admin/auth/logout", a.handleAdminLogout)
+	mux.HandleFunc("GET /api/v1/admin/auth/me", a.handleAdminMe)
+	mux.HandleFunc("POST /api/v1/admin/auth/totp/setup", a.handleAdminTOTPSetup)
+	mux.HandleFunc("POST /api/v1/admin/auth/totp/verify", a.handleAdminTOTPVerify)
 
 	// Accounts (phone+password, PostgreSQL only). Register needs a shop sync token; login is public.
 	mux.HandleFunc("POST /api/v1/auth/register", a.handleAuthRegister)

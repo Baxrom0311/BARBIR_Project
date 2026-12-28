@@ -85,8 +85,9 @@ var isoShopRoutes = []string{
 
 // isoNonShopRoutes carry no shop data behind a shop token: public pages and bootstrap (trial, activation,
 // login / signup, QR and link start, device onboarding codes: a kassa has no shop until the owner approves it and
-// a refusal touches no shop), the license admin API and the vendor alert / fleet / shop-device views (their
-// own admin token), app updates (shared files) and the website login itself. /pair is the pairing QR page (covered by TestPairingHandsOutCallersShopToken).
+// a refusal touches no shop), the license admin API, the vendor alert / fleet / shop-device views and the admin
+// panel (customers, audit, admin accounts, admin sign-in: LICENSE_ADMIN_TOKEN or an admin session, never a shop
+// token; covered by admin_auth_test.go / admin_pg_test.go), app updates (shared files) and the website login itself. /pair is the pairing QR page (covered by TestPairingHandsOutCallersShopToken).
 // /menu/{token} (public QR menu + waiter call) resolves its shop from the unguessable menu token only, never from
 // a shop token (covered by the qrmenu / qrcall tests).
 var isoNonShopRoutes = []string{
@@ -122,6 +123,18 @@ var isoNonShopRoutes = []string{
 	"get /api/v1/admin/shops/{shop}/devices/{id}/diagnostics",
 	"get /api/v1/admin/shops/{shop}/modules",
 	"put /api/v1/admin/shops/{shop}/modules",
+	"post /api/v1/admin/auth/login",
+	"post /api/v1/admin/auth/logout",
+	"get /api/v1/admin/auth/me",
+	"post /api/v1/admin/auth/totp/setup",
+	"post /api/v1/admin/auth/totp/verify",
+	"get /api/v1/admin/users",
+	"post /api/v1/admin/users",
+	"patch /api/v1/admin/users/{id}",
+	"get /api/v1/admin/tenants",
+	"get /api/v1/admin/tenants/{shop}",
+	"patch /api/v1/admin/tenants/{shop}",
+	"get /api/v1/admin/audit",
 	"post /api/v1/web/auth/register",
 	"post /api/v1/web/auth/login",
 	"post /api/v1/web/auth/logout",

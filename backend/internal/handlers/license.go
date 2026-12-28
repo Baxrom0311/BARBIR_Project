@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net"
@@ -190,33 +189,6 @@ func (a *API) licenseActivate(w http.ResponseWriter, r *http.Request, allowNew b
 }
 
 // ---- admin ----
-
-func (a *API) requireLicenseAdmin(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !a.licenseReady(w) {
-			return
-		}
-		want := strings.TrimSpace(a.LicenseAdminToken)
-		if len(want) < MinAdminTokenLen { // fail closed: admin API stays off until a strong token is configured
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "license_admin_disabled"})
-			return
-		}
-		// Failed-attempt limiter per client: reserve first (parallel guesses cannot race past it), refund on success.
-		key := "a:" + a.clientKey(r)
-		f := a.signup().admin
-		if ok, wait := f.reserve(key, adminMaxFailsPer15Min); !ok {
-			tooMany(w, wait)
-			return
-		}
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		f.refund(key)
-		next(w, r)
-	}
-}
 
 func (a *API) handleAdminCreateLicense(w http.ResponseWriter, r *http.Request) {
 	var req struct {

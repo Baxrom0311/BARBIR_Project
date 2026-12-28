@@ -1,0 +1,70 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Ombor / admin accent: vibrant orange on white + black (design/baribr_dual_role_design_system.md). */
+:root {
+  --c-canvas: 248 250 252;
+  --c-card: 255 255 255;
+  --c-ink: 17 17 19;
+  --c-mute: 82 82 91;
+  --c-line: 226 232 240;
+  --c-brand: 249 115 22;
+  --c-brand-ink: 194 65 12;
+  --c-brand-soft: 255 237 213;
+  --c-night: 17 17 19;
+  --c-danger: 185 28 28;
+  --c-danger-soft: 254 226 226;
+  --c-warn: 146 64 14;
+  --c-warn-soft: 254 243 199;
+  --c-ok: 4 120 87;
+  --c-ok-soft: 220 247 236;
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  --c-canvas: 9 9 11;
+  --c-card: 18 18 21;
+  --c-ink: 244 244 245;
+  --c-mute: 161 161 170;
+  --c-line: 39 39 45;
+  --c-brand: 249 115 22;
+  --c-brand-ink: 251 146 60;
+  --c-brand-soft: 59 26 6;
+  --c-night: 0 0 0;
+  --c-danger: 252 165 165;
+  --c-danger-soft: 69 18 18;
+  --c-warn: 252 211 77;
+  --c-warn-soft: 58 38 6;
+  --c-ok: 52 211 153;
+  --c-ok-soft: 8 38 29;
+  color-scheme: dark;
+}
+
+@layer base {
+  body { @apply bg-canvas text-ink font-sans antialiased; -webkit-text-size-adjust: 100%; }
+  :focus-visible { outline: 3px solid rgb(var(--c-brand)); outline-offset: 2px; border-radius: 6px; }
+  .tnum { font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+}
+
+@layer components {
+  .card { @apply rounded-2xl border border-line bg-card p-4 sm:p-5; }
+  .field { @apply block min-h-[44px] w-full rounded-xl border border-line bg-canvas px-3 text-[15px] text-ink placeholder:text-mute/70; }
+  .label { @apply mb-1 block text-sm font-bold; }
+  .btn { @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50; }
+  .btn-primary { @apply bg-brand text-black hover:bg-[#fb923c]; }
+  .btn-ghost { @apply border border-line bg-card text-ink hover:border-ink/40; }
+  .btn-danger { @apply border border-danger/40 bg-danger-soft text-danger hover:border-danger; }
+  .btn-xs { @apply min-h-[36px] rounded-lg px-3 text-xs; }
+  .alert-box { @apply rounded-xl bg-danger-soft px-4 py-3 text-sm font-semibold text-danger; }
+  .ok-box { @apply rounded-xl bg-ok-soft px-4 py-3 text-sm font-semibold text-ok; }
+  .tbl { @apply w-full border-collapse text-sm; }
+  .tbl th { @apply border-b border-line px-3 py-2 text-left text-xs font-bold uppercase tracking-wide text-mute; }
+  .tbl td { @apply border-b border-line px-3 py-2 align-top; }
+  .tbl tr:last-child td { @apply border-b-0; }
+  .spinner { @apply inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent; }
+  .h1 { @apply text-xl font-extrabold sm:text-2xl; }
+  .h2 { @apply text-base font-extrabold; }
+}

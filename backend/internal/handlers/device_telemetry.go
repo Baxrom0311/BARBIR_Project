@@ -172,7 +172,7 @@ func (a *API) handleDiagnosticsUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// adminShopScope runs next scoped to the {shop} path segment (vendor routes behind requireLicenseAdmin).
+// adminShopScope runs next scoped to the {shop} path segment (vendor routes behind adminGate).
 func (a *API) adminShopScope(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		shop := strings.TrimSpace(r.PathValue("shop"))

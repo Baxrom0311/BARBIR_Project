@@ -142,3 +142,80 @@ rules above (needs `device_telemetry`). A rule whose data is missing never resol
 Admin API (same `LICENSE_ADMIN_TOKEN` Bearer token as the license admin API; the license registry is not needed):
 `GET /api/v1/admin/alerts?status=open|resolved|all&shop_id=&limit=`, `POST /api/v1/admin/alerts/{id}/ack`
 (optional body `{"by": "name"}`), `GET /api/v1/admin/fleet`. See `/api/docs`.
+
+## Vendor admin panel (admin/ + /api/v1/admin)
+
+The Bari Biz! team's panel: customers (every shop, also those without a `tenants` row yet), customer card (devices
+with telemetry, licenses, modules, alerts, diagnostics, notes, status, audit), alerts, fleet, audit log and admin
+accounts. PostgreSQL only. The panel is a Vue app in `admin/`; `npm run build` writes `admin/dist`.
+
+### Env
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LICENSE_ADMIN_TOKEN` | empty | Still works for every `/api/v1/admin/*` route as a Bearer token (acts as `owner`; scripts / curl). Independent of admin accounts. |
+| `ADMIN_TOTP_KEY` | empty | Key for the admin TOTP secrets at rest: 64 hex characters (raw 32-byte AES-256-GCM key) or any passphrase (SHA-256 of it is used). Empty: secrets are stored as `plain:<base32>` and the server logs a warning. **Set it in production** and keep it in the secret store; losing it means every admin must have TOTP reset by an owner (`PATCH /api/v1/admin/users/{id}` `{"reset_totp": true}`). Generate: `openssl rand -hex 32`. |
+| `ADMIN_ALLOWED_ORIGINS` | `https://admin.baribiz.uz` | Comma-separated origins allowed to change state with the admin cookie (CSRF). The server's own origin (panel served at `/admin/`) is always allowed. With `WEB_DEV=true` also `http://localhost:5174` (admin dev server). |
+| `ADMIN_ALLOW_NO_TOTP` | off | `true` lets admins without TOTP use the API. Default: until an admin enrolled TOTP, every route except `/api/v1/admin/auth/*` answers 403 `totp_setup_required`. Only for tests. |
+| `ADMIN_STATIC_DIR` | empty | Directory with the built panel (`admin/dist`). Set: the Go server serves it at `/admin/` (SPA fallback, CSP, hashed assets cached a year). Empty: nothing is served at `/admin/`. |
+| `ADMIN_BOOTSTRAP_PASSWORD` | empty | Only for `-create-admin` (below); never keep it in `server.env`. |
+
+### First admin
+
+```sh
+# password from stdin (preferred, nothing in shell history or the environment)
+read -rs P && printf '%s\n' "$P" | baribiz-server -create-admin ops@baribiz.uz -admin-role owner -admin-name "Ops"
+# or: ADMIN_BOOTSTRAP_PASSWORD='...' baribiz-server -create-admin ops@baribiz.uz
+```
+
+Needs the same `DATABASE_URL` as the server (run it with `server.env` loaded, e.g. `docker compose run --rm server
+-create-admin ...`). Password 12-128 characters. The command writes an `admin_user.create` audit entry and exits.
+At the first sign-in the admin is asked to enrol TOTP (Google Authenticator / any RFC 6238 app: QR code or the
+secret). Further admins are added in the panel (Adminlar, owner role).
+
+Roles: `readonly` (sees everything, changes nothing), `support` (also: customer status / plan / notes, alert ack,
+diagnostics requests, modules, license extend / release), `owner` (everything, incl. admins and license create /
+revoke / profile). The last enabled owner cannot be demoted or disabled. Disabling an admin, a new password or a
+TOTP reset ends all of their sessions.
+
+Sessions: `bz_admin` cookie (HttpOnly, Secure, SameSite=Strict, Path `/api/v1/admin`), 8 hours absolute, 2 hours
+idle; only the SHA-256 of the token is stored (`admin_sessions`). Login limits: 20 failures per client address and
+10 per email in 15 minutes; TOTP codes are single use. Every state-changing admin call (token or session, also
+refused ones that reached the handler) writes one `admin_audit_log` entry: actor `admin:<email>` or `token`,
+action (`tenant.update`, `license.extend`, `alert.ack`, `admin_user.update`, `admin.login`, ...), shop, details
+(HTTP status, masked IP, license keys only as last four characters).
+
+Changing a customer's status or plan in the panel only updates the vendor record (`tenants`); it does not revoke or
+extend a license. Use the license actions for that.
+
+### Deploy (admin.baribiz.uz behind nginx)
+
+Build `admin/dist` (CI job `admin` builds it on every push), copy it to the server, e.g. `/srv/baribiz/admin`. The
+panel is built for the `/admin/` base path and calls `/api/v1/admin/*` on its own origin, so nginx serves both:
+
+```nginx
+server {
+    server_name admin.baribiz.uz;
+    # listen 443 ssl; certificates as for the API host
+    location = / { return 302 /admin/; }
+    location /admin/ {
+        alias /srv/baribiz/admin/;
+        try_files $uri $uri/ /admin/index.html;
+        add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
+        add_header X-Frame-Options DENY always;
+    }
+    location /api/v1/admin/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location / { return 404; }
+}
+```
+
+Keep `ADMIN_ALLOWED_ORIGINS=https://admin.baribiz.uz` (default) and `LICENSE_TRUST_PROXY=true` (so rate limits see
+the real client address). Optionally restrict `admin.baribiz.uz` to office IPs (`allow` / `deny`) or Cloudflare
+Access in front of it.
+
+Without a separate host: set `ADMIN_STATIC_DIR=/srv/baribiz/admin` and open `https://<api-host>/admin/` (same
+origin, nothing else to configure).

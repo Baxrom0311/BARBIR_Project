@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,38 +17,14 @@ import (
 )
 
 // Vendor alert admin API (GET /api/v1/admin/alerts, POST /api/v1/admin/alerts/{id}/ack, GET /api/v1/admin/fleet).
-// Protected by LICENSE_ADMIN_TOKEN for now (same token, limiter and fail-closed rule as the license admin API,
-// but it does not need the license registry). PostgreSQL only.
+// Behind adminGate (LICENSE_ADMIN_TOKEN or an admin session; see admin_auth.go): it does not need the license
+// registry. PostgreSQL only.
 
 const (
 	alertsListDefault = 200
 	alertsListMax     = 1000
 	alertAckMaxBody   = 1 << 10
 )
-
-// requireAdminToken checks LICENSE_ADMIN_TOKEN like requireLicenseAdmin, without requiring the license service.
-func (a *API) requireAdminToken(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		want := strings.TrimSpace(a.LicenseAdminToken)
-		if len(want) < MinAdminTokenLen { // fail closed until a strong token is configured
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "license_admin_disabled"})
-			return
-		}
-		key := "a:" + a.clientKey(r)
-		f := a.signup().admin
-		if ok, wait := f.reserve(key, adminMaxFailsPer15Min); !ok {
-			tooMany(w, wait)
-			return
-		}
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		f.refund(key)
-		next(w, r)
-	}
-}
 
 // alertStore returns the alerts store over the PostgreSQL pool, answering 501 itself otherwise.
 func (a *API) alertStore(w http.ResponseWriter) (*alerts.Store, bool) {
@@ -141,10 +116,7 @@ func (a *API) handleAdminAckAlert(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 		return
 	}
-	by := hbText(body.By, 64)
-	if by == "" {
-		by = "admin"
-	}
+	by := alertAckBy(r.Context(), hbText(body.By, 64))
 	al, err := st.Ack(r.Context(), id, by)
 	if errors.Is(err, alerts.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "alert_not_found"})
