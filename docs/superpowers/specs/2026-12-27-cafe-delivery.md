@@ -1,7 +1,8 @@
 # Cafe / fast-food: delivery by own couriers ("Yetkazib berish")
 
 Date: 2026-12-27 · Branch: `cafe8-delivery` (v2-cafe); cafe9 (`cafe9-delivery-sync`, 2026-12-28): courier list +
-status sync, `/kuryer`, KDS / board badge, held receipts keep delivery details · Module switch: `CafeFeatures.delivery` (already existed, was only
+status sync, `/kuryer`, KDS / board badge, held receipts keep delivery details; fix6 (`fix6-delivery`, 2026-12-28):
+order-independent status merge, courier re-add sync, COD cash across shifts, remote COD confirm, `/taom` exact match · Module switch: `CafeFeatures.delivery` (already existed, was only
 an order-type label).
 
 ## Goal
@@ -30,7 +31,9 @@ and shift reports byte-identical (the new X/Z block is empty without deliveries)
    open deliveries oldest first, then today's finished ones. Row: number, time, address · landmark, phone · note, total,
    payment, status badge, courier. Buttons:
    - Tayyorlanmoqda -> **Yo'lda** (courier picker; couriers from the settings) ; on the way: **Kuryer** (reassign);
-   - Yo'lda -> **Yetkazildi** (= the courier came back; for "Kuryer oladi" the cash is handed over now);
+   - Yo'lda -> **Yetkazildi** (= the courier came back; for "Kuryer oladi" the cash is handed over now). On another
+     kassa's "Kuryer oladi" order (row "· boshqa kassa") the first tap only shows "Naqd pul (60 000 so'm) sotgan kassaga
+     topshirilsin (Kassa 2). Tasdiqlash uchun yana "Yetkazildi" ni bosing" (list header + toast); the second tap marks it.
    - **Bekor** = the standard **Vozvrat** of that receipt (Ombor PIN, refund split dialog). The refund marks the delivery
      `cancelled`.
    **Sozlamalar** tab: default fee, courier names (add / remove), MXIK code of the fee fiscal line.
@@ -63,9 +66,28 @@ Options considered:
    - Cancel = refund: the refund pays the cash back out, so sale + refund net to zero in expected cash — matching a
      drawer that never received it.
    - X / Z report (screen and print) gets a **YETKAZMALAR** block per courier: delivered count, open count, fees, "Naqd
-     topshirdi" (delivered COD), "Topshirishi kerak" (open COD, red) and "Kuryerlarda (kutilgan naqdda bor)". The Z
-     close screen warns while couriers still hold COD cash, so a cash difference is explained (count after the courier
-     is back, or note the difference).
+     topshirdi" (delivered COD), "Topshirishi kerak" (open COD, red) and "Kuryerlarda (kutilgan naqdda bor)".
+   - **COD across a shift boundary** (fix6). The core expected-cash formula is NOT changed (main code; the sale is cash
+     in the shift that sold it, the refund is cash out in the shift that refunds it). Instead:
+     - **Z close guard**: while COD orders sold in this shift are still open (cooking / on the way) the Z screen warning
+       lists them (`№12 Ali 60 000, №15 kuryersiz 40 000, va yana N ta`, total "hali kassaga kelmagan"; box 72 px) and
+       "Smenani yopish" opens the PIN modal ("Naqd yetkazmalar yopilmagan: smenani yopish uchun egasining PIN-kodi"),
+       the same one-shot owner approval as oversell / big cash operations (`pending_z_owner` -> `z_cod_approver`, used by
+       exactly one confirm; a cashier PIN is refused). The owner closing his own shift is not asked (like oversell). The
+       PIN modal is now drawn after the Z screen in `main.slint` so it shows on top. With a counted difference the stored
+       reason gets `· Kuryerlarda naqd: 115 000 so'm (2 ta), egasi ruxsat berdi: <owner>`. Closing a forgotten shift of
+       another cashier (K12, `close_shift_as`) is not guarded (that close is already an owner-check case).
+     - **"Oldingi smenadan"**: the X / Z courier block (screen and print) also lists COD orders sold in an EARLIER shift
+       and settled (delivered or cancelled) during this one — `Oldingi smenadan (2 ta): 100 000 so'm`, then
+       `№12 · Ali · yetkazildi  60 000 so'm` / `№15 · kuryersiz · bekor (vozvrat)  40 000 so'm` (screen: at most 3
+       orders + "va yana N ta"; print: all). Their cash sits in the earlier shift's expected cash (delivered: the money
+       arrives now; cancelled: the refund lowers this shift's expected cash although the courier never collected), so it
+       explains a surplus here. Only COD orders (a prepaid order has no cash effect at settle time).
+     - New local column `cafe_deliveries.settled_at` (checked ALTER in `migrate_delivery`, rows already settled get
+       `updated_at`): local clock when this kassa FIRST saw the order delivered / cancelled (own action, refund or a pulled
+       status event); a later cancel of a delivered order keeps it. Query: sale's shift ≠ this shift, sale created no
+       later than this shift opened, `settled_at` within the shift (opened .. closed / now), compared with `julianday`.
+       Limit: two overlapping shifts on one kassa both list such an order.
    Shift totals, nasiya, analytics and Telegram stay correct without any special case.
 
 ### Couriers: synced list, local fee
@@ -75,7 +97,9 @@ trimmed, unique case-insensitively, ≤ 40 chars, ≤ 30 couriers.
   data `{name, sort_order}`, `null` = removed; last writer wins per key like every other kind (`cafe_config_versions`), so two
   kassas adding / removing couriers at the same time converge. `Database::delivery_add_courier` / `delivery_remove_courier`
   store and queue in one transaction; a pulled entity updates the local list (a full list skips a new name). A list saved
-  before courier sync is sent with the next add / remove. Courier names on delivery rows are plain text (removing a courier
+  before courier sync is sent with the next add / remove (one-time backfill of names without a version); the courier just
+  added / removed is ALWAYS queued with its current state (fix6: re-adding a removed courier used to be skipped because its
+  tombstone counted as "sent"). Courier names on delivery rows are plain text (removing a courier
   never touches history).
 - The default fee and the fee MXIK code stay per kassa.
 
@@ -85,7 +109,8 @@ trimmed, unique case-insensitively, ≤ 40 chars, ≤ 30 couriers.
 - `cafe_delivery_addresses(phone PK, address, landmark, updated_at)`: phone -> last address (upsert in the same tx).
 - `cafe_remote_deliveries(sale_id PK, order_id, order_no, order_day, phone, address, landmark, note, fee_uzs, payment,
   total_uzs, status, courier, created_at, updated_at)` (cafe9): deliveries sold on ANOTHER kassa of the shop, mirrored from
-  its pulled `sale` (`cafe.delivery`, not refunds; `INSERT OR IGNORE`; rows older than 30 days pruned). No FK (the sale lives
+  its pulled `sale` (`cafe.delivery`, not refunds; `INSERT OR IGNORE`; rows older than 30 days pruned; `kassa_no` from the
+  sale payload, checked ALTER, 0 = unknown, used by the "sotgan kassaga topshirilsin (Kassa N)" note). No FK (the sale lives
   on the other kassa). "Yetkazmalar" lists both tables (`DeliveryRow.remote`, "· boshqa kassa"); a remote row can get a
   courier and be marked delivered here, but "Bekor" (refund) stays on the selling kassa. The X/Z courier block counts only
   this kassa's own sales (its shift), with statuses that may have been set on another kassa.
@@ -99,9 +124,15 @@ Validation (Uzbek messages): phone via `validate_uz_phone` (required), address r
 - Payload `{sale_id, order_id, status: on_way|delivered|cancelled, courier, updated_at}`, entity id = sale id, queued in the
   same transaction as the change ("Yo'lda" + courier, "Yetkazildi", and the refund cancel with the courier kept). Stamp =
   `max(now, row version + 1 ms)` (the row's `updated_at` is its version).
-- Merge rule, identical on every kassa (`delivery::status_wins`) and the server (`models.DeliveryStatusWins`): `cancelled`
-  is final and beats everything, `delivered` only yields to `cancelled`, otherwise the newer `updated_at` wins (equal applies
-  again: idempotent replays). Rejected alternative: plain LWW — a kassa with a fast clock could reopen a delivered order.
+- Merge rule, identical on every kassa (`delivery::status_wins`) and the server (`models.DeliveryStatusWins`), and
+  **independent of arrival order** (fix6; the cafe9 rule let a newer `on_way` beat an older `delivered` when it arrived
+  first, so kassas diverged): a total order — status rank `cancelled` > `delivered` > `on_way` > cooking (no event) wins
+  regardless of the stamps; within the same status the newer `updated_at` wins (delivered vs delivered too: LWW, the
+  server's `delivered_at` follows the winner); an equal stamp goes to the greater courier string; a fully equal version
+  applies again (idempotent replay). Rejected alternative: plain LWW — a kassa with a fast clock could reopen a delivered
+  order. Residual: an event with an empty courier (cancel of an order nobody picked up) keeps the stored courier, so the
+  courier TEXT of a cancelled order can differ between kassas; the status always converges and cancelled orders are left
+  out of every courier report.
 - A pulled event updates the own row or the mirror row; unknown delivery = ignored; never re-queued.
 - Server (migration `027_cafe_delivery_status.sql`): `cafe_orders.delivery_status`, `delivery_courier`, `delivery_status_at`,
   `delivered_at` (set on delivered, kept by a later cancel). JSON store: the same fields in the stored sale's `cafe` object
@@ -142,6 +173,13 @@ Validation (Uzbek messages): phone via `validate_uz_phone` (required), address r
   refund cancels and nets the cash. `fiscal/queue.rs`: fee fiscal line + MXIK filter. `callbacks/cafe_delivery.rs`:
   phone digits, fee steps, slot shifting.
 - Go: `models` (parse/normalize), `db` local (fee stats net of refunds) + PostgreSQL twin, `telegram` (fee line).
+- fix6 Rust: `delivery_tests.rs` `status_merge_rule`, `status_merge_is_independent_of_arrival_order` (every pair both ways
+  + all forwards / backwards), `kassas_converge_whatever_order_status_events_arrive` (two mirrors + the seller),
+  `courier_added_again_after_removal_is_synced`, `cod_cash_crossing_a_shift_boundary` (open COD list + warning + reason
+  note, carried-in list of the next shift, settle stamp kept), `carried_lines_cap_the_screen_list`,
+  `remote_cod_delivery_names_the_selling_kassa`; `flow_tests.rs` `z_close_with_cash_on_delivery_still_out_needs_the_owner_pin`.
+- fix6 Go: `TestDeliveryStatusWins`, `TestDeliveryStatusWinsIsOrderIndependent`, `TestLocalCafeDeliveryStatusOrderIndependent`,
+  PostgreSQL twin in `TestPostgresCafeDeliveryStatus`; `/taom` exact match first in `TestPostgresCafeReport`.
 - cafe9 Rust: `delivery_tests.rs` courier list sync between two kassas (LWW, stale, malformed, unsent backfill), status
   merge rule, status events queued with the change / by the refund, kassa A -> B mirror + status both ways + shift summary
   + stale / unknown / malformed, shop sales not mirrored; `prep.rs` YETKAZISH flags on KDS + board; `cafe_screens.rs`
@@ -165,5 +203,7 @@ Validation (Uzbek messages): phone via `validate_uz_phone` (required), address r
 - A status event that arrives before the other kassa's sale (out-of-order pull) is ignored on that kassa; the server and the
   selling kassa still have it.
 - COD cash belongs to the selling kassa's shift even when another kassa marks the order delivered (mark "Yetkazildi" at the
-  kassa that sold it, or move the cash).
+  kassa that sold it, or move the cash); the other kassa now asks to confirm with "sotgan kassaga topshirilsin (Kassa N)".
+- `settled_at` for a pulled status is the time this kassa pulled it (an offline kassa learns late), so "Oldingi smenadan"
+  may list it in the shift that pulled it.
 - The default fee and MXIK code are per kassa.

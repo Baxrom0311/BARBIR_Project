@@ -136,6 +136,10 @@ pub(crate) struct AppState {
     pub(crate) pending_cashop_owner: bool,
     /// Name of the owner who approved the cash operation being re-submitted (used by exactly one confirm).
     pub(crate) cashop_approver: Option<String>,
+    /// The owner PIN was asked for a Z close while cash-on-delivery orders of the shift are still out.
+    pub(crate) pending_z_owner: bool,
+    /// Name of the owner who approved that Z close (used by exactly one confirm).
+    pub(crate) z_cod_approver: Option<String>,
     /// Digits typed on the shift dialog's keypad (opening / closing cash).
     pub(crate) shift_cash_digits: String,
     /// The quick-products section that is open (Ombor editor and the sales screen share it).

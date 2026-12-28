@@ -100,8 +100,9 @@ export component ZCloseScreen inherits Rectangle {
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
+                // up to 4 lines: the delivery warning lists the cash-on-delivery orders still out
                 if root.warning-text != "": Rectangle {
-                    height: 44px;
+                    height: 72px;
                     border-radius: 12px;
                     background: #FEF3C7;
                     border-width: 1.5px;

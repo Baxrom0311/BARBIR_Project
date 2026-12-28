@@ -28,6 +28,8 @@ thread_local! {
     static DRAFT: RefCell<Draft> = RefCell::new(Draft::default());
     /// Kuryer tanlash oynasi qaysi yetkazma uchun ochiq.
     static PICK_SALE: RefCell<String> = RefCell::new(String::new());
+    /// Boshqa kassaning "kuryer oladi" buyurtmasi: birinchi "Yetkazildi" eslatma ko'rsatadi, ikkinchisi tasdiqlaydi.
+    static CONFIRM_SALE: RefCell<String> = RefCell::new(String::new());
 }
 
 /// Kassada ko'rinadigan modul: kafe + "Buyurtma turi" + "Yetkazib berish" (segmentdagi "Yetkazish" tugmasi bilan bir xil).
@@ -412,6 +414,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let g = ui.global::<CafeDelivery>();
         g.set_list_status("".into());
         g.set_picker_open(false);
+        CONFIRM_SALE.with(|c| c.borrow_mut().clear());
         if !g.get_list_open() {
             g.set_settings_open(false);
             load_settings(&ui, &st);
@@ -452,8 +455,24 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     on!(on_delivered, |ui, st, sale_id| {
         let g = ui.global::<CafeDelivery>();
+        // Boshqa kassada sotilgan "kuryer oladi": naqd pul o'sha kassaning smenasiga tegishli -> avval eslatma.
+        let note = st
+            .db
+            .delivery_rows(200)
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|r| r.sale_id == sale_id.as_str()))
+            .as_ref()
+            .and_then(delivery::remote_cod_note);
+        let confirmed = CONFIRM_SALE.with(|c| std::mem::take(&mut *c.borrow_mut())) == sale_id.as_str();
+        if let Some(note) = note.as_deref().filter(|_| !confirmed) {
+            CONFIRM_SALE.with(|c| *c.borrow_mut() = sale_id.to_string());
+            let msg = format!("{note}. Tasdiqlash uchun yana \"Yetkazildi\" ni bosing");
+            g.set_list_status(msg.as_str().into());
+            set_toast(&ui, &mut st, &msg, true);
+            return;
+        }
         match st.db.delivery_set_status(sale_id.as_str(), delivery::ST_DELIVERED, "") {
-            Ok(()) => g.set_list_status("Yetkazildi".into()),
+            Ok(()) => g.set_list_status(note.map_or_else(|| "Yetkazildi".to_string(), |n| format!("Yetkazildi. {n}")).into()),
             Err(err) => g.set_list_status(err.to_string().into()),
         }
         load_list(&ui, &st);

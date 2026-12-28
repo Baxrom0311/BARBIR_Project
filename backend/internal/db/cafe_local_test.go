@@ -392,6 +392,35 @@ func TestLocalCafeConfigCourierLastWriterWins(t *testing.T) {
 	}
 }
 
+// Two servers (or one server receiving pushes from two kassas) get the same status events in opposite orders and
+// end in the same state: delivered beats a newer on_way from a kassa with a fast clock.
+func TestLocalCafeDeliveryStatusOrderIndependent(t *testing.T) {
+	ctx := context.Background()
+	delivered := func(id string) models.OutboxEvent {
+		return deliveryStatusEv(id, "d1", "delivered", "Ali", "2026-12-28T10:00:00Z")
+	}
+	onWay := func(id string) models.OutboxEvent {
+		return deliveryStatusEv(id, "d1", "on_way", "Vali", "2026-12-28T11:00:00Z")
+	}
+	sale := ev("s1", "sale", cafeSale("d1", "sh1", 60000, "", deliveryOrder("o1", "d1", 1, 10000, "cod")))
+	var got []models.CafeOrder
+	for _, order := range [][]models.OutboxEvent{{sale, delivered("e1"), onWay("e2")}, {sale, onWay("e2"), delivered("e1")}} {
+		st, err := OpenLocal(filepath.Join(t.TempDir(), "o.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.ProcessSyncBatch(ctx, "k1", order); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, *st.data.Sales["d1"].Cafe)
+	}
+	for i, c := range got {
+		if c.DeliveryStatus != "delivered" || c.DeliveryCourier != "Ali" || c.DeliveredAt != "2026-12-28T10:00:00Z" {
+			t.Fatalf("order %d: %+v", i, c)
+		}
+	}
+}
+
 // deliveryOrder is a delivery cafe order payload (fee, payment cod|paid).
 func deliveryOrder(id, saleID string, no, fee int, payment string) string {
 	o := cafeOrder(id, saleID, "delivery", no, 0)

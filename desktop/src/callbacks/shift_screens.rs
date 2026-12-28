@@ -218,8 +218,7 @@ pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
         push("Nasiya to'lovi va boshqa".into(), signed(b.other, true), b.other < 0);
     }
     // Kafe yetkazish: kuryerlar bo'yicha qatorlar (do'konda / yetkazmasiz bo'sh).
-    let delivery = st.db.delivery_shift_summary(&shift.id).unwrap_or_default();
-    for (label, value, red) in crate::cafe::delivery::rows_of(&delivery) {
+    for (label, value, red) in crate::cafe::delivery::screen_rows(&st.db, &shift.id) {
         push(label, value, red);
     }
     ui.set_z_lines(ModelRc::new(VecModel::from(lines)));
@@ -246,7 +245,7 @@ pub(crate) fn fill_z(ui: &MainWindow, st: &AppState) -> bool {
             i + 1,
             format_uzs(*sum)
         ),
-        None => crate::cafe::delivery::z_warning(&delivery),
+        None => crate::cafe::delivery::z_warning(&st.db.delivery_open_cod(&shift.id).unwrap_or_default()),
     }
     .into());
 
@@ -455,6 +454,19 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 ui.set_z_error("Farq sababini yozing".into());
                 return;
             }
+            // Kafe yetkazish: cash-on-delivery orders of this shift still out -> closing anyway needs the owner's
+            // PIN (the approval is used by this one confirm only). The owner closing his own shift is not asked.
+            let cod_approver = st.z_cod_approver.take();
+            let open_cod = st.db.delivery_open_cod(&shift.id).unwrap_or_default();
+            if !open_cod.is_empty() && cod_approver.is_none() && staff.role != crate::db::staff::ROLE_OWNER {
+                st.pending_z_owner = true;
+                st.pin_buffer.clear();
+                ui.set_pin_length(0);
+                ui.set_pin_error("Naqd yetkazmalar yopilmagan: smenani yopish uchun egasining PIN-kodi".into());
+                ui.set_pin_modal_open(true);
+                return;
+            }
+            let reason = crate::cafe::delivery::z_close_reason(&reason, &open_cod, cod_approver.as_deref());
             let forgotten = ui.get_shift_modal_mode() == 1;
             if forgotten {
                 // Receipts left on hold in a forgotten shift are stale: drop them so they do not block the close.

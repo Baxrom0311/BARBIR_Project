@@ -154,9 +154,9 @@ fn summary_groups_couriers_and_splits_cod_money() {
     assert!(lines.iter().any(|(l, v)| l == "Kuryersiz:" && v == "0 ta yetkazdi"));
     assert!(lines.iter().any(|(l, v)| l == "  Naqd topshirdi:" && v == "50 000 so'm"));
     assert!(lines.iter().any(|(l, v)| l.starts_with("Kuryerlarda") && v == "100 000 so'm"));
-    assert!(rows_of(&s).iter().any(|(l, _, red)| l.starts_with("Kuryerlarda") && *red));
-    assert!(z_warning(&s).contains("100 000 so'm"));
+    assert!(rows_of(&s, &[]).iter().any(|(l, _, red)| l.starts_with("Kuryerlarda") && *red));
     assert!(shift_report_lines(&[]).is_empty(), "no deliveries: report unchanged");
+    assert!(report_lines(&[], &[], usize::MAX).is_empty(), "no deliveries: report unchanged");
     assert_eq!(z_warning(&[]), "");
 }
 
@@ -325,6 +325,94 @@ fn refund_cancels_the_delivery_and_nets_the_cash() {
     assert!(db.delivery_set_status(&a.id, ST_ON_WAY, "Ali").is_err(), "cancelled is final");
 }
 
+#[test]
+fn cod_cash_crossing_a_shift_boundary() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let pid = product(&db, 25_000);
+    let a = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap(); // 60 000
+    let b = sell(&db, &pid, None, meta("delivery", Some(info(5_000, "cod")))).unwrap(); // 55 000
+    let _paid = sell(&db, &pid, None, meta("delivery", Some(info(5_000, "paid")))).unwrap();
+    let sh1 = db.get_open_shift().unwrap().unwrap();
+    db.delivery_set_status(&a.id, ST_ON_WAY, "Ali").unwrap();
+
+    // Z close of shift 1: both COD orders are still out -> listed in the warning (owner PIN to close anyway)
+    let open = db.delivery_open_cod(&sh1.id).unwrap();
+    assert_eq!(open.iter().map(|o| (o.sale_id.clone(), o.courier.clone(), o.total_uzs)).collect::<Vec<_>>(),
+        vec![(a.id.clone(), "Ali".to_string(), 60_000), (b.id.clone(), String::new(), 55_000)]);
+    let w = z_warning(&open);
+    assert!(w.contains("2 ta naqd yetkazma") && w.contains("Ali 60 000") && w.contains("kuryersiz 55 000"), "{w}");
+    assert!(w.contains("115 000 so'm") && w.contains("PIN"), "{w}");
+    assert_eq!(z_close_reason("kam", &open, None), "kam", "no approval: reason unchanged");
+    assert_eq!(z_close_reason("kam", &[], Some("Ega")), "kam");
+    assert_eq!(z_close_reason("kam", &open, Some("Ega")), "kam · Kuryerlarda naqd: 115 000 so'm (2 ta), egasi ruxsat berdi: Ega");
+
+    // the sales happened clearly before shift 2 (no same-millisecond ambiguity in the test)
+    db.with_conn(|c| {
+        c.execute("UPDATE sales SET created_at = '2026-01-01T10:00:00+00:00' WHERE id = ?1", [&a.id])?;
+        c.execute("UPDATE sales SET created_at = '2026-01-01T10:00:01+00:00' WHERE id = ?1", [&b.id])?;
+        Ok(())
+    })
+    .unwrap();
+    let expected = db.get_open_shift().unwrap().unwrap().expected_cash;
+    db.close_shift(&sh1.id, expected - 115_000).unwrap();
+    db.with_conn(|c| {
+        c.execute(
+            "UPDATE shifts SET opened_at = '2026-01-01T09:00:00+00:00', closed_at = '2026-01-01T11:00:00+00:00' WHERE id = ?1",
+            [&sh1.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    // shift 2: the courier brings a's cash, b is cancelled (refund)
+    let sh2 = db.ensure_open_shift("Ali", 0).unwrap();
+    assert!(db.delivery_carried_in(&sh2.id).unwrap().is_empty());
+    db.delivery_set_status(&a.id, ST_DELIVERED, "").unwrap();
+    db.refund_sale(&b.id, "Ali").unwrap();
+    let carried = db.delivery_carried_in(&sh2.id).unwrap();
+    assert_eq!(
+        carried.iter().map(|c| (c.sale_id.clone(), c.courier.clone(), c.status.clone(), c.total_uzs)).collect::<Vec<_>>(),
+        vec![(a.id.clone(), "Ali".to_string(), ST_DELIVERED.to_string(), 60_000), (b.id.clone(), String::new(), ST_CANCELLED.to_string(), 55_000)]
+    );
+    assert!(db.delivery_carried_in(&sh1.id).unwrap().is_empty(), "shift 1 was closed before they settled");
+    assert!(db.delivery_open_cod(&sh2.id).unwrap().is_empty(), "shift 2 sold nothing");
+
+    // X / Z block of shift 2: only "Oldingi smenadan" (no own deliveries)
+    let rows = screen_rows(&db, &sh2.id);
+    assert_eq!(rows[0].0, "YETKAZMALAR");
+    assert_eq!((rows[1].0.as_str(), rows[1].1.as_str()), ("Oldingi smenadan (2 ta):", "115 000 so'm"));
+    assert!(rows[2].0.ends_with("· Ali · yetkazildi") && rows[2].1 == "60 000 so'm", "{rows:?}");
+    assert!(rows[3].0.ends_with("· kuryersiz · bekor (vozvrat)"), "{rows:?}");
+    assert_eq!(print_lines(&db, &sh2.id).len(), 4);
+
+    // a later cancel of a delivered order keeps its first settle stamp (it stays in the shift it was delivered in)
+    let settled = |id: &str| -> String {
+        db.with_conn(|c| Ok(c.query_row("SELECT settled_at FROM cafe_deliveries WHERE sale_id = ?1", [id], |r| r.get(0))?)).unwrap()
+    };
+    let first = settled(&a.id);
+    db.refund_sale(&a.id, "Ali").unwrap();
+    assert_eq!(settled(&a.id), first);
+}
+
+#[test]
+fn carried_lines_cap_the_screen_list() {
+    let c = |n: i64| CarriedCod { sale_id: n.to_string(), order_no: n, courier: "Ali".into(), status: ST_DELIVERED.into(), total_uzs: 10_000 };
+    let all: Vec<CarriedCod> = (1..=5).map(c).collect();
+    let lines = carried_lines(&all, 3);
+    assert_eq!(lines.len(), 5, "header + 3 orders + 'va yana'");
+    assert_eq!(lines[0], ("Oldingi smenadan (5 ta):".to_string(), "50 000 so'm".to_string()));
+    assert_eq!(lines[1].0, "  №1 · Ali · yetkazildi");
+    assert_eq!(lines[4].0, "  va yana 2 ta");
+    assert_eq!(carried_lines(&all, usize::MAX).len(), 6);
+    assert!(carried_lines(&[], 3).is_empty());
+    // with own couriers too: the carried block follows the courier lines
+    let s = vec![CourierSummary { courier: "Ali".into(), delivered: 1, ..CourierSummary::default() }];
+    let lines = report_lines(&s, &all[..1], 3);
+    assert_eq!(lines.iter().filter(|(l, _)| l == "YETKAZMALAR").count(), 1);
+    assert_eq!(lines.last().map(|(l, _)| l.as_str()), Some("  №1 · Ali · yetkazildi"));
+}
+
 // ---- courier list sync (cafe_config kind `courier`) ----
 
 /// Replays every pending outbox event of `from` into `to` as pulled events of another kassa (seq from `seq0`).
@@ -406,6 +494,29 @@ fn couriers_saved_before_sync_are_sent_with_the_next_edit() {
     assert_eq!(DeliverySettings::load(&db).default_fee, 5_000, "the fee stays local and untouched");
 }
 
+#[test]
+fn courier_added_again_after_removal_is_synced() {
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    a.delivery_add_courier("Ali").unwrap();
+    a.delivery_remove_courier("Ali").unwrap();
+    a.delivery_add_courier("ali ").unwrap();
+    let ev = courier_events(&a);
+    assert_eq!(ev.len(), 3, "add, remove and the re-add are all queued: {ev:?}");
+    assert!(ev[1]["data"].is_null());
+    assert_eq!((ev[2]["key"].as_str(), ev[2]["data"]["name"].as_str()), (Some("ali"), Some("ali")));
+    let stamps: Vec<_> = ev.iter().map(|e| parse_ts(e["updated_at"].as_str().unwrap_or(""))).collect();
+    assert!(stamps[2] > stamps[1] && stamps[1] > stamps[0], "each change is newer than the last: {stamps:?}");
+    // the other kassa ends with the courier back in its list
+    replay(&a, &b, 1);
+    assert_eq!(DeliverySettings::load(&b).couriers, vec!["ali".to_string()]);
+    // and a second removal travels too
+    a.delivery_remove_courier("ALI").unwrap();
+    let ev = courier_events(&a);
+    assert_eq!(ev.len(), 4);
+    assert!(ev[3]["data"].is_null());
+}
+
 // ---- status sync (event `cafe_delivery_status`) ----
 
 fn status_events(db: &Database) -> Vec<serde_json::Value> {
@@ -433,14 +544,87 @@ fn apply_status(db: &Database, payload: serde_json::Value) -> Result<crate::db::
 #[test]
 fn status_merge_rule() {
     let (t1, t2) = ("2026-12-28T10:00:00Z", "2026-12-28T10:05:00+00:00");
-    assert!(status_wins(ST_COOKING, t1, ST_ON_WAY, t2));
-    assert!(!status_wins(ST_ON_WAY, t2, ST_ON_WAY, t1), "older loses");
-    assert!(status_wins(ST_ON_WAY, t1, ST_ON_WAY, t1), "equal stamp applies (idempotent replay)");
-    assert!(!status_wins(ST_DELIVERED, t1, ST_ON_WAY, t2), "delivered only yields to cancelled");
-    assert!(status_wins(ST_DELIVERED, t2, ST_CANCELLED, t1), "cancel beats everything, even older");
-    assert!(!status_wins(ST_CANCELLED, t1, ST_DELIVERED, t2), "cancelled is final");
-    assert!(status_wins(ST_COOKING, "", ST_ON_WAY, t1), "unparsable current stamp loses");
-    assert!(!status_wins(ST_COOKING, t1, ST_ON_WAY, "kecha"));
+    assert!(status_wins(ST_COOKING, "", t1, ST_ON_WAY, "Ali", t2));
+    assert!(status_wins(ST_COOKING, "", t2, ST_ON_WAY, "Ali", t1), "on_way beats cooking whatever the clocks say");
+    assert!(!status_wins(ST_ON_WAY, "Ali", t2, ST_ON_WAY, "Vali", t1), "older loses");
+    assert!(status_wins(ST_ON_WAY, "Ali", t1, ST_ON_WAY, "Ali", t1), "equal version applies (idempotent replay)");
+    assert!(status_wins(ST_ON_WAY, "Ali", t1, ST_ON_WAY, "Vali", t1), "equal stamp: the greater courier wins");
+    assert!(!status_wins(ST_ON_WAY, "Vali", t1, ST_ON_WAY, "Ali", t1));
+    assert!(!status_wins(ST_DELIVERED, "Ali", t1, ST_ON_WAY, "Vali", t2), "a newer on_way cannot reopen delivered");
+    assert!(status_wins(ST_ON_WAY, "Vali", t2, ST_DELIVERED, "Ali", t1), "delivered beats an open status, even newer");
+    assert!(status_wins(ST_DELIVERED, "Ali", t1, ST_DELIVERED, "Ali", t2), "delivered vs delivered: newer wins");
+    assert!(!status_wins(ST_DELIVERED, "Ali", t2, ST_DELIVERED, "Ali", t1));
+    assert!(status_wins(ST_DELIVERED, "Ali", t2, ST_CANCELLED, "Ali", t1), "cancel beats everything, even older");
+    assert!(!status_wins(ST_CANCELLED, "Ali", t1, ST_DELIVERED, "Ali", t2), "cancelled is final");
+    assert!(status_wins(ST_COOKING, "", "", ST_ON_WAY, "Ali", t1), "unparsable current stamp loses");
+    assert!(!status_wins(ST_ON_WAY, "Ali", t1, ST_ON_WAY, "Ali", "kecha"));
+}
+
+/// Applies versions one by one with the merge rule (like `apply_remote_status`); returns the final version.
+fn fold_versions(order: &[(&'static str, &'static str, &'static str)]) -> (&'static str, &'static str, &'static str) {
+    let mut cur = (ST_COOKING, "", "2026-12-28T09:00:00Z");
+    for v in order {
+        if status_wins(cur.0, cur.1, cur.2, v.0, v.1, v.2) {
+            cur = *v;
+        }
+    }
+    cur
+}
+
+#[test]
+fn status_merge_is_independent_of_arrival_order() {
+    let versions = [
+        (ST_ON_WAY, "Ali", "2026-12-28T10:00:00Z"),
+        (ST_ON_WAY, "Vali", "2026-12-28T10:00:00Z"),
+        (ST_ON_WAY, "Sardor", "2026-12-28T10:30:00Z"), // a fast clock on another kassa
+        (ST_DELIVERED, "Ali", "2026-12-28T10:10:00Z"),
+        (ST_DELIVERED, "Vali", "2026-12-28T10:20:00Z"),
+        (ST_CANCELLED, "Ali", "2026-12-28T10:05:00Z"),
+        (ST_CANCELLED, "", "2026-12-28T10:06:00Z"),
+    ];
+    // every pair, both orders
+    for a in &versions {
+        for b in &versions {
+            assert_eq!(fold_versions(&[*a, *b]), fold_versions(&[*b, *a]), "{a:?} / {b:?}");
+        }
+    }
+    // the delivered-vs-newer-on_way case of the review: delivered wins both ways
+    let (d, w) = (versions[3], versions[2]);
+    assert_eq!(fold_versions(&[d, w]).0, ST_DELIVERED);
+    assert_eq!(fold_versions(&[w, d]).0, ST_DELIVERED);
+    // all of them, forwards and backwards
+    let mut rev = versions;
+    rev.reverse();
+    assert_eq!(fold_versions(&versions), fold_versions(&rev));
+    assert_eq!(fold_versions(&versions), versions[6]);
+}
+
+#[test]
+fn kassas_converge_whatever_order_status_events_arrive() {
+    // kassa a sold the order; b and c mirror it and receive the same two events in opposite orders
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    let c = Database::open_in_memory().unwrap();
+    for db in [&a, &b, &c] {
+        enable(db, true);
+    }
+    let pid = product(&a, 25_000);
+    let s1 = sell(&a, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    replay(&a, &b, 1);
+    replay(&a, &c, 1);
+    let delivered = serde_json::json!({"sale_id": s1.id, "order_id": "", "status": "delivered", "courier": "Ali", "updated_at": "2026-12-28T10:00:00Z"});
+    // a kassa with a fast clock reassigns after the order was already delivered elsewhere
+    let on_way = serde_json::json!({"sale_id": s1.id, "order_id": "", "status": "on_way", "courier": "Vali", "updated_at": "2026-12-28T11:00:00Z"});
+    apply_status(&b, delivered.clone()).unwrap();
+    apply_status(&b, on_way.clone()).unwrap();
+    apply_status(&c, on_way.clone()).unwrap();
+    apply_status(&c, delivered.clone()).unwrap();
+    assert_eq!(remote_status(&b, &s1.id), (ST_DELIVERED.to_string(), "Ali".to_string()));
+    assert_eq!(remote_status(&b, &s1.id), remote_status(&c, &s1.id));
+    // the selling kassa itself converges too, both orders
+    apply_status(&a, on_way).unwrap();
+    apply_status(&a, delivered).unwrap();
+    assert_eq!(status_of(&a, &s1.id), (ST_DELIVERED.to_string(), "Ali".to_string()));
 }
 
 #[test]
@@ -530,6 +714,29 @@ fn status_syncs_to_the_other_kassa_and_back() {
     ] {
         assert!(apply_status(&b, bad.clone()).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn remote_cod_delivery_names_the_selling_kassa() {
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    enable(&a, true);
+    enable(&b, true);
+    a.set_setting(crate::db::remote::SETTING_KASSA_NO, "2").unwrap();
+    let pid = product(&a, 25_000);
+    let cod = sell(&a, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap();
+    let paid = sell(&a, &pid, None, meta("delivery", Some(info(5_000, "paid")))).unwrap();
+    replay(&a, &b, 1);
+    let rows = b.delivery_rows(50).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r.sale_id == id).cloned().unwrap();
+    assert_eq!(row(&cod.id).kassa_no, 2);
+    assert_eq!(remote_cod_note(&row(&cod.id)).as_deref(), Some("Naqd pul (60 000 so'm) sotgan kassaga topshirilsin (Kassa 2)"));
+    assert_eq!(remote_cod_note(&row(&paid.id)), None, "prepaid: no cash to hand over");
+    let own = a.delivery_rows(50).unwrap();
+    assert!(own.iter().all(|r| r.kassa_no == 0 && remote_cod_note(r).is_none()), "own orders: no note");
+    let mut unknown = row(&cod.id);
+    unknown.kassa_no = 0;
+    assert_eq!(remote_cod_note(&unknown).as_deref(), Some("Naqd pul (60 000 so'm) sotgan kassaga topshirilsin (boshqa kassa)"));
 }
 
 #[test]

@@ -61,6 +61,8 @@ pub(crate) fn sign_out(ui: &MainWindow, st: &mut AppState) {
     st.oversell_approver = None;
     st.pending_cashop_owner = false;
     st.cashop_approver = None;
+    st.pending_z_owner = false;
+    st.z_cod_approver = None;
     st.pin_buffer.clear();
     st.current_staff = None;
     st.no_receipt = false;
@@ -212,6 +214,7 @@ pub(crate) fn lock_ombor(ui: &MainWindow, st: &mut AppState) {
     st.pending_refund = None;
     st.pending_oversell = false;
     st.pending_cashop_owner = false;
+    st.pending_z_owner = false;
     st.pin_buffer.clear();
     ui.set_intake_modal_open(false);
     ui.set_keyboard_open(false);

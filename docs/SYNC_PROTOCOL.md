@@ -148,9 +148,12 @@ travels in its `sale` (`cafe.delivery`, status implicitly `cooking`); every late
   "updated_at": "<RFC 3339>"}`, entity id = sale id, idempotent by event id. Queued in the SAME SQLite transaction as the
   change: "Yo'lda" (courier picked / reassigned), "Yetkazildi" (the courier came back, COD cash handed over), and the refund
   of a delivery order (`cancelled`, courier kept). A local change is stamped `max(now, row version + 1 ms)`.
-- **Merge rule** (server `models.DeliveryStatusWins` = desktop `delivery::status_wins`): `cancelled` is final and beats
-  everything (even an older stamp); `delivered` only yields to `cancelled`; otherwise the newer `updated_at` wins (equal applies
-  again). So a late "Yo'lda" from a kassa with a skewed clock can never reopen a delivered / cancelled order.
+- **Merge rule** (server `models.DeliveryStatusWins` = desktop `delivery::status_wins`), independent of arrival order:
+  rank `cancelled` > `delivered` > `on_way` > cooking (no event yet) wins regardless of the stamps (`cancelled` is final,
+  `delivered` beats any open status even with an older stamp); within the same status the newer `updated_at` wins, an equal
+  stamp goes to the greater courier string, and a fully equal version applies again (idempotent). So every kassa and the
+  server converge whatever order the events arrive in, and a "Yo'lda" from a kassa with a skewed clock can never reopen a
+  delivered / cancelled order.
 - Server: validation (failure -> `rejected_ids`): `sale_id` 1..100 characters, `status` in the list (`cooking` is never sent),
   `updated_at` RFC 3339, courier clipped to 500 characters. Applied to the delivery order of that sale:
   `cafe_orders.delivery_status`, `delivery_courier` (an empty courier keeps the stored one), `delivery_status_at`,

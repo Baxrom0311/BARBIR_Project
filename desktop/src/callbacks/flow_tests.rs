@@ -61,6 +61,8 @@ fn harness() -> Harness {
         oversell_approved: false,
         oversell_approver: None,
         pending_cashop_owner: false,
+        pending_z_owner: false,
+        z_cod_approver: None,
         cashop_approver: None,
         shift_cash_digits: String::new(),
         quick_selected: String::new(),
@@ -845,5 +847,87 @@ fn ux_cashier_scan_on_cheklar_chips_remainder_and_reprint() {
     h.ui.invoke_reprint_done_receipt();
     assert_eq!(h.ui.get_toast_message().as_str(), "Chek topilmadi");
     assert!(!h.ui.get_toast_sticky());
+    reset_pin_guard();
+}
+
+#[test]
+fn z_close_with_cash_on_delivery_still_out_needs_the_owner_pin() {
+    let _serial = PIN_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    reset_pin_guard();
+    let h = harness();
+    {
+        let st = h.state.borrow();
+        st.db.create_staff("Dilnoza", ROLE_CASHIER, "2222").expect("staff");
+        st.db.set_default_opening_cash(100_000).expect("opening cash");
+        let mut f = crate::cafe::features::CafeFeatures::preset("fastfood");
+        f.delivery = true;
+        f.save(&st.db).expect("features");
+    }
+    h.sign_in("2222");
+    h.ui.invoke_shift_confirm_expected();
+    // a "Kuryer oladi" delivery: 5 x 2 000 = 10 000, the courier has not brought the cash yet
+    {
+        let pid = h.product();
+        let st = h.state.borrow();
+        let shift = st.db.open_shift_of(&h.staff_id("Dilnoza")).ok().flatten().expect("open shift");
+        let delivery = crate::cafe::delivery::DeliveryInfo {
+            phone: "90 123 45 67".into(),
+            address: "Chilonzor 9".into(),
+            payment: crate::cafe::delivery::PAY_COD.into(),
+            ..Default::default()
+        };
+        st.db
+            .complete_sale(CheckoutInput {
+                cafe: Some(crate::cafe::orders::CafeOrderMeta {
+                    order_type: "delivery".into(),
+                    delivery: Some(delivery),
+                    ..Default::default()
+                }),
+                split: None,
+                shift_id: shift.id,
+                cashier_name: "Dilnoza".into(),
+                payment_method: PaymentMethod::Cash,
+                customer_name: String::new(),
+                customer_phone: String::new(),
+                discount_uzs: 0,
+                paid_uzs: 0,
+                items: vec![CheckoutItemInput { product_id: pid, sold_as_pack: false, input_qty: 5, marking_code: None }],
+            })
+            .expect("delivery sale");
+    }
+    {
+        let mut st = h.state.borrow_mut();
+        crate::callbacks::shift_screens::open_z(&h.ui, &mut st);
+    }
+    assert!(h.ui.get_z_warning().contains("1 ta naqd yetkazma"), "{}", h.ui.get_z_warning());
+    for d in ["1", "1", "0", "0", "0", "0"] {
+        h.ui.invoke_z_key(d.into());
+    }
+    assert_eq!(h.ui.get_z_diff_kind(), 1, "the expected cash includes the courier's 10 000");
+    // the close asks for the owner's PIN instead of closing
+    h.ui.invoke_z_confirm();
+    assert!(h.ui.get_z_open());
+    assert!(h.ui.get_pin_modal_open());
+    assert!(h.ui.get_pin_error().contains("egasining PIN"), "{}", h.ui.get_pin_error());
+    // the cashier's own PIN is not enough
+    for d in "2222".chars() {
+        h.ui.invoke_pin_digit(d.to_string().into());
+    }
+    h.ui.invoke_pin_submit();
+    assert!(h.ui.get_z_open() && h.ui.get_is_authenticated());
+    assert!(h.ui.get_pin_error().contains("egasining"), "{}", h.ui.get_pin_error());
+    // the owner's PIN closes the shift
+    for d in "1111".chars() {
+        h.ui.invoke_pin_digit(d.to_string().into());
+    }
+    h.ui.invoke_pin_submit();
+    assert!(!h.ui.get_pin_modal_open());
+    assert!(!h.ui.get_z_open());
+    assert!(!h.ui.get_is_authenticated());
+    let st = h.state.borrow();
+    let closed = st.db.list_recent_shifts(5).expect("shifts").remove(0);
+    assert_eq!((closed.status.as_str(), closed.actual_cash), ("closed", Some(110_000)));
+    assert!(!st.pending_z_owner && st.z_cod_approver.is_none(), "the approval was used by that one close");
+    drop(st);
     reset_pin_guard();
 }

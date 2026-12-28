@@ -389,6 +389,8 @@ fn main() {
         oversell_approved: false,
         oversell_approver: None,
         pending_cashop_owner: false,
+        pending_z_owner: false,
+        z_cod_approver: None,
         cashop_approver: None,
         shift_cash_digits: String::new(),
         quick_selected: String::new(),
