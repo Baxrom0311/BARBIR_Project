@@ -429,7 +429,7 @@ pub(crate) fn start_synchronized_shift_report_print(
 
     let receipt_cfg = crate::hardware::receipt_config::ReceiptConfig::load(&state.db);
     // Kafe yetkazish: kuryerlar bo'yicha blok (do'konda / yetkazmasiz bo'sh -> hisobot o'zgarmaydi).
-    let delivery_lines = crate::cafe::delivery::shift_report_lines(&state.db.delivery_shift_summary(&shift.id).unwrap_or_default());
+    let delivery_lines = crate::cafe::delivery::print_lines(&state.db, &shift.id);
     let escpos_bytes = build_shift_report_escpos_with_extra(
         &store_name,
         &shift,

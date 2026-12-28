@@ -327,7 +327,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 let who = st.db.authenticate_pin(&st.pin_buffer).unwrap_or(None);
                 // A refund needs the owner's PIN; the Ombor button also lets the warehouse clerk in.
                 // A refund, a sale into negative stock and a big cash operation each need the OWNER's own PIN.
-                let owner_only = st.pending_refund.is_some() || st.pending_oversell || st.pending_cashop_owner;
+                let owner_only = st.pending_refund.is_some() || st.pending_oversell || st.pending_cashop_owner || st.pending_z_owner;
                 let valid = match (&who, owner_only) {
                     (Some(w), true) => w.role == crate::db::staff::ROLE_OWNER,
                     (Some(w), false) => w.role != crate::db::staff::ROLE_CASHIER,
@@ -362,6 +362,12 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         st.cashop_approver = owner_name;
                         drop(st);
                         ui.invoke_cashop_confirm();
+                    } else if st.pending_z_owner {
+                        // Z close with cash-on-delivery orders still out: the very same close again, approved.
+                        st.pending_z_owner = false;
+                        st.z_cod_approver = owner_name;
+                        drop(st);
+                        ui.invoke_z_confirm();
                     }
                 } else if valid {
                     st.pin_buffer.clear();
@@ -417,6 +423,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 st.pending_refund = None;
                 st.pending_oversell = false;
                 st.pending_cashop_owner = false;
+                st.pending_z_owner = false;
                 st.pin_buffer.clear();
             }
         });

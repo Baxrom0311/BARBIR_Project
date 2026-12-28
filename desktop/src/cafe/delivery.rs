@@ -344,7 +344,8 @@ pub fn migrate_delivery(conn: &Connection) -> rusqlite::Result<()> {
             status TEXT NOT NULL DEFAULT 'cooking',
             courier TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            settled_at TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_cafe_deliveries_status ON cafe_deliveries(status, created_at);
 
@@ -375,7 +376,22 @@ pub fn migrate_delivery(conn: &Connection) -> rusqlite::Result<()> {
             landmark TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL
         );",
-    )
+    )?;
+    // `settled_at` (local clock): when THIS kassa first saw the order delivered / cancelled, so the X / Z report of
+    // a later shift can list the cash-on-delivery orders of earlier shifts settled in it ("Oldingi smenadan").
+    // Added to tables made before it; rows already settled get their status stamp.
+    let has_settled: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('cafe_deliveries') WHERE name = 'settled_at')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_settled {
+        conn.execute_batch(
+            "ALTER TABLE cafe_deliveries ADD COLUMN settled_at TEXT NOT NULL DEFAULT '';
+             UPDATE cafe_deliveries SET settled_at = updated_at WHERE status IN ('delivered', 'cancelled');",
+        )?;
+    }
+    Ok(())
 }
 
 /// Called by `orders::insert_order_tx_with_components` in the checkout transaction (the info is already
@@ -534,6 +550,7 @@ fn write_status_tx(conn: &Connection, table: Table, cur: &StatusRow, status: &st
         &format!("UPDATE {} SET status = ?2, courier = ?3, updated_at = ?4 WHERE sale_id = ?1", table.name()),
         params![cur.sale_id, status, courier, updated_at],
     )?;
+    mark_settled_tx(conn, table, &cur.sale_id, status)?;
     let payload = serde_json::json!({
         "sale_id": cur.sale_id,
         "order_id": cur.order_id,
@@ -542,6 +559,19 @@ fn write_status_tx(conn: &Connection, table: Table, cur: &StatusRow, status: &st
         "updated_at": updated_at,
     });
     crate::db::enqueue_outbox(conn, STATUS_EVENT, &cur.sale_id, &payload)
+}
+
+/// First time this kassa's own delivery becomes delivered / cancelled: `settled_at` = local now (the shift the cash
+/// difference shows up in). A later change (delivered -> cancelled) keeps the first stamp. Mirror rows: nothing.
+fn mark_settled_tx(conn: &Connection, table: Table, sale_id: &str, status: &str) -> DbResult<()> {
+    if table != Table::Local || !matches!(status, ST_DELIVERED | ST_CANCELLED) {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE cafe_deliveries SET settled_at = ?2 WHERE sale_id = ?1 AND settled_at = ''",
+        params![sale_id, now_iso()],
+    )?;
+    Ok(())
 }
 
 /// Pulled `cafe_delivery_status` of another kassa: applied to this kassa's row (own or mirror) by [`status_wins`];
@@ -571,6 +601,7 @@ pub(crate) fn apply_remote_status(conn: &Connection, payload: &serde_json::Value
         &format!("UPDATE {} SET status = ?2, courier = ?3, updated_at = ?4 WHERE sale_id = ?1", table.name()),
         params![sale_id, status, courier, updated_at],
     )?;
+    mark_settled_tx(conn, table, &sale_id, &status)?;
     Ok(RemoteOutcome::Applied { catalog_changed: false, warnings: Vec::new() })
 }
 
@@ -693,6 +724,28 @@ pub struct CourierSummary {
     pub cod_handed: i64,
     /// Cash-on-delivery money still with the courier / to collect (open `cod` orders).
     pub cod_pending: i64,
+}
+
+/// A cash-on-delivery order of the shift whose money is still out (Z close: warning + owner PIN).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCod {
+    pub sale_id: String,
+    pub order_no: i64,
+    /// "" = no courier yet (still cooking).
+    pub courier: String,
+    pub total_uzs: i64,
+}
+
+/// A cash-on-delivery order sold in an EARLIER shift and settled (delivered / cancelled) during this one: its cash is
+/// in the earlier shift's expected cash, so it explains a surplus in this drawer ("Oldingi smenadan").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedCod {
+    pub sale_id: String,
+    pub order_no: i64,
+    pub courier: String,
+    /// `delivered` | `cancelled`.
+    pub status: String,
+    pub total_uzs: i64,
 }
 
 impl Database {
@@ -858,6 +911,56 @@ impl Database {
             Ok(summarize(&rows))
         })
     }
+
+    /// Cash-on-delivery orders sold in `shift_id` that are still open (cooking / on the way), oldest first.
+    pub fn delivery_open_cod(&self, shift_id: &str) -> DbResult<Vec<OpenCod>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT d.sale_id, COALESCE(o.order_no, 0), d.courier, s.total_uzs
+                 FROM cafe_deliveries d JOIN sales s ON s.id = d.sale_id
+                 LEFT JOIN cafe_orders o ON o.sale_id = d.sale_id
+                 WHERE s.shift_id = ?1 AND d.payment = 'cod' AND d.status IN ('cooking', 'on_way')
+                 ORDER BY d.created_at",
+            )?;
+            let rows = stmt
+                .query_map(params![shift_id], |r| {
+                    Ok(OpenCod { sale_id: r.get(0)?, order_no: r.get(1)?, courier: r.get(2)?, total_uzs: r.get(3)? })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Cash-on-delivery orders sold BEFORE `shift_id` opened (an earlier shift of this kassa) and settled while it
+    /// was open (`settled_at` between its opening and its close / now), in settle order. Empty for shops.
+    pub fn delivery_carried_in(&self, shift_id: &str) -> DbResult<Vec<CarriedCod>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT d.sale_id, COALESCE(o.order_no, 0), d.courier, d.status, s.total_uzs
+                 FROM cafe_deliveries d JOIN sales s ON s.id = d.sale_id
+                 LEFT JOIN cafe_orders o ON o.sale_id = d.sale_id
+                 JOIN shifts sh ON sh.id = ?1
+                 WHERE d.payment = 'cod' AND d.status IN ('delivered', 'cancelled') AND d.settled_at <> ''
+                   AND s.shift_id <> sh.id
+                   AND julianday(s.created_at) <= julianday(sh.opened_at)
+                   AND julianday(d.settled_at) >= julianday(sh.opened_at)
+                   AND (sh.closed_at IS NULL OR sh.closed_at = '' OR julianday(d.settled_at) <= julianday(sh.closed_at))
+                 ORDER BY d.settled_at, d.created_at",
+            )?;
+            let rows = stmt
+                .query_map(params![shift_id], |r| {
+                    Ok(CarriedCod {
+                        sale_id: r.get(0)?,
+                        order_no: r.get(1)?,
+                        courier: r.get(2)?,
+                        status: r.get(3)?,
+                        total_uzs: r.get(4)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
 }
 
 /// Folds `(courier, status, payment, fee, total)` rows into per-courier summaries (input sorted by courier).
@@ -925,10 +1028,55 @@ pub fn shift_report_lines(summary: &[CourierSummary]) -> Vec<(String, String)> {
     lines
 }
 
-/// On-screen `(label, value, red)` rows of the courier block (X card, Z close): the printed lines, money still with
-/// a courier in red.
-pub fn rows_of(summary: &[CourierSummary]) -> Vec<(String, String, bool)> {
-    shift_report_lines(summary)
+/// "Oldingi smenadan" lines: cash-on-delivery orders of earlier shifts settled in this one (their cash is in the
+/// earlier shift's expected cash, so this drawer may hold that much more). `limit` caps the order lines (screen);
+/// the rest is one "va yana N ta" line. Empty when there are none.
+pub fn carried_lines(carried: &[CarriedCod], limit: usize) -> Vec<(String, String)> {
+    if carried.is_empty() {
+        return Vec::new();
+    }
+    let f = crate::db::format_uzs;
+    let total = carried.iter().fold(0i64, |acc, c| acc.saturating_add(c.total_uzs));
+    let mut lines = vec![(format!("Oldingi smenadan ({} ta):", carried.len()), format!("{} so'm", f(total)))];
+    for c in carried.iter().take(limit) {
+        let who = if c.courier.is_empty() { "kuryersiz" } else { c.courier.as_str() };
+        let what = if c.status == ST_CANCELLED { "bekor (vozvrat)" } else { "yetkazildi" };
+        lines.push((format!("  №{} · {who} · {what}", c.order_no), format!("{} so'm", f(c.total_uzs))));
+    }
+    if carried.len() > limit {
+        lines.push((format!("  va yana {} ta", carried.len() - limit), String::new()));
+    }
+    lines
+}
+
+/// The whole courier block of an X / Z report: this shift's couriers, then "Oldingi smenadan". Empty when both are.
+pub fn report_lines(summary: &[CourierSummary], carried: &[CarriedCod], carried_limit: usize) -> Vec<(String, String)> {
+    let mut lines = shift_report_lines(summary);
+    if !carried.is_empty() {
+        if lines.is_empty() {
+            lines.push(("YETKAZMALAR".to_string(), String::new()));
+        }
+        lines.extend(carried_lines(carried, carried_limit));
+    }
+    lines
+}
+
+/// Printed courier block of a shift read from the database (every carried order listed; read errors = no lines).
+pub fn print_lines(db: &Database, shift_id: &str) -> Vec<(String, String)> {
+    report_lines(
+        &db.delivery_shift_summary(shift_id).unwrap_or_default(),
+        &db.delivery_carried_in(shift_id).unwrap_or_default(),
+        usize::MAX,
+    )
+}
+
+/// Carried orders shown one by one on the X card / Z screen (rows are 46 px tall there).
+const SCREEN_CARRIED_LIMIT: usize = 3;
+
+/// On-screen `(label, value, red)` rows of the courier block (X card, Z close): the printed lines (at most
+/// [`SCREEN_CARRIED_LIMIT`] carried orders), money still with a courier in red.
+pub fn rows_of(summary: &[CourierSummary], carried: &[CarriedCod]) -> Vec<(String, String, bool)> {
+    report_lines(summary, carried, SCREEN_CARRIED_LIMIT)
         .into_iter()
         .map(|(label, value)| {
             let red = label.contains("Topshirishi kerak") || label.starts_with("Kuryerlarda");
@@ -939,24 +1087,55 @@ pub fn rows_of(summary: &[CourierSummary]) -> Vec<(String, String, bool)> {
 
 /// [`rows_of`] for a shift read from the database (a read error gives no rows: the report still shows).
 pub fn screen_rows(db: &Database, shift_id: &str) -> Vec<(String, String, bool)> {
-    rows_of(&db.delivery_shift_summary(shift_id).unwrap_or_default())
-}
-
-/// Z close warning while couriers still hold cash-on-delivery money ("" = nothing to warn about).
-pub fn z_warning(summary: &[CourierSummary]) -> String {
-    let pending = pending_cod_total(summary);
-    if pending <= 0 {
-        return String::new();
-    }
-    let open: i64 = summary.iter().filter(|c| c.cod_pending > 0).map(|c| c.open).sum();
-    format!(
-        "Diqqat: kuryerlarda hali {} so'm naqd bor ({open} ta yetkazma). Kutilgan naqd bu pulni o'z ichiga oladi: \
-         kuryer qaytib \"Yetkazildi\" belgilanganidan keyin sanang yoki farqni shu bilan izohlang.",
-        crate::db::format_uzs(pending)
+    rows_of(
+        &db.delivery_shift_summary(shift_id).unwrap_or_default(),
+        &db.delivery_carried_in(shift_id).unwrap_or_default(),
     )
 }
 
+/// Z close warning while cash-on-delivery orders of the shift are still out ("" = nothing to warn about): lists
+/// them (at most 3, then "va yana N ta"); closing anyway needs the owner's PIN (`z_confirm`).
+pub fn z_warning(open: &[OpenCod]) -> String {
+    if open.is_empty() {
+        return String::new();
+    }
+    let f = crate::db::format_uzs;
+    let total = open.iter().fold(0i64, |acc, o| acc.saturating_add(o.total_uzs));
+    let mut list: Vec<String> = open
+        .iter()
+        .take(3)
+        .map(|o| {
+            let who = if o.courier.is_empty() { "kuryersiz" } else { o.courier.as_str() };
+            format!("№{} {who} {}", o.order_no, f(o.total_uzs))
+        })
+        .collect();
+    if open.len() > 3 {
+        list.push(format!("va yana {} ta", open.len() - 3));
+    }
+    format!(
+        "Diqqat: {} ta naqd yetkazma yopilmagan ({}), jami {} so'm hali kassaga kelmagan. Kutilgan naqd bu pulni o'z ichiga \
+         oladi. Avval \"Yetkazildi\" belgilang; baribir yopish uchun egasining PIN-kodi kerak.",
+        open.len(),
+        list.join(", "),
+        f(total)
+    )
+}
+
+/// Cash-difference reason of a Z close the owner approved while cash-on-delivery orders were still out: the typed
+/// reason plus who approved and how much was out (stored only when the count differs, like every reason).
+pub fn z_close_reason(reason: &str, open: &[OpenCod], approver: Option<&str>) -> String {
+    let Some(name) = approver.filter(|_| !open.is_empty()) else { return reason.to_string() };
+    let total = open.iter().fold(0i64, |acc, o| acc.saturating_add(o.total_uzs));
+    let note = format!("Kuryerlarda naqd: {} so'm ({} ta), egasi ruxsat berdi: {name}", crate::db::format_uzs(total), open.len());
+    if reason.trim().is_empty() {
+        note
+    } else {
+        format!("{} · {note}", reason.trim())
+    }
+}
+
 /// Cash still with couriers in the shift (open `cod` orders).
+#[cfg(test)]
 pub fn pending_cod_total(summary: &[CourierSummary]) -> i64 {
     summary.iter().fold(0i64, |acc, c| acc.saturating_add(c.cod_pending))
 }

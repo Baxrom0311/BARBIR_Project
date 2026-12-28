@@ -154,9 +154,9 @@ fn summary_groups_couriers_and_splits_cod_money() {
     assert!(lines.iter().any(|(l, v)| l == "Kuryersiz:" && v == "0 ta yetkazdi"));
     assert!(lines.iter().any(|(l, v)| l == "  Naqd topshirdi:" && v == "50 000 so'm"));
     assert!(lines.iter().any(|(l, v)| l.starts_with("Kuryerlarda") && v == "100 000 so'm"));
-    assert!(rows_of(&s).iter().any(|(l, _, red)| l.starts_with("Kuryerlarda") && *red));
-    assert!(z_warning(&s).contains("100 000 so'm"));
+    assert!(rows_of(&s, &[]).iter().any(|(l, _, red)| l.starts_with("Kuryerlarda") && *red));
     assert!(shift_report_lines(&[]).is_empty(), "no deliveries: report unchanged");
+    assert!(report_lines(&[], &[], usize::MAX).is_empty(), "no deliveries: report unchanged");
     assert_eq!(z_warning(&[]), "");
 }
 
@@ -323,6 +323,85 @@ fn refund_cancels_the_delivery_and_nets_the_cash() {
     assert_eq!(shift.expected_cash, before, "COD sale + refund net to zero: the drawer never got that cash");
     assert!(db.delivery_shift_summary(&shift.id).unwrap().is_empty());
     assert!(db.delivery_set_status(&a.id, ST_ON_WAY, "Ali").is_err(), "cancelled is final");
+}
+
+#[test]
+fn cod_cash_crossing_a_shift_boundary() {
+    let db = Database::open_in_memory().unwrap();
+    enable(&db, true);
+    let pid = product(&db, 25_000);
+    let a = sell(&db, &pid, None, meta("delivery", Some(info(10_000, "cod")))).unwrap(); // 60 000
+    let b = sell(&db, &pid, None, meta("delivery", Some(info(5_000, "cod")))).unwrap(); // 55 000
+    let _paid = sell(&db, &pid, None, meta("delivery", Some(info(5_000, "paid")))).unwrap();
+    let sh1 = db.get_open_shift().unwrap().unwrap();
+    db.delivery_set_status(&a.id, ST_ON_WAY, "Ali").unwrap();
+
+    // Z close of shift 1: both COD orders are still out -> listed in the warning (owner PIN to close anyway)
+    let open = db.delivery_open_cod(&sh1.id).unwrap();
+    assert_eq!(open.iter().map(|o| (o.sale_id.clone(), o.courier.clone(), o.total_uzs)).collect::<Vec<_>>(),
+        vec![(a.id.clone(), "Ali".to_string(), 60_000), (b.id.clone(), String::new(), 55_000)]);
+    let w = z_warning(&open);
+    assert!(w.contains("2 ta naqd yetkazma") && w.contains("Ali 60 000") && w.contains("kuryersiz 55 000"), "{w}");
+    assert!(w.contains("115 000 so'm") && w.contains("PIN"), "{w}");
+    assert_eq!(z_close_reason("kam", &open, None), "kam", "no approval: reason unchanged");
+    assert_eq!(z_close_reason("kam", &[], Some("Ega")), "kam");
+    assert_eq!(z_close_reason("kam", &open, Some("Ega")), "kam · Kuryerlarda naqd: 115 000 so'm (2 ta), egasi ruxsat berdi: Ega");
+
+    // the sales happened clearly before shift 2 (no same-millisecond ambiguity in the test)
+    db.with_conn(|c| {
+        c.execute("UPDATE sales SET created_at = '2026-01-01T10:00:00+00:00' WHERE id IN (?1, ?2)", [&a.id, &b.id])?;
+        Ok(())
+    })
+    .unwrap();
+    let expected = db.get_open_shift().unwrap().unwrap().expected_cash;
+    db.close_shift(&sh1.id, expected - 115_000).unwrap();
+
+    // shift 2: the courier brings a's cash, b is cancelled (refund)
+    let sh2 = db.ensure_open_shift("Ali", 0).unwrap();
+    assert!(db.delivery_carried_in(&sh2.id).unwrap().is_empty());
+    db.delivery_set_status(&a.id, ST_DELIVERED, "").unwrap();
+    db.refund_sale(&b.id, "Ali").unwrap();
+    let carried = db.delivery_carried_in(&sh2.id).unwrap();
+    assert_eq!(
+        carried.iter().map(|c| (c.sale_id.clone(), c.courier.clone(), c.status.clone(), c.total_uzs)).collect::<Vec<_>>(),
+        vec![(a.id.clone(), "Ali".to_string(), ST_DELIVERED.to_string(), 60_000), (b.id.clone(), String::new(), ST_CANCELLED.to_string(), 55_000)]
+    );
+    assert!(db.delivery_carried_in(&sh1.id).unwrap().is_empty(), "shift 1 was closed before they settled");
+    assert!(db.delivery_open_cod(&sh2.id).unwrap().is_empty(), "shift 2 sold nothing");
+
+    // X / Z block of shift 2: only "Oldingi smenadan" (no own deliveries)
+    let rows = screen_rows(&db, &sh2.id);
+    assert_eq!(rows[0].0, "YETKAZMALAR");
+    assert_eq!((rows[1].0.as_str(), rows[1].1.as_str()), ("Oldingi smenadan (2 ta):", "115 000 so'm"));
+    assert!(rows[2].0.ends_with("· Ali · yetkazildi") && rows[2].1 == "60 000 so'm", "{rows:?}");
+    assert!(rows[3].0.ends_with("· kuryersiz · bekor (vozvrat)"), "{rows:?}");
+    assert_eq!(print_lines(&db, &sh2.id).len(), 4);
+
+    // a later cancel of a delivered order keeps its first settle stamp (it stays in the shift it was delivered in)
+    let settled = |id: &str| -> String {
+        db.with_conn(|c| Ok(c.query_row("SELECT settled_at FROM cafe_deliveries WHERE sale_id = ?1", [id], |r| r.get(0))?)).unwrap()
+    };
+    let first = settled(&a.id);
+    db.refund_sale(&a.id, "Ali").unwrap();
+    assert_eq!(settled(&a.id), first);
+}
+
+#[test]
+fn carried_lines_cap_the_screen_list() {
+    let c = |n: i64| CarriedCod { sale_id: n.to_string(), order_no: n, courier: "Ali".into(), status: ST_DELIVERED.into(), total_uzs: 10_000 };
+    let all: Vec<CarriedCod> = (1..=5).map(c).collect();
+    let lines = carried_lines(&all, 3);
+    assert_eq!(lines.len(), 5, "header + 3 orders + 'va yana'");
+    assert_eq!(lines[0], ("Oldingi smenadan (5 ta):".to_string(), "50 000 so'm".to_string()));
+    assert_eq!(lines[1].0, "  №1 · Ali · yetkazildi");
+    assert_eq!(lines[4].0, "  va yana 2 ta");
+    assert_eq!(carried_lines(&all, usize::MAX).len(), 6);
+    assert!(carried_lines(&[], 3).is_empty());
+    // with own couriers too: the carried block follows the courier lines
+    let s = vec![CourierSummary { courier: "Ali".into(), delivered: 1, ..CourierSummary::default() }];
+    let lines = report_lines(&s, &all[..1], 3);
+    assert_eq!(lines.iter().filter(|(l, _)| l == "YETKAZMALAR").count(), 1);
+    assert_eq!(lines.last().map(|(l, _)| l.as_str()), Some("  №1 · Ali · yetkazildi"));
 }
 
 // ---- courier list sync (cafe_config kind `courier`) ----

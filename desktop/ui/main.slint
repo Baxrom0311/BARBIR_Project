@@ -2010,21 +2010,6 @@ export component MainWindow inherits Window {
         request-keyboard(n) => { root.keyboard-numeric = n; root.keyboard-open = true; }
     }
 
-    // PIN Lock Modal overlay (drawn after the cash dialog so the owner's PIN for a big cash operation shows on top)
-    if root.pin-modal-open: PinModal {
-        width: parent.width;
-        height: parent.height;
-        pin-length: root.pin-length;
-        error-message: root.pin-error;
-
-        // the 4th digit sends the PIN by itself (like the login screen); "KIRISH" stays for a keyboard
-        digit-pressed(d) => { root.pin-digit(d); if (root.pin-length == 4) { root.pin-submit(); } }
-        clear-pressed => { root.pin-clear(); }
-        backspace-pressed => { root.pin-backspace(); }
-        submit-pressed => { root.pin-submit(); }
-        cancel-pressed => { root.pin-modal-open = false; root.devices-jump-pending = false; root.pin-cancelled(); }
-    }
-
     // K11: close the shift (Z report). Opened from the menu (tab 2) or from the sign-in dialog (K7).
     if root.z-open && root.is-authenticated: ZCloseScreen {
         x: 0px;
@@ -2059,6 +2044,22 @@ export component MainWindow inherits Window {
         denom-key(k) => { root.shift-key(k); }
         denom-apply => { root.z-denom-apply(); }
         denom-cancel => { root.z-denom-open = false; }
+    }
+
+    // PIN Lock Modal overlay (drawn after the cash dialog and the Z close screen so the owner's PIN for a big cash
+    // operation or a Z close with cash-on-delivery orders still out shows on top)
+    if root.pin-modal-open: PinModal {
+        width: parent.width;
+        height: parent.height;
+        pin-length: root.pin-length;
+        error-message: root.pin-error;
+
+        // the 4th digit sends the PIN by itself (like the login screen); "KIRISH" stays for a keyboard
+        digit-pressed(d) => { root.pin-digit(d); if (root.pin-length == 4) { root.pin-submit(); } }
+        clear-pressed => { root.pin-clear(); }
+        backspace-pressed => { root.pin-backspace(); }
+        submit-pressed => { root.pin-submit(); }
+        cancel-pressed => { root.pin-modal-open = false; root.devices-jump-pending = false; root.pin-cancelled(); }
     }
 
     // K12: close the forgotten shift of another cashier
