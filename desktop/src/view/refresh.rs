@@ -340,6 +340,61 @@ pub(crate) fn refresh_order_rows(ui: &MainWindow, state: &AppState) {
     ui.set_order_rows(ModelRc::new(VecModel::from(rows)));
 }
 
+/// The "Vozvrat" button of a receipt (and a scanned receipt QR): refunds are owner-only, so without a fresh owner
+/// approval (or the owner's own Ombor session) the Ombor PIN is asked first; after it the split dialog opens.
+pub(crate) fn request_refund(ui: &MainWindow, st: &mut AppState, sale_id: &str) {
+    let authorized = st.refund_authorized_until.map(|until| Instant::now() < until).unwrap_or(false);
+    if authorized || ui.global::<Theme>().get_is_ombor() {
+        // Only the owner's own Ombor session counts as the owner's approval.
+        st.refund_approver = st.ombor_owner().map(|o| o.full_name);
+        perform_refund(ui, st, sale_id);
+    } else {
+        st.pending_refund = Some(sale_id.to_string());
+        st.pin_buffer.clear();
+        ui.set_pin_length(0);
+        ui.set_pin_error("Vozvrat uchun Ombor PIN-kodini kiriting".into());
+        ui.set_pin_modal_open(true);
+    }
+}
+
+/// A scanned receipt QR (`BBCHK...`, see `hardware::receipt_code`): checks that this kassa has the receipt and that it
+/// can still be refunded BEFORE asking for the PIN, then opens it like the receipt's "Vozvrat" button (the whole
+/// receipt is preselected; the cashier still chooses how the money goes back).
+pub(crate) fn open_refund_from_scan(ui: &MainWindow, st: &mut AppState, sale_id: &str) {
+    match st.db.get_sale_with_items(sale_id) {
+        Ok(Some(sale)) if sale.is_refund => {
+            set_toast(ui, st, "Bu vozvrat cheki: uni qaytarib bo'lmaydi", true);
+            return;
+        }
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            set_toast(ui, st, "Chek topilmadi: u boshqa kassada sotilgan bo'lishi mumkin", true);
+            return;
+        }
+        Err(err) => {
+            set_toast(ui, st, &format!("Chekni qidirishda xato: {err}"), true);
+            return;
+        }
+    }
+    match st.db.sale_already_refunded(sale_id) {
+        Ok(true) => {
+            set_toast(ui, st, "Bu chek allaqachon qaytarilgan", true);
+            return;
+        }
+        Ok(false) => {}
+        Err(err) => {
+            set_toast(ui, st, &format!("Chekni qidirishda xato: {err}"), true);
+            return;
+        }
+    }
+    // a refund already open for another receipt is replaced by the scanned one
+    if ui.get_refund_modal_open() {
+        st.refund_draft = None;
+        ui.set_refund_modal_open(false);
+    }
+    request_refund(ui, st, sale_id);
+}
+
 /// Opens the refund split dialog for a receipt (prefilled with how it was paid). Nothing is refunded yet.
 pub(crate) fn perform_refund(ui: &MainWindow, st: &mut AppState, sale_id: &str) {
     let sale = match st.db.get_sale_with_items(sale_id) {

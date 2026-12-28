@@ -442,9 +442,22 @@ export global KeyboardCtl {
 }
 
 // Receipt (chek) layout settings, edited in Ombor -> Hisobotlar -> Sozlamalar (wired directly from Rust).
+// One row of "Chop etish jurnali" (Sozlamalar > Kassa va printer). tone: 0 chiqdi, 1 noaniq, 2 xato.
+export struct PrintLogRow {
+    time: string,
+    kind: string,
+    result: string,
+    detail: string,
+    tone: int,
+}
+
 export global ReceiptCfg {
     // Dev preview only: which Sozlamalar section opens first (0..6).
     in property <int> start-section: 1;
+    // Small QR with the sale id on sale receipts (scan it to open the refund).
+    in-out property <bool> refund-qr: true;
+    in-out property <[PrintLogRow]> print-log: [];
+    callback refresh-print-log();
     in-out property <string> paper: "80";
     in-out property <string> footer: "Xaridingiz uchun rahmat!";
     in-out property <string> address: "";

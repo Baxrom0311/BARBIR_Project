@@ -20,6 +20,18 @@ impl Database {
         })
     }
 
+    /// `true` when a refund of this receipt already exists (the same check the refund itself makes).
+    pub fn sale_already_refunded(&self, sale_id: &str) -> DbResult<bool> {
+        self.with_conn(|conn| {
+            let refunded: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sales WHERE refund_of_sale_id = ?1)",
+                params![sale_id],
+                |r| r.get(0),
+            )?;
+            Ok(refunded)
+        })
+    }
+
     pub fn get_sale_with_items(&self, sale_id: &str) -> DbResult<Option<SaleRecord>> {
         self.with_conn(|conn| {
             let mut sale_opt = conn

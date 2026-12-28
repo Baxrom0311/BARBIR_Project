@@ -134,6 +134,16 @@ pub(crate) fn cart_base_qty_for_product(cart: &[CartLine], product_id: &str) -> 
 }
 
 pub(crate) fn add_scanned_code_to_cart(ui: &MainWindow, state: &mut AppState, raw_code: &str) {
+    // The QR printed on a sale receipt (`BBCHK...`) opens that receipt for a refund instead of adding a product.
+    if let Some(sale_id) = crate::hardware::receipt_code::parse_receipt_scan(raw_code) {
+        open_refund_from_scan(ui, state, &sale_id);
+        return;
+    }
+    // While the refund dialog is open a product scan must not land in the cart behind it.
+    if ui.get_refund_modal_open() {
+        set_toast(ui, state, "Vozvrat oynasi ochiq: tovar qo'shish uchun avval uni yoping", true);
+        return;
+    }
     let parsed = parse_scanner_input(raw_code);
     if parsed.barcode.is_empty() {
         return;

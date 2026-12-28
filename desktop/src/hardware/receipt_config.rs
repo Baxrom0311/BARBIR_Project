@@ -12,6 +12,8 @@ pub const KEY_ENCODING: &str = "receipt_encoding";
 pub const KEY_DRAWER: &str = "receipt_drawer";
 pub const KEY_AUTO_PRINT: &str = "receipt_auto_print";
 pub const KEY_PRINTER: &str = "printer_name";
+/// "false" turns off the small refund QR (sale id) at the bottom of sale receipts; on by default.
+pub const KEY_REFUND_QR: &str = "receipt_refund_qr";
 pub const DEFAULT_FOOTER: &str = "Xaridingiz uchun rahmat!";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,11 +33,13 @@ pub struct ReceiptConfig {
     pub auto_print: bool,
     /// This kassa's number (1..99): receipts show `K<n>-<number>`. Stored as the `kassa_no` setting.
     pub kassa_no: i64,
+    /// Print the scannable refund QR (sale id) on sale receipts. Opt-out: setting `receipt_refund_qr` = `false`.
+    pub refund_qr: bool,
 }
 
 impl Default for ReceiptConfig {
     fn default() -> Self {
-        Self { paper_mm: 80, footer: DEFAULT_FOOTER.into(), address: String::new(), tagline: String::new(), copies: 1, cut: true, encoding: TextEnc::Translit, drawer: false, auto_print: true, kassa_no: 1 }
+        Self { paper_mm: 80, footer: DEFAULT_FOOTER.into(), address: String::new(), tagline: String::new(), copies: 1, cut: true, encoding: TextEnc::Translit, drawer: false, auto_print: true, kassa_no: 1, refund_qr: true }
     }
 }
 
@@ -59,6 +63,7 @@ impl ReceiptConfig {
             drawer: get(KEY_DRAWER).map(|v| v == "true").unwrap_or(d.drawer),
             auto_print: get(KEY_AUTO_PRINT).map(|v| v == "true").unwrap_or(d.auto_print),
             kassa_no: db.kassa_no(),
+            refund_qr: get(KEY_REFUND_QR).map(|v| v.trim() != "false").unwrap_or(d.refund_qr),
         }
     }
 
@@ -90,7 +95,7 @@ impl ReceiptConfig {
         if address.chars().count() > 60 {
             return Err("Manzil 60 belgidan oshmasligi kerak".into());
         }
-        Ok(Self { paper_mm, footer: footer.to_string(), address: address.to_string(), tagline: String::new(), copies, cut, encoding: TextEnc::from_setting(encoding), drawer, auto_print, kassa_no: 1 })
+        Ok(Self { paper_mm, footer: footer.to_string(), address: address.to_string(), tagline: String::new(), copies, cut, encoding: TextEnc::from_setting(encoding), drawer, auto_print, kassa_no: 1, refund_qr: true })
     }
 
     /// Writes every setting (and the printer name, when given) in ONE transaction: all or nothing.
