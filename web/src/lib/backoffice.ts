@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { api, ApiError, request, type Me } from './api'
+import type { BillingOverview, Cycle, Invoice, InvoiceWithLinks } from './billing'
 
 // Typed client of the owner back-office API (/api/v1/web/shops/{shop}/...). Every write there is one sync event
 // the kassas already apply, so the answer always says "saved, the kassas get it when they are online".
@@ -54,7 +55,6 @@ export interface Heartbeat {
 export interface Device { device_id: string; kassa_no: number; app_version: string; first_seen: string; last_seen: string; heartbeat?: Heartbeat }
 export interface ModuleDef { code: string; kind: 'general' | 'cafe' | 'soon' }
 export interface Modules { business_type: string; configured: boolean; modules: Record<string, boolean>; effective: string[]; registry: ModuleDef[]; defaults: Record<string, string[]> }
-export interface Subscription { plan?: string; state?: string; expires_at?: string | null; days_left?: number | null; [k: string]: unknown }
 
 export interface ProductInput {
   name: string; barcode: string; pack_barcode: string; category: string; sku?: string; unit: string; pack_qty: number
@@ -118,7 +118,10 @@ export function bo(shop: string) {
     devices: () => request<{ devices: Device[] }>('GET', `${b}/devices`),
     modules: () => request<Modules>('GET', `${b}/modules`),
     putModules: (p: { business_type: string; modules: Record<string, boolean> }) => request<Modules>('PUT', `${b}/modules`, p),
-    subscription: () => request<Subscription>('GET', `${b}/subscription`),
+    billing: () => request<BillingOverview>('GET', `${b}/billing`),
+    invoices: () => request<{ invoices: Invoice[] }>('GET', `${b}/billing/invoices`),
+    createInvoice: (plan_code: string, billing_cycle: Cycle) => request<InvoiceWithLinks>('POST', `${b}/billing/invoices`, { plan_code, billing_cycle }),
+    payLinks: (iid: string) => request<InvoiceWithLinks>('GET', `${b}/billing/invoices/${id(iid)}/pay-links`),
   }
 }
 
@@ -155,6 +158,11 @@ export function boError(e: unknown): string {
     invalid_period: 'Davr noto‘g‘ri (eng ko‘pi 366 kun).',
     busy: 'Server band. Birozdan keyin qayta urining.',
     module_not_available: 'Bu modul hali tayyor emas.',
+    invalid_plan: 'Bu tarifni tanlab bo‘lmaydi (bepul tarif uchun to‘lov kerak emas).',
+    invalid_cycle: 'To‘lov davrini tanlang: oylik yoki yillik.',
+    invoice_in_progress: 'Oldingi hisob-faktura bo‘yicha to‘lov hozir amalga oshirilmoqda. Bir necha daqiqadan keyin qayta urining.',
+    invoice_not_payable: 'Bu hisob-faktura allaqachon to‘langan yoki bekor qilingan. Sahifani yangilang.',
+    billing_requires_postgresql: 'Onlayn obuna hali yoqilmagan. Tez orada shu yerda bo‘ladi.',
   }
   return m[e.code] ?? 'Xatolik yuz berdi. Qayta urinib ko‘ring.'
 }

@@ -3641,6 +3641,7 @@ paths:
       security: [{adminToken: []}]
       parameters:
         - {name: status, in: query, schema: {type: string, enum: [trialing, active, past_due, suspended, canceled]}}
+        - {name: shop, in: query, description: "Only this shop's subscription (the admin tenant card)", schema: {type: string}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
       responses:
         "200":

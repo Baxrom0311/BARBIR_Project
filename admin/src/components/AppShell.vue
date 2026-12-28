@@ -13,6 +13,7 @@ const nav = computed(() => [
   { to: '/mijozlar', label: 'Mijozlar', icon: '◫' },
   { to: '/ogohlantirishlar', label: 'Ogohlantirishlar', icon: '△' },
   { to: '/qurilmalar', label: 'Qurilmalar', icon: '▣' },
+  { to: '/obunalar', label: 'Obunalar', icon: '¤' },
   { to: '/audit', label: 'Audit', icon: '≡' },
   ...(can('owner') ? [{ to: '/adminlar', label: 'Adminlar', icon: '◉' }] : []),
 ])

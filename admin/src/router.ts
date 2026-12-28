@@ -9,6 +9,7 @@ export const routes: RouteRecordRaw[] = [
   { path: '/mijozlar/:shop', name: 'customer', component: () => import('./pages/CustomerCard.vue'), props: true },
   { path: '/ogohlantirishlar', name: 'alerts', component: () => import('./pages/Alerts.vue') },
   { path: '/qurilmalar', name: 'fleet', component: () => import('./pages/Fleet.vue') },
+  { path: '/obunalar', name: 'billing', component: () => import('./pages/Billing.vue') },
   { path: '/audit', name: 'audit', component: () => import('./pages/Audit.vue') },
   { path: '/adminlar', name: 'admins', component: () => import('./pages/Admins.vue'), meta: { role: 'owner' } },
   { path: '/:pathMatch(.*)*', redirect: '/' },

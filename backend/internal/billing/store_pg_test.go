@@ -291,7 +291,7 @@ func TestPostgresBillingLifecycle(t *testing.T) {
 		t.Fatalf("trial / plan audit entries: %d", n)
 	}
 	// admin listings
-	if l, err := svc.Store.ListAllSubscriptions(ctx, StatusTrialing, 10); err != nil || len(l) != 1 || l[0].TenantID != shopB {
+	if l, err := svc.Store.ListAllSubscriptions(ctx, StatusTrialing, "", 10); err != nil || len(l) != 1 || l[0].TenantID != shopB {
 		t.Fatalf("admin subscriptions: %+v %v", l, err)
 	}
 	if l, err := svc.Store.ListAllInvoices(ctx, InvoicePaid, "", 10); err != nil || len(l) != 2 {

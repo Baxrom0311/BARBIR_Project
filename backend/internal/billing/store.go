@@ -577,9 +577,9 @@ func (s *Store) CreateInvoice(ctx context.Context, planCode, cycle, actor string
 // ---- admin ----
 
 // ListAllSubscriptions lists subscriptions (status filter optional), soonest period end first.
-func (s *Store) ListAllSubscriptions(ctx context.Context, status string, limit int) ([]Subscription, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+subCols+` FROM subscriptions WHERE ($1 = '' OR status = $1)
-		ORDER BY period_end, tenant_id LIMIT $2`, status, clampLimit(limit))
+func (s *Store) ListAllSubscriptions(ctx context.Context, status, shop string, limit int) ([]Subscription, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+subCols+` FROM subscriptions WHERE ($1 = '' OR status = $1) AND ($2 = '' OR tenant_id = $2)
+		ORDER BY period_end, tenant_id LIMIT $3`, status, shop, clampLimit(limit))
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,8 @@
 // Admin API client: same-origin requests with the httpOnly bz_admin session cookie (never readable from JS).
 // State-changing requests always send a JSON body (the server's CSRF rule).
 
+import type { Cycle, Invoice, PayLinks, Subscription } from './billing'
+
 export type Role = 'owner' | 'support' | 'readonly'
 export type TenantStatus = 'lead' | 'trial' | 'active' | 'past_due' | 'suspended' | 'churned'
 
@@ -108,6 +110,13 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
 
 const enc = encodeURIComponent
 
+function query(q: Record<string, string | number | undefined>): string {
+  const p = new URLSearchParams()
+  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v))
+  const s = p.toString()
+  return s ? `?${s}` : ''
+}
+
 export const api = {
   login: (b: { email: string; password: string; totp_code?: string }) => request<{ admin: AdminMe }>('POST', '/auth/login', b),
   logout: () => request<{ ok: boolean }>('POST', '/auth/logout', {}),
@@ -143,6 +152,17 @@ export const api = {
     for (const [k, v] of Object.entries(q)) if (v) p.set(k, String(v))
     return request<{ entries: AuditEntry[] }>('GET', `/audit?${p.toString()}`)
   },
+  subscriptions: (q: { status?: string; shop?: string; limit?: number } = {}) =>
+    request<{ subscriptions: Subscription[] }>('GET', '/billing/subscriptions' + query(q)),
+  invoices: (q: { status?: string; shop?: string; limit?: number } = {}) =>
+    request<{ invoices: Invoice[] }>('GET', '/billing/invoices' + query(q)),
+  markPaid: (invoiceId: string, b: { method: 'cash' | 'bank'; reference: string }) =>
+    request<{ invoice: Invoice; subscription: Subscription }>('POST', `/billing/invoices/${enc(invoiceId)}/mark-paid`, b),
+  createInvoice: (shop: string, b: { plan_code: string; billing_cycle: Cycle }) =>
+    request<{ invoice: Invoice; pay_links: PayLinks }>('POST', `/billing/shops/${enc(shop)}/invoices`, b),
+  extendTrial: (shop: string, days: number) => request<{ subscription: Subscription }>('POST', `/billing/shops/${enc(shop)}/trial`, { days }),
+  changePlan: (shop: string, plan_code: string) => request<{ subscription: Subscription }>('POST', `/billing/shops/${enc(shop)}/plan`, { plan_code }),
+
   admins: () => request<{ admins: AdminUser[] }>('GET', '/users'),
   createAdmin: (b: { email: string; name: string; role: Role; password: string }) => request<AdminUser>('POST', '/users', b),
   updateAdmin: (id: string, b: { name?: string; role?: Role; disabled?: boolean; password?: string; reset_totp?: boolean }) =>
@@ -180,6 +200,19 @@ export function errorText(e: unknown): string {
     module_not_available: 'Bu modul hali tayyor emas.',
     totp_already_enabled: 'TOTP allaqachon yoqilgan.',
     busy: 'Server band. Birozdan keyin urining.',
+    billing_requires_postgresql: 'Billing PostgreSQL bilan ishlaydi: bu serverda yoqilmagan.',
+    invalid_method: "To'lov usuli naqd yoki bank bo'lishi kerak.",
+    invalid_reference: 'Izoh 200 belgidan oshmasin.',
+    invalid_days: "Kunlar soni 1 dan 366 gacha bo'lsin.",
+    invalid_plan: "Bu tarifni tanlab bo'lmaydi (bepul tarifga hisob-faktura yozilmaydi).",
+    invalid_cycle: "Davr oylik yoki yillik bo'lsin.",
+    invalid_shop: "Do'kon ID noto'g'ri.",
+    subscription_active: "Obuna to'langan (faol): sinovni uzaytirib bo'lmaydi.",
+    no_subscription: "Bu do'konda hali obuna yo'q: avval sinov boshlang.",
+    invoice_not_payable: "Hisob-faktura allaqachon to'langan yoki bekor qilingan.",
+    invoice_in_progress: "Bu hisob-faktura bo'yicha Payme / Click to'lovi jarayonda. Birozdan keyin urining.",
+    not_found: 'Topilmadi.',
+    conflict: "Holat o'zgargan. Sahifani yangilab, qayta urining.",
   }
   return map[e.code] ?? `Xato (${e.status}${e.code ? `: ${e.code}` : ''}).`
 }

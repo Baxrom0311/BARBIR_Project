@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import Badge from '../components/Badge.vue'
+import BillingSection from '../components/BillingSection.vue'
 import { api, errorText, type DeviceCommand, type RegistryLicense, type TenantCard } from '../lib/api'
 import { can } from '../lib/session'
 import {
@@ -200,6 +201,8 @@ function pretty(v: unknown) {
           </div>
         </form>
       </section>
+
+      <BillingSection :shop="card.tenant.shop_id" :shop-name="card.tenant.name" :plans="card.plans" />
 
       <section class="card overflow-x-auto">
         <h2 class="h2 mb-3">Qurilmalar ({{ card.devices.length }})</h2>

@@ -236,7 +236,8 @@ func (a *API) handleAdminBillingSubscriptions(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	list, err := svc.Store.ListAllSubscriptions(r.Context(), strings.TrimSpace(r.URL.Query().Get("status")), queryLimit(r))
+	q := r.URL.Query()
+	list, err := svc.Store.ListAllSubscriptions(r.Context(), strings.TrimSpace(q.Get("status")), strings.TrimSpace(q.Get("shop")), queryLimit(r))
 	if err != nil {
 		billingErr(w, "admin subscriptions", err)
 		return
