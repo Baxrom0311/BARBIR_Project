@@ -96,6 +96,7 @@ impl SyncState {
         self.push_backoff_until.store(0, Ordering::Relaxed);
         self.last_push_ok_unix
             .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+        super::telemetry::note_sync_ok();
     }
 
     /// True when the server answered a push healthily in the last 30 minutes (so a lone 5xx is the event's fault,

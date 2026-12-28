@@ -70,6 +70,9 @@ var heartbeatKassaSQL string
 //go:embed migrations/018_min_max_qty.sql
 var minMaxQtySQL string
 
+//go:embed migrations/021_device_telemetry.sql
+var deviceTelemetrySQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -1201,7 +1204,8 @@ func (s *Store) ListDevices(ctx context.Context) ([]models.Device, error) {
 		       COALESCE(to_char(d.last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
 		       COALESCE(to_char(h.last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
 		       COALESCE(h.version, ''), COALESCE(h.pending, 0), COALESCE(h.failed, 0),
-		       COALESCE(h.last_backup_at, ''), h.quick_check_ok, COALESCE(h.kassa_no, 0)
+		       COALESCE(h.last_backup_at, ''), h.quick_check_ok, COALESCE(h.kassa_no, 0),
+		       COALESCE(h.telemetry, '{}'::jsonb)
 		FROM devices d
 		LEFT JOIN device_heartbeats h ON h.shop_id = d.shop_id AND h.device_id = d.device_id
 		WHERE d.shop_id = $1 ORDER BY d.device_id
@@ -1214,10 +1218,12 @@ func (s *Store) ListDevices(ctx context.Context) ([]models.Device, error) {
 	for rows.Next() {
 		var d models.Device
 		var hb models.DeviceHeartbeat
+		var tel []byte
 		if err := rows.Scan(&d.DeviceID, &d.KassaNo, &d.AppVersion, &d.FirstSeen, &d.LastSeen,
-			&hb.LastSeen, &hb.Version, &hb.Pending, &hb.Failed, &hb.LastBackupAt, &hb.QuickCheckOK, &hb.KassaNo); err != nil {
+			&hb.LastSeen, &hb.Version, &hb.Pending, &hb.Failed, &hb.LastBackupAt, &hb.QuickCheckOK, &hb.KassaNo, &tel); err != nil {
 			return nil, err
 		}
+		decodeTelemetry(tel, &hb)
 		if hb.LastSeen != "" {
 			d.Heartbeat = &hb
 		}

@@ -130,6 +130,50 @@ type DeviceHeartbeat struct {
 	LastBackupAt string `json:"last_backup_at"`
 	QuickCheckOK *bool  `json:"quick_check_ok"`
 	KassaNo      int    `json:"kassa_no"`
+
+	DeviceTelemetry
+}
+
+// DeviceTelemetry is the heartbeat v2 part (desktop 1.2+), flattened into the heartbeat JSON. Every field is
+// optional and absent from older kassas (pointers: "not reported" differs from 0). ClockSkewSec is computed by the
+// server (kassa clock minus server clock when the heartbeat arrived, positive = kassa ahead); a client value is
+// ignored. PrinterStatus is ok|offline|paper_out|error|unknown, PrinterTransport spooler|usb, LicenseState
+// unregistered|trial|trial_expired|licensed|grace|expired|invalid|clock_tampered. LastError is the newest ERROR log
+// line, PII-masked by the kassa (at most 300 characters); IntegrityCheck is "ok" or the first problem of the daily
+// PRAGMA integrity_check.
+type DeviceTelemetry struct {
+	AppVersion          string `json:"app_version,omitempty"`
+	OSVersion           string `json:"os_version,omitempty"`
+	UptimeSec           *int64 `json:"uptime_sec,omitempty"`
+	ClientTime          string `json:"client_time,omitempty"`
+	ClockSkewSec        *int64 `json:"clock_skew_sec,omitempty"`
+	OutboxPending       *int64 `json:"outbox_pending,omitempty"`
+	OutboxFailed        *int64 `json:"outbox_failed,omitempty"`
+	OldestPendingAgeSec *int64 `json:"oldest_pending_age_sec,omitempty"`
+	LastSyncOKAt        string `json:"last_sync_ok_at,omitempty"`
+	LastError           string `json:"last_error,omitempty"`
+	DBSizeBytes         *int64 `json:"db_size_bytes,omitempty"`
+	FreeDiskBytes       *int64 `json:"free_disk_bytes,omitempty"`
+	IntegrityCheck      string `json:"integrity_check,omitempty"`
+	PrinterStatus       string `json:"printer_status,omitempty"`
+	PrinterTransport    string `json:"printer_transport,omitempty"`
+	ScannerConnected    *bool  `json:"scanner_connected,omitempty"`
+	LicenseState        string `json:"license_state,omitempty"`
+	LicenseDaysLeft     *int64 `json:"license_days_left,omitempty"`
+	CrashCount24h       *int64 `json:"crash_count_24h,omitempty"`
+}
+
+// DeviceCommand is a remote command queued for one device (currently only "send_diagnostics"). The kassa receives
+// the undone ones in the heartbeat reply and answers through POST /api/v1/devices/diagnostics; Result holds the
+// uploaded diagnostics bundle.
+type DeviceCommand struct {
+	ID          string          `json:"id"`
+	DeviceID    string          `json:"device_id,omitempty"`
+	Kind        string          `json:"kind"`
+	CreatedAt   string          `json:"created_at,omitempty"`
+	DeliveredAt string          `json:"delivered_at,omitempty"`
+	DoneAt      string          `json:"done_at,omitempty"`
+	Result      json.RawMessage `json:"result,omitempty"`
 }
 
 // KassaAssign is the answer of POST /api/v1/devices/kassa-no. Suggested (the lowest free number) is only set

@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	heartbeatMaxBody = 4 << 10
+	heartbeatMaxBody = 16 << 10
 	// A kassa silent for longer than heartbeatSilent (during working hours) is reported once per
 	// heartbeatThrottle; after heartbeatGiveUp it is considered switched off for good and no longer reported.
 	heartbeatSilent   = 30 * time.Minute
@@ -69,6 +69,8 @@ func (a *API) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hb = sanitizeHeartbeat(hb)
+	now := a.shiftNow()
+	hb.ClockSkewSec = clockSkewSec(hb.ClientTime, now)
 	if !a.touchDevice(w, r, deviceID) {
 		return
 	}
@@ -80,10 +82,40 @@ func (a *API) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "server_time": a.shiftNow().UTC().Format(time.RFC3339)})
+	// Queued remote commands ride on the reply (old kassas ignore the field). A failure here never fails the beat.
+	commands := []models.DeviceCommand{}
+	if ts, ok := a.Store.(db.TelemetryStore); ok {
+		if cmds, err := ts.TakeDeviceCommands(r.Context(), deviceID); err != nil {
+			log.Printf("[heartbeat] commands for %s failed: %v", deviceID, err)
+		} else {
+			for _, c := range cmds {
+				commands = append(commands, models.DeviceCommand{ID: c.ID, Kind: c.Kind, CreatedAt: c.CreatedAt})
+			}
+		}
+	}
+	resp := map[string]any{"ok": true, "server_time": now.UTC().Format(time.RFC3339), "commands": commands}
+	if hb.ClockSkewSec != nil {
+		resp["clock_skew_sec"] = *hb.ClockSkewSec
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
-// sanitizeHeartbeat clamps client values: counters >= 0, kassa_no 0..999, short valid-UTF-8 strings.
+// clockSkewSec is the kassa clock minus the server clock in whole seconds (positive = the kassa is ahead); nil
+// when the kassa sent no parsable client_time.
+func clockSkewSec(clientTime string, server time.Time) *int64 {
+	if clientTime == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, clientTime)
+	if err != nil {
+		return nil
+	}
+	skew := int64(t.Sub(server) / time.Second)
+	return &skew
+}
+
+// sanitizeHeartbeat clamps client values: counters >= 0, kassa_no 0..999, short valid-UTF-8 strings, known
+// words for the enum-like telemetry fields. A client clock_skew_sec is dropped (the server computes it).
 func sanitizeHeartbeat(hb models.DeviceHeartbeat) models.DeviceHeartbeat {
 	hb.LastSeen = ""
 	hb.Version = hbText(hb.Version, 32)
@@ -97,7 +129,55 @@ func sanitizeHeartbeat(hb models.DeviceHeartbeat) models.DeviceHeartbeat {
 	if hb.KassaNo < 0 || hb.KassaNo > 999 {
 		hb.KassaNo = 0
 	}
+	t := &hb.DeviceTelemetry
+	t.AppVersion = hbText(t.AppVersion, 32)
+	t.OSVersion = hbText(t.OSVersion, 80)
+	t.ClientTime = hbText(t.ClientTime, 40)
+	t.LastSyncOKAt = hbText(t.LastSyncOKAt, 40)
+	t.LastError = hbText(t.LastError, 300)
+	t.IntegrityCheck = hbText(t.IntegrityCheck, 200)
+	t.PrinterStatus = hbEnum(t.PrinterStatus, "unknown", "ok", "offline", "paper_out", "error", "unknown")
+	t.PrinterTransport = hbEnum(t.PrinterTransport, "", "spooler", "usb")
+	t.LicenseState = hbEnum(t.LicenseState, "unknown",
+		"unregistered", "trial", "trial_expired", "licensed", "grace", "expired", "invalid", "clock_tampered")
+	t.ClockSkewSec = nil
+	t.UptimeSec = hbNonNeg(t.UptimeSec)
+	t.OutboxPending = hbNonNeg(t.OutboxPending)
+	t.OutboxFailed = hbNonNeg(t.OutboxFailed)
+	t.OldestPendingAgeSec = hbNonNeg(t.OldestPendingAgeSec)
+	t.DBSizeBytes = hbNonNeg(t.DBSizeBytes)
+	t.FreeDiskBytes = hbNonNeg(t.FreeDiskBytes)
+	t.CrashCount24h = hbNonNeg(t.CrashCount24h)
+	if t.LicenseDaysLeft != nil && (*t.LicenseDaysLeft < -100000 || *t.LicenseDaysLeft > 100000) {
+		t.LicenseDaysLeft = nil
+	}
 	return hb
+}
+
+// hbEnum keeps s when it is one of allowed (case-insensitive), "" stays "", anything else becomes other.
+func hbEnum(s, other string, allowed ...string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return ""
+	}
+	for _, a := range allowed {
+		if s == a {
+			return s
+		}
+	}
+	return other
+}
+
+// hbNonNeg copies a reported counter, negative values become 0 (nil stays nil: not reported).
+func hbNonNeg(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	if v < 0 {
+		v = 0
+	}
+	return &v
 }
 
 // hbText trims s, drops invalid UTF-8 / control characters (PostgreSQL refuses them) and cuts it to n runes.

@@ -62,6 +62,7 @@ use tracing::{error, info};
 slint::include_modules!();
 
 fn main() {
+    crate::sync::telemetry::mark_process_start();
     let data_dir = resolve_permanent_data_dir();
     // Release builds have no console: everything `tracing` prints goes to logs/baribiz.log (5 files of 2 MB).
     applog::init(&data_dir);
@@ -229,6 +230,14 @@ fn main() {
                 .unwrap_or_else(|| "XP-80C".to_string());
             let online = check_printer_online(&printer_name);
             hw.printer_online.store(online, Ordering::Relaxed);
+            // Remote telemetry: the exact state (paper out / offline / error) for the vendor's device list.
+            let usb_direct = hardware::printer::usb_direct_enabled();
+            let status = if usb_direct {
+                hardware::printer::PrinterStatus::Unknown
+            } else {
+                hardware::printer::spooler_status(&printer_name)
+            };
+            crate::sync::telemetry::record_printer(status, usb_direct, online);
             let _ports = list_serial_scanner_ports();
             hw.scanner_online.store(true, Ordering::Relaxed);
             std::thread::sleep(Duration::from_secs(15));

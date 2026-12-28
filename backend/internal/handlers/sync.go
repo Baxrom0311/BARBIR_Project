@@ -138,6 +138,9 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("GET /api/v1/devices", a.requireAuth(a.handleListDevices))
 	mux.HandleFunc("POST /api/v1/devices/kassa-no", a.requireAuth(a.handleKassaNo))
 	mux.HandleFunc("POST /api/v1/heartbeat", a.requireAuth(a.handleHeartbeat))
+	mux.HandleFunc("POST /api/v1/devices/diagnostics", a.requireAuth(a.handleDiagnosticsUpload))
+	mux.HandleFunc("POST /api/v1/devices/{id}/diagnostics", a.requireAuth(a.handleRequestDiagnostics))
+	mux.HandleFunc("GET /api/v1/devices/{id}/diagnostics", a.requireAuth(a.handleListDiagnostics))
 	mux.HandleFunc("GET /api/v1/reports/today", a.requireAuth(a.handleReportToday))
 	mux.HandleFunc("GET /api/v1/reports/reorder", a.requireAuth(a.handleReportReorder))
 	mux.HandleFunc("GET /api/v1/reports/forecast", a.requireAuth(a.handleReportForecast))
@@ -179,6 +182,10 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/extend", a.requireLicenseAdmin(a.handleAdminExtendLicense))
 	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/profile", a.requireLicenseAdmin(a.handleAdminSetProfile))
 	mux.HandleFunc("POST /api/v1/admin/licenses/{key}/release", a.requireLicenseAdmin(a.handleAdminReleaseDevices))
+	// Vendor view of any shop's kassas: latest telemetry and remote diagnostics.
+	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices", a.requireLicenseAdmin(a.adminShopScope(a.handleListDevices)))
+	mux.HandleFunc("POST /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.requireLicenseAdmin(a.adminShopScope(a.handleRequestDiagnostics)))
+	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.requireLicenseAdmin(a.adminShopScope(a.handleListDiagnostics)))
 
 	// Accounts (phone+password, PostgreSQL only). Register needs a shop sync token; login is public.
 	mux.HandleFunc("POST /api/v1/auth/register", a.handleAuthRegister)
