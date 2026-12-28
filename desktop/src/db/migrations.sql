@@ -358,7 +358,7 @@ CREATE TABLE IF NOT EXISTS assistant_log (
 );
 
 -- Receipt lines taken off before payment (line removed, quantity lowered, basket cleared, receipt cancelled):
--- local anti-theft audit shown to the owner in Smenalar. LOCAL ONLY: not written to sync_outbox (not synced yet).
+-- anti-theft audit shown to the owner in Smenalar. Each row is also queued as a `cart_removal` sync event.
 CREATE TABLE IF NOT EXISTS cart_removals (
     id TEXT PRIMARY KEY,
     shift_id TEXT NOT NULL DEFAULT '',

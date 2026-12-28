@@ -81,6 +81,7 @@ func populate(t *testing.T, st *db.Store, ctx context.Context, shop string) {
 		ev("cd2", "customer_debt_tx", `{"id":"cdx2","customer_id":"c1","customer_name":"Ali","tx_type":"payment","payment_method":"cash","amount_uzs":500,"balance_after_uzs":1000,"created_at":"2026-12-02T10:05:00Z","kassa_no":1}`),
 		ev("w1", "writeoff", `{"id":"w1","product_id":"p2","product_name":"Fanta","qty_base":1,"unit_cost":800,"total_loss":800,"reason":"singan","created_by":"o","created_at":"2026-12-01T11:00:00Z"}`),
 		ev("a1", "stock_adjust", `{"id":"a1","product_id":"p2","delta_base":24,"reason":"initial","created_by":"o","created_at":"2026-12-01T08:00:00Z"}`),
+		ev("cr1", "cart_removal", `{"id":"cr1","shift_id":"sh1","staff_id":"st1","cashier_name":"Dilnoza","product_id":"p1","product_name":"Cola","qty_base":1,"unit":"dona","amount":1500,"action":"remove","created_at":"2026-12-01T10:01:00Z"}`),
 		ev("au1", "inventory_audit", `{"id":"au1","title":"Dekabr","auditor_name":"X","total_products":2,"counted_products":1,"discrepancy_count":1,"total_diff_value_uzs":-900,"created_at":"2026-12-03T00:00:00Z","items":[{"product_id":"p1","product_name":"Cola","barcode":"111","pack_qty":6,"expected_qty":57,"counted_qty":56,"diff_qty":-1,"unit_cost":900,"diff_value_uzs":-900}]}`),
 	}
 	eff, err := st.ProcessSyncBatch(sctx, "kassa-1", evs)

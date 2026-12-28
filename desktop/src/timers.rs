@@ -151,6 +151,12 @@ pub(crate) fn start(ui: &MainWindow, state: &Rc<RefCell<AppState>>) -> UiTimers 
                 if health.get_pending_count() != pending {
                     health.set_pending_count(pending);
                 }
+                // The server was restored from a backup: the sync worker re-queued the recent events (once per change).
+                let resent = st.sync_state.take_restore_resent();
+                if resent > 0 {
+                    let msg = format!("Server tiklandi: {resent} ta hodisa qayta yuborilmoqda");
+                    set_toast(&ui, &mut st, &msg, false);
+                }
 
                 // Live two-way catalog refresh when Mobile adds a product, Kirim, or Inventarizatsiya!
                 let cur_rev = st.sync_state.catalog_revision();

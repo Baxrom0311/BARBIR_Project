@@ -100,6 +100,12 @@ var cafeDeliveryStatusSQL string
 //go:embed migrations/029_tenants_licenses.sql
 var tenantsLicensesSQL string
 
+//go:embed migrations/030_server_epoch.sql
+var serverEpochSQL string
+
+//go:embed migrations/031_cart_removals.sql
+var cartRemovalsSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -975,6 +981,23 @@ ON CONFLICT (shop_id, id) DO NOTHING
 		}
 		if !won {
 			effects.skipLog = true
+		}
+
+	case "cart_removal":
+		cr, err := parseCartRemoval(ev)
+		if err != nil {
+			return reject("%v", err)
+		}
+		crTag, err := tx.Exec(ctx, `
+			INSERT INTO cart_removals (shop_id, id, device_id, shift_id, staff_id, cashier_name, product_id, product_name, qty_base, unit, amount, action, created_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+			ON CONFLICT (shop_id, id) DO NOTHING
+		`, shop, cr.ID, deviceID, cr.ShiftID, cr.StaffID, cr.CashierName, cr.ProductID, cr.ProductName, cr.QtyBase, cr.Unit, cr.Amount, cr.Action, cr.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if crTag.RowsAffected() != 1 {
+			effects.skipLog = true // same removal replayed under a new event id
 		}
 
 	default:

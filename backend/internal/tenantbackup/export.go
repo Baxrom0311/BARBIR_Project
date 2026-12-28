@@ -55,6 +55,7 @@ var Tables = []Table{
 	{"shop_features", "shop_id"},
 	{"cafe_config", "kind, key"},
 	{"loyalty_entries", "id"},
+	{"cart_removals", "id"},
 	{"devices", "device_id"},
 	{"sync_events", "id"},
 	{"sync_log", "seq"},

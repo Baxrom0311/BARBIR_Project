@@ -23,6 +23,10 @@ type SyncPushResponse struct {
 	// RejectedIDs lists permanently malformed events; terminals must park them instead of retrying forever.
 	RejectedIDs []string `json:"rejected_ids,omitempty"`
 	Processed   int      `json:"processed"`
+	// DataEpoch names the server's copy of the data (also in /health and the X-Data-Epoch header). When it
+	// changes, the server was restored from a backup and terminals re-send their recent synced events.
+	// Omitted by stores without an epoch (the single-shop JSON store).
+	DataEpoch string `json:"data_epoch,omitempty"`
 }
 
 type Product struct {

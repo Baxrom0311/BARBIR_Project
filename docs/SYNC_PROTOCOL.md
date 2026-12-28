@@ -26,13 +26,15 @@ Each kassa keeps a local **SQLite** copy and an outbox, so selling never needs i
 
 ## Push (exists): `POST /api/v1/sync/push`
 Body `{device_id, events:[{id, event_type, entity_id, payload, created_at}]}`.
-Reply `{accepted_ids:[...], processed:n}`. Only ids in `accepted_ids` are synced; anything else is retried.
+Reply `{accepted_ids:[...], processed:n, data_epoch:"..."}`. Only ids in `accepted_ids` are synced; anything else is retried.
+`data_epoch` is explained in "Server restore: data epoch" below.
 Event ids are globally unique and are the idempotency key everywhere (desktop UUID v7; phones use `ev-<prefix>-<base36>-<rand>`; any opaque string is accepted).
 
 Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_close`, `writeoff`,
 `inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`,
 `cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration"), `cafe_kitchen_status` (see "Cafe analytics links"),
-`cafe_delivery_status` (see "Cafe delivery status"), `loyalty_entry` (see "Cafe loyalty"), `cafe_prep_time` (see "Cafe kitchen preparation times")
+`cafe_delivery_status` (see "Cafe delivery status"), `loyalty_entry` (see "Cafe loyalty"), `cafe_prep_time` (see "Cafe kitchen preparation times"),
+`cart_removal`
 (authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
 not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
 to an older server without losing events. (`cafe_features`, `cafe_config`, `cafe_kitchen_status`, `cafe_delivery_status`, `loyalty_entry` and `cafe_prep_time` are KNOWN types: a malformed one is still rejected.)
@@ -134,7 +136,7 @@ Design: `docs/superpowers/specs/2026-12-26-cafe-fastfood-v2-design.md`. A plain 
   readable/writable over `GET/PUT /api/v1/shop/features`. Not an object or an unknown `business_type` -> rejected.
   Kassas that do not know the type ignore it on pull.
 
-## Cafe analytics links (migration 019, all backwards compatible)
+## Cafe analytics links (migration 021, all backwards compatible)
 Two facts the cafe analytics (`GET /api/v1/cafe/stats`) need and the original payloads did not carry. A plain shop sale
 payload is unchanged.
 - `sale` (refund rows): optional `refund_of_sale_id` (string): the sale this refund reverses (desktop `sales.refund_of_sale_id`).
@@ -226,7 +228,7 @@ table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/sr
   (tables, menu tiles, groups, dish links, recipes); a client consuming it applies every item like a pulled `cafe_config` payload.
 - Kassas that do not know the type ignore it on pull; an old server relays it unprojected (forward-compatible default).
 
-## Cafe loyalty (migration 021, all backwards compatible)
+## Cafe loyalty (migration 022, all backwards compatible)
 Cashback by customer phone (module switch `loyalty` in the cafe feature profile; spec
 `docs/superpowers/specs/2026-12-26-cafe-phase4-loyalty.md`). Shops and kassas with the switch off never emit it.
 - `loyalty_entry`: `{"id": "<uuid v7>", "phone": "+998 90 123 45 67", "delta": 5000, "sale_id": "...", "kind":
@@ -312,6 +314,30 @@ product with stock or history.
 `GET /sync/pull` also returns `latest_seq` (highest seq of the shop's log, 0 if empty). If a client's stored cursor is greater than
 `latest_seq`, the server log was reset: the client must reset its cursor to 0 (replay is idempotent through applied event ids).
 
+## Server restore: data epoch
+The server keeps one random id, the data epoch (table `server_epoch`, migration 030, PostgreSQL only). It is returned as
+`data_epoch` in `GET /health` and in every push reply, and as the `X-Data-Epoch` header on both. The restore runbook rotates it
+after the database is restored from a backup (`docs/ops/README.md`).
+
+The desktop stores the last epoch it saw in the setting `server_data_epoch` and checks it on every health check and push reply
+(`Database::apply_server_epoch`, `desktop/src/db/outbox.rs`):
+- no epoch in the reply (old server, JSON store): nothing happens, the stored value is kept;
+- first epoch ever seen: it is only stored;
+- a different epoch: every outbox row with `status = 'synced'` and `synced_at` in the last 30 days goes back to `pending`
+  (attempts reset) in the same transaction that stores the new epoch. The rows are pushed again in insertion order, and the
+  cashier sees "Server tiklandi: N ta hodisa qayta yuborilmoqda". Push is idempotent, so events the server still has change
+  nothing. `failed` rows are not touched.
+
+Synced rows older than 30 days are pruned on the kassa (`prune_synced_queues`), so a backup older than that loses events
+for good. Phones have no epoch check yet.
+
+## Cart removals (`cart_removal`)
+One event per product taken off a receipt before payment (line removed, quantity lowered, basket cleared, receipt cancelled).
+Payload = the desktop's `cart_removals` row: `{id, shift_id, staff_id, cashier_name, product_id, product_name, qty_base (> 0, base
+units or grams), unit, amount (so'm at the receipt's prices), action: remove|decrease|clear|cancel, created_at}`. It is written in
+the same SQLite transaction as the local row, under `entity_id = id`. The server stores it once per `(shop_id, id)` in
+`cart_removals` (migration 031) and in `sync_log`. It has no stock effect. Other kassas pull it and ignore it.
+
 
 ## Stock rules (v2.1, from the code review)
 - **Stock only moves through events**, never through `product_upsert`: the server ignores `stock_qty` in `product_upsert` (inserts new
@@ -347,6 +373,8 @@ single-shop JSON store keeps no structured customers/suppliers and has no restor
 | **PIN hashes** (staff and owner) | Sent inside `staff_upsert` (server `staff.pin_hash`, never returned over HTTP) | A receiving kassa never overwrites an existing owner PIN from an event (see the `staff_upsert` trust rules); a rebuilt kassa gets the owner hash once. |
 | **Receipt config** (header/footer, paper width, printer, encoding) | NOT synced | |
 | **Held (parked) carts** | NOT synced | Lost with the kassa. |
+| Cart removals (lines taken off before payment) | `cart_removals` (event `cart_removal`, migration 031) and `sync_log` | Rows written before this version stay local. |
+| Full list of local tables and their sync status | `docs/research/sync-coverage.md` | |
 | Crash logs | `crash_reports` (telemetry, not part of tenant backups) | |
 | Accounts, shop links, licences | `accounts`, `account_shops`, licence registry (JSON file) | Global, not per tenant: not in the tenant backup; back up the database / licence file with the host script. |
 

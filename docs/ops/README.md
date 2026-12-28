@@ -30,6 +30,30 @@ Restore: `backend/cmd/tenantrestore`.
 
 Other server state worth copying: `server.env` and the data directory (license store `licenses.json`, `server_sync_data.json` for single-shop mode, the `updates` directory).
 
+## After restoring the database: rotate the data epoch
+
+Kassas keep their synced outbox events for 30 days. They re-send them only when they see that the server's **data epoch** changed. The epoch is one row in `server_epoch` (migration 030), returned as `data_epoch` in `/health` and in every push reply, and as the `X-Data-Epoch` header. A restored database still has the old value, so rotate it by hand after **every** restore, before the server takes traffic again:
+
+```sql
+UPDATE server_epoch SET epoch = gen_random_uuid()::text, created_at = NOW();
+```
+
+Steps:
+
+1. Stop the server so no kassa pushes into the half-restored database.
+2. Restore the database (`pg_restore` of the full dump, or `tenantrestore` for a single shop).
+3. Run the `UPDATE` above with `psql "$DATABASE_URL"`.
+4. Start the server and check `curl -s https://<host>/health`: `data_epoch` must show the new value.
+5. Watch the logs. Each kassa that comes online re-queues everything it synced in the last 30 days and pushes it again. The kassa shows the toast "Server tiklandi: N ta hodisa qayta yuborilmoqda". Push is idempotent (`ON CONFLICT DO NOTHING` on the event id), so events the backup already holds change nothing.
+
+What this does not cover:
+
+- Events older than 30 days that were missing from the backup. They are pruned on the kassa and cannot be re-sent.
+- Phones. The mobile outbox has no epoch check yet. Phone events that went through a kassa's Wi-Fi server are re-sent by that kassa.
+- The epoch is global. Rotating it after a single-shop `tenantrestore` makes every shop's kassas re-send 30 days of events. That is safe but means a burst of pushes (each shop is still limited to 120 pushes per minute).
+- If a dump from before migration 030 is restored, the migration seeds a new random epoch on start. That has the same effect as rotating it.
+- The single-shop JSON store (`DATABASE_URL` empty) has no epoch, so kassas never re-send after its file is restored.
+
 ## Reference script
 
 `baribiz-backup.sh` does `pg_dump` (custom format), copies `licenses.json`, `server_sync_data.json`, `updates/`, the built-in export directory and the env file, packs them with `tar` and encrypts with `age` to `BACKUP_AGE_RECIPIENT`, then keeps the newest `BACKUP_KEEP` archives. Needs `pg_dump`, `age`, `tar`. Run it as root (the env file is root-only) from cron or a systemd timer, and copy the result off the host. Adjust to match the live server before relying on it.
