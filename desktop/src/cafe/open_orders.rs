@@ -18,7 +18,7 @@ pub const STATUS_CANCELLED: &str = "cancelled";
 
 pub(crate) const MAX_LABEL_CHARS: usize = 20;
 pub(crate) const MAX_ZONE_CHARS: usize = 30;
-const MAX_NOTE_CHARS: usize = 200;
+pub(crate) const MAX_NOTE_CHARS: usize = 200;
 pub(crate) const MAX_SEATS: i64 = 99;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -192,7 +192,7 @@ pub fn lines_fingerprint(lines: &[OpenOrderLine]) -> u64 {
     h.finish()
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     s.trim().chars().take(max).collect()
 }
 
@@ -228,7 +228,7 @@ fn order_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OpenOrder> {
     })
 }
 
-fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<OpenOrderLine>> {
+pub(crate) fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<OpenOrderLine>> {
     let mut stmt = conn.prepare(
         "SELECT id, product_id, sold_as_pack, qty, note, kitchen_sent_qty, added_at, marking_code, combo_picks
          FROM cafe_open_order_lines WHERE order_id = ?1 ORDER BY rowid",
@@ -251,7 +251,7 @@ fn load_lines(conn: &Connection, order_id: &str) -> rusqlite::Result<Vec<OpenOrd
     Ok(rows)
 }
 
-fn order_by_id(conn: &Connection, order_id: &str) -> rusqlite::Result<Option<OpenOrder>> {
+pub(crate) fn order_by_id(conn: &Connection, order_id: &str) -> rusqlite::Result<Option<OpenOrder>> {
     let order = conn
         .query_row(&format!("SELECT {ORDER_COLS} FROM cafe_open_orders WHERE id = ?1"), params![order_id], order_from_row)
         .optional()?;
@@ -264,7 +264,7 @@ fn order_by_id(conn: &Connection, order_id: &str) -> rusqlite::Result<Option<Ope
     }
 }
 
-fn open_order_id_of_table(conn: &Connection, table_id: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn open_order_id_of_table(conn: &Connection, table_id: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT id FROM cafe_open_orders WHERE table_id = ?1 AND status = 'open' ORDER BY opened_at LIMIT 1",
         params![table_id],
@@ -273,7 +273,7 @@ fn open_order_id_of_table(conn: &Connection, table_id: &str) -> rusqlite::Result
     .optional()
 }
 
-fn active_table(conn: &Connection, table_id: &str) -> DbResult<CafeTable> {
+pub(crate) fn active_table(conn: &Connection, table_id: &str) -> DbResult<CafeTable> {
     conn.query_row(
         &format!("SELECT {TABLE_COLS} FROM cafe_tables WHERE id = ?1 AND is_active = 1"),
         params![table_id],
@@ -283,7 +283,7 @@ fn active_table(conn: &Connection, table_id: &str) -> DbResult<CafeTable> {
     .ok_or_else(|| DbError::NotFound("Stol topilmadi".into()))
 }
 
-fn require_open(conn: &Connection, order_id: &str) -> DbResult<()> {
+pub(crate) fn require_open(conn: &Connection, order_id: &str) -> DbResult<()> {
     let status: Option<String> = conn
         .query_row("SELECT status FROM cafe_open_orders WHERE id = ?1", params![order_id], |r| r.get(0))
         .optional()?;
