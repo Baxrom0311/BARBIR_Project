@@ -29,6 +29,14 @@ use std::collections::{HashMap, HashSet};
 const MODE_NORMAL: i32 = 0;
 const MODE_MOVE: i32 = 1;
 const MODE_SETTINGS: i32 = 2;
+/// "Birlashtirish": band stol bosilsa uning buyurtmasi kassadagi stolga qo'shiladi.
+const MODE_MERGE: i32 = 3;
+/// "Qatorni ko'chirish": "Bo'lish" oynasida tanlangan qatorlar bosilgan stolga ko'chadi.
+const MODE_MOVE_LINES: i32 = 4;
+
+/// Hisobni bo'lish / birlashtirish / qatorni ko'chirish (spec: 2026-12-28-cafe-split-merge.md).
+#[path = "cafe_tables_split.rs"]
+mod split;
 
 /// Saqlash / to'lov telefon qo'shgan taom sababli rad etilganda.
 pub(crate) const PHONE_ADDED_MSG: &str = "Stolga telefondan yangi taom qo'shildi — tekshirib qayta bosing";
@@ -101,6 +109,8 @@ struct TablesUi {
     waiter_seen: u64,
     /// A save was refused (the stored lines changed) or a reload failed: merge on the next timer tick.
     recheck: bool,
+    /// The recheck follows the till's own change (a split receipt was paid): no "phone added" toast.
+    quiet: bool,
 }
 
 thread_local! {
@@ -158,12 +168,24 @@ pub(crate) fn open_order_slot() -> Option<usize> {
     bound().filter(|b| b.order_id.is_some()).map(|b| b.slot)
 }
 
+/// `persist_carts` dan: "Alohida chek" (hisobni bo'lish) sloti ham diskka yozilmaydi — taomlar stol buyurtmasida
+/// turibdi; qayta ishga tushganda ajratilgan chek yo'qoladi, taomlar stolda qoladi (ikki marta sotilmaydi).
+pub(crate) fn split_part_slot() -> Option<usize> {
+    if !enabled() {
+        return None;
+    }
+    split::part_slot()
+}
+
 /// `checkout_clicked` dan (to'lovdan OLDIN): stolga bog'langan chekni to'lash mumkinmi. `true` = rad etildi
 /// (sabab toast bilan aytildi). Oshxona bosqichi chop etilayotgan bo'lsa yoki telefon yangi taom qo'shgan bo'lsa
 /// (savat bazadagi holat bilan birlashtiriladi) to'lov qilinmaydi.
 pub(crate) fn checkout_blocked(ui: &MainWindow, st: &mut AppState) -> bool {
     if !enabled() {
         return false;
+    }
+    if split::checkout_blocked(ui, st) {
+        return true;
     }
     let Some(b) = bound() else { return false };
     if b.slot != st.active_slot {
@@ -194,6 +216,10 @@ pub(crate) fn checkout_blocked(ui: &MainWindow, st: &mut AppState) -> bool {
 /// `CafeLineMeta.qty` birligida) va `open_order_id`. Bog'lanmagan chekda hech narsa o'zgarmaydi.
 pub(crate) fn fill_checkout_meta(st: &AppState, meta: &mut CafeOrderMeta) {
     if !enabled() {
+        return;
+    }
+    // "Alohida chek": stol buyurtmasining tanlangan qismi (`open_order_take`).
+    if split::fill_checkout_meta(st, meta) {
         return;
     }
     let Some(b) = bound() else { return };
@@ -233,6 +259,7 @@ pub(crate) fn fill_checkout_meta(st: &AppState, meta: &mut CafeOrderMeta) {
 /// `forget_slot_notes` dan (chek sloti yopilishidan OLDIN): sotilgan / bekor qilingan chek stoldan ajraladi
 /// (bazadagi buyurtma: to'langan bo'lsa `paid`, aks holda ochiq qoladi), keyingi slotlar bittaga suriladi.
 pub(crate) fn on_slot_closed(slot: usize, carts_before: usize) {
+    split::on_slot_closed(slot, carts_before);
     T.with(|t| {
         let mut t = t.borrow_mut();
         let Some(b) = t.bound.as_mut() else { return };
@@ -247,6 +274,7 @@ pub(crate) fn on_slot_closed(slot: usize, carts_before: usize) {
 /// `forget_all_notes` dan (kirish / smena: hamma cheklar yangidan): stol bog'lanishi ham tushadi.
 pub(crate) fn forget_all() {
     set_bound(None);
+    split::forget_all();
 }
 
 /// `refresh_cart_side` oxirida: bog'langan savat o'zgargan bo'lsa bazaga yoziladi, sarlavha yangilanadi.
@@ -268,6 +296,16 @@ pub(crate) fn after_sale(ui: &MainWindow, st: &AppState) {
     if !enabled() {
         return;
     }
+    // Ajratilgan chek to'lanishi stol buyurtmasini o'zgartirgan (yoki yopgan) bo'lishi mumkin: bog'langan savat
+    // keyingi taymer tikida bazadan qayta quriladi.
+    if bound().is_some_and(|b| b.order_id.is_some()) {
+        T.with(|t| {
+            let mut t = t.borrow_mut();
+            t.recheck = true;
+            t.quiet = true;
+        });
+    }
+    split::after_sale(ui, st);
     sync_bar(ui);
     if ui.global::<CafeTablesState>().get_open() {
         refresh_map(ui, st);
@@ -312,13 +350,22 @@ pub(crate) fn on_timer_tick(ui: &MainWindow, st: &mut AppState) {
         return;
     }
     // Saqlash shu tikda yana rad etilsa (`refresh_cart_ui` -> `save_now`) bayroq qaytadan yoqiladi.
-    T.with(|t| t.borrow_mut().recheck = false);
+    let quiet = T.with(|t| {
+        let mut t = t.borrow_mut();
+        t.recheck = false;
+        std::mem::take(&mut t.quiet)
+    });
     match reconcile_bound(st) {
         Ok(changed) => {
             T.with(|t| t.borrow_mut().waiter_seen = v);
             if let Some(label) = changed {
                 refresh_cart_ui(ui, st);
-                set_toast(ui, st, &format!("Stol {label}: telefondan taom qo'shildi"), false);
+                let msg = if quiet {
+                    format!("Stol {label}: to'langan qism stoldan olindi")
+                } else {
+                    format!("Stol {label}: telefondan taom qo'shildi")
+                };
+                set_toast(ui, st, &msg, false);
             }
         }
         Err(err) => {
@@ -369,7 +416,12 @@ fn reconcile_cart(db: &Database, b: &Binding, cart: &[CartLine]) -> Result<Optio
         Some(id) => db.cafe_open_order(id).map_err(|e| e.to_string())?.filter(|o| o.status == STATUS_OPEN),
         None => db.cafe_open_order_for_table(&b.table_id).map_err(|e| e.to_string())?,
     };
-    let Some(order) = order else { return Ok(None) };
+    let Some(order) = order else {
+        // Bog'langan buyurtma boshqa yo'l bilan yopildi (oxirgi ajratilgan chek to'landi, boshqa stolga
+        // birlashtirildi, hamma qator ko'chdi): savatda faqat kassaning saqlanmagan qo'shimchasi qoladi — eskirgan
+        // qatorlar yangi buyurtma bo'lib qayta ochilmaydi.
+        return Ok(b.order_id.is_some().then(|| closed_order_cart(db, b, cart)));
+    };
     let same_order = b.order_id.as_deref() == Some(order.id.as_str());
     if same_order && b.db_fp == Some(lines_fingerprint(&order.lines)) {
         return Ok(None);
@@ -391,6 +443,20 @@ fn reconcile_cart(db: &Database, b: &Binding, cart: &[CartLine]) -> Result<Optio
     // Kassaning o'zgarishi hali bazada yo'q: keyingi `save_now` uni yozadi.
     binding.last_sig = if local_changed { None } else { Some(sig) };
     Ok(Some(Reconciled { binding, cart: new_cart, changed }))
+}
+
+/// [`reconcile_cart`]: bog'langan buyurtma yopilgan. Yangi savat = savat − asos (bazada bo'lmagan qo'shimcha),
+/// bog'lanish buyurtmasiz (stol tanlangan holda) qoladi.
+fn closed_order_cart(db: &Database, b: &Binding, cart: &[CartLine]) -> Reconciled {
+    let local = cart_tuples(cart);
+    let mods = db.cafe_modifier_product_ids().unwrap_or_default();
+    let rest = merge_lines(&[], &b.base, &local, &mods);
+    let (new_cart, _skipped) = cart_from_tuples(db, &rest);
+    let changed = cart_tuples(&new_cart) != local;
+    let mut binding = b.clone();
+    binding.forget_order();
+    binding.last_sig = None;
+    Reconciled { binding, cart: new_cart, changed }
 }
 
 // ------------------------------------------------------------------ savat <-> buyurtma
@@ -762,6 +828,9 @@ fn save_cart(db: &Database, actor: &str, mut b: Binding, cart: &[CartLine]) -> R
                     }
                 }
             }
+            // Savat shu buyurtma bilan mos edi, u esa boshqa yo'l bilan yopilgan (ajratilgan chek / birlashtirish):
+            // hech narsa yozilmaydi, keyingi taymer tikida savat bazadan qayta quriladi (`closed_order_cart`).
+            _ if b.db_fp.is_some() => conflict = true,
             // Buyurtma boshqa yo'l bilan yopilgan: savatda taom bo'lsa yangisi ochiladi.
             _ => {
                 b.forget_order();
@@ -831,7 +900,7 @@ fn sync_bar(ui: &MainWindow) {
         None => {
             g.set_bound_label("".into());
             g.set_bound_has_order(false);
-            if g.get_mode() == MODE_MOVE {
+            if matches!(g.get_mode(), MODE_MOVE | MODE_MERGE | MODE_MOVE_LINES) {
                 g.set_mode(MODE_NORMAL);
             }
         }
@@ -951,6 +1020,11 @@ fn choose_table(ui: &MainWindow, st: &mut AppState, table_id: &str) {
             return;
         }
     };
+    // "Alohida chek" taomlari stol buyurtmasida turibdi: ular boshqa stolga yangi buyurtma bo'lib tushmasin.
+    if split::part_slot() == Some(st.active_slot) {
+        set_toast(ui, st, "Bu ajratilgan chek: avval to'lang yoki tozalang", true);
+        return;
+    }
     let current = bound();
     if let Some(b) = &current {
         if b.table_id == table.id && b.slot == st.active_slot {
@@ -1026,6 +1100,7 @@ fn choose_table(ui: &MainWindow, st: &mut AppState, table_id: &str) {
 
 pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     clear_edit(ui);
+    split::register(ui, state);
 
     macro_rules! on {
         ($setter:ident, |$ui:ident, $st:ident $(, $arg:ident)*| $body:block) => {{
@@ -1072,13 +1147,18 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let g = ui.global::<CafeTablesState>();
         let mode = match mode {
             MODE_MOVE if bound().is_some() => MODE_MOVE,
+            MODE_MERGE if bound().is_some_and(|b| b.order_id.is_some()) => MODE_MERGE,
             MODE_SETTINGS => MODE_SETTINGS,
             _ => MODE_NORMAL,
         };
+        if mode != MODE_MOVE_LINES {
+            split::forget_move();
+        }
         g.set_mode(mode);
         g.set_status(
             match mode {
                 MODE_MOVE => "Qaysi bo'sh stolga ko'chiramiz? Stolni bosing",
+                MODE_MERGE => "Qaysi band stolni shu stolga qo'shamiz? Stolni bosing",
                 MODE_SETTINGS => "Tahrirlash uchun stolni bosing yoki yangi stol qo'shing",
                 _ => "",
             }
@@ -1141,6 +1221,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     Err(err) => g.set_status(err.into()),
                 }
             }
+            MODE_MERGE => split::merge_into_bound(&ui, &mut st, &table_id),
+            MODE_MOVE_LINES => split::move_lines_to(&ui, &mut st, &table_id),
             _ => choose_table(&ui, &mut st, &table_id),
         }
     });
