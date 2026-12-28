@@ -47,7 +47,7 @@ func getHealth(t *testing.T, router http.Handler) (*httptest.ResponseRecorder, m
 	return rec, body
 }
 
-func pushEvents(t *testing.T, router http.Handler, events []models.OutboxEvent) (*httptest.ResponseRecorder, models.SyncPushResponse) {
+func pushEpochEvents(t *testing.T, router http.Handler, events []models.OutboxEvent) (*httptest.ResponseRecorder, models.SyncPushResponse) {
 	t.Helper()
 	raw, _ := json.Marshal(models.SyncPushRequest{DeviceID: "pos-1", Events: events})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync/push", bytes.NewReader(raw))
@@ -76,12 +76,12 @@ func TestDataEpochIsInHealthAndPushReplies(t *testing.T) {
 	}
 
 	// An empty push (a kassa probing) carries it too.
-	rec, resp := pushEvents(t, router, nil)
+	rec, resp := pushEpochEvents(t, router, nil)
 	if resp.DataEpoch != epoch || rec.Header().Get("X-Data-Epoch") != epoch {
 		t.Fatalf("empty push epoch: body=%q header=%q", resp.DataEpoch, rec.Header().Get("X-Data-Epoch"))
 	}
 
-	rec, resp = pushEvents(t, router, []models.OutboxEvent{{
+	rec, resp = pushEpochEvents(t, router, []models.OutboxEvent{{
 		ID:        "ev-cr-1",
 		EventType: "cart_removal",
 		EntityID:  "cr-1",
@@ -117,7 +117,7 @@ func TestDataEpochIsOmittedWhenTheStoreHasNoneOrCannotReadIt(t *testing.T) {
 		if _, ok := body["data_epoch"]; ok || rec.Header().Get("X-Data-Epoch") != "" {
 			t.Fatalf("%s: health must not carry an epoch: %v / %q", name, body, rec.Header().Get("X-Data-Epoch"))
 		}
-		rec, _ = pushEvents(t, router, nil)
+		rec, _ = pushEpochEvents(t, router, nil)
 		if bytes.Contains(rec.Body.Bytes(), []byte("data_epoch")) || rec.Header().Get("X-Data-Epoch") != "" {
 			t.Fatalf("%s: push must not carry an epoch: %s", name, rec.Body.String())
 		}
