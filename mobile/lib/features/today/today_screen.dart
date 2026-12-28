@@ -277,14 +277,16 @@ class TodayScreenState extends State<TodayScreen> {
               const Key('today-card'),
             ),
           ),
-          Expanded(
-            child: _miniStat(
-              'NASIYA',
-              formatUzs(r.nasiyaTotal),
-              Colors.white,
-              const Key('today-nasiya'),
+          // Nasiya module off: the tile is hidden (still shown when today has nasiya sales).
+          if (widget.controller.hasModule('nasiya') || r.nasiyaTotal != 0)
+            Expanded(
+              child: _miniStat(
+                'NASIYA',
+                formatUzs(r.nasiyaTotal),
+                Colors.white,
+                const Key('today-nasiya'),
+              ),
             ),
-          ),
         ],
       ),
       if (r.refundCount > 0 || r.refunds > 0) ...[

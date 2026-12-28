@@ -112,6 +112,9 @@ var deviceTelemetrySQL string
 //go:embed migrations/033_alerts.sql
 var alertsSQL string
 
+//go:embed migrations/034_business_modules.sql
+var businessModulesSQL string
+
 // Uzbekistan standard timezone (UTC+5) so daily summaries match shop working hours.
 var tashkentZone = time.FixedZone("Asia/Tashkent", 5*60*60)
 
@@ -899,6 +902,21 @@ ON CONFLICT (shop_id, id) DO NOTHING
 			return reject("malformed payload: %v", err)
 		}
 		won, err := putShopFeatures(ctx, tx, shop, features, ev.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if !won {
+			effects.skipLog = true
+		}
+
+	case "business_modules":
+		// Business type + module overrides (models/modules.go): last writer wins by updated_at, like cafe_features.
+		// A stale profile changes nothing and is not relayed.
+		bm, err := models.ParseBusinessModules(ev.Payload, false)
+		if err != nil {
+			return reject("malformed payload: %v", err)
+		}
+		won, err := putShopModules(ctx, tx, shop, bm, deviceID, ev.CreatedAt)
 		if err != nil {
 			return err
 		}

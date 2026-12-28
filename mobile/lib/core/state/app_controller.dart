@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../models/business_modules.dart';
 import '../../models/product.dart';
 import '../../models/shop_features.dart';
 import '../../models/stocktake.dart';
@@ -70,6 +71,7 @@ const _kRecentSuppliers = 'baribiz_recent_suppliers';
 const _kOutboxShop = 'baribiz_outbox_shop';
 const _kTrustedHosts = 'baribiz_trusted_hosts';
 const _kShopFeatures = 'baribiz_shop_features';
+const _kShopModules = 'baribiz_shop_modules';
 const _kShopId = 'baribiz_shop_id';
 const _kPinFailures = 'baribiz_pin_failures';
 const _kPinRounds = 'baribiz_pin_rounds';
@@ -277,6 +279,12 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   /// Fast-food or cafe: the "Qoldiqsiz (taom)" switch and the dish badges are shown.
   bool get isCafeMode => shopFeatures.isCafe;
 
+  /// Business type and modules of the paired shop (cached; unknown = nothing hidden).
+  BusinessModules businessModules = BusinessModules.unknown;
+
+  /// Whether the screens / buttons of module [code] (`nasiya`, `reorder` ...) are shown.
+  bool hasModule(String code) => businessModules.has(code);
+
   /// Last time the feature profile was asked from the server (throttles the 4 s timer cycles).
   DateTime? _featuresCheckedAt;
   List<WarehouseMovement> movements = [];
@@ -456,6 +464,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     stocktake = null;
     _featuresCheckedAt = null;
     await _setShopFeatures(ShopFeatures.shop);
+    await _setShopModules(BusinessModules.unknown);
     await _persistFailedEvents();
     await _persistStocktake();
     await _persistCatalog();
@@ -540,6 +549,17 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
 
+    final rawModules = _prefs?.getString(_kShopModules);
+    businessModules = BusinessModules.unknown;
+    if (rawModules != null && rawModules.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawModules);
+        if (decoded is Map<String, dynamic>) {
+          businessModules = BusinessModules.fromJson(decoded);
+        }
+      } catch (_) {}
+    }
+
     final rawStocktake = _prefs?.getString(_kStocktake);
     if (rawStocktake != null && rawStocktake.isNotEmpty) {
       try {
@@ -589,6 +609,11 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _setShopFeatures(ShopFeatures f) async {
     shopFeatures = f;
     await _prefs?.setString(_kShopFeatures, jsonEncode(f.toJson()));
+  }
+
+  Future<void> _setShopModules(BusinessModules m) async {
+    businessModules = m;
+    await _prefs?.setString(_kShopModules, jsonEncode(m.toJson()));
   }
 
   Future<void> _persistFailedEvents() async {

@@ -527,13 +527,26 @@ extension AppControllerSync on AppController {
       return false;
     }
     _featuresCheckedAt = now;
+    final modulesChanged = await _pullModulesSafe(api);
     final f = await api.fetchShopFeatures();
-    if (f == null) return false;
+    if (f == null) return modulesChanged;
     if (f.businessType == shopFeatures.businessType &&
         jsonEncode(f.toJson()) == jsonEncode(shopFeatures.toJson())) {
-      return false;
+      return modulesChanged;
     }
     await _setShopFeatures(f);
+    return true;
+  }
+
+  /// Refreshes the business type + modules (same throttle as the cafe profile). A server without the endpoint
+  /// answers null and the cached value stays. Returns true when it changed.
+  Future<bool> _pullModulesSafe(BariBizApiClient api) async {
+    final m = await api.fetchShopModules();
+    if (m == null) return false;
+    if (jsonEncode(m.toJson()) == jsonEncode(businessModules.toJson())) {
+      return false;
+    }
+    await _setShopModules(m);
     return true;
   }
 
@@ -583,6 +596,7 @@ extension AppControllerSync on AppController {
     _unchangedPolls = 0;
     _featuresCheckedAt = null;
     await _setShopFeatures(ShopFeatures.shop);
+    await _setShopModules(BusinessModules.unknown);
     await _persistCatalog();
     await _persistMovements();
     await _persistFailedEvents();

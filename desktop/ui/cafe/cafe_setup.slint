@@ -3,6 +3,7 @@
 import { Theme, KeyboardCtl, ReceiptCfg } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { CafeState } from "cafe_state.slint";
+import { Modules } from "../modules.slint";
 import { CafeStationsState, KitchenStationsModal } from "kitchen_stations.slint";
 import { CafeLoyalty } from "cafe_loyalty.slint";
 import { CafeQrMenu, QrMenuPanel } from "cafe_qr_menu.slint";
@@ -118,6 +119,49 @@ component SmallButton inherits Rectangle {
     }
 }
 
+// Modul qatori: nom, izoh va yoqish tugmasi (soon = "Tez orada", yoqib bo'lmaydi).
+component ModuleLine inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> on: false;
+    in property <bool> soon: false;
+    in property <bool> recommended: false;
+    callback clicked();
+    height: 58px;
+    opacity: root.soon ? 0.55 : 1.0;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text { text: root.title; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
+                if root.recommended: Text { text: "tavsiya"; font-size: 10px; font-weight: 800; color: Theme.k-green; vertical-alignment: center; }
+            }
+            Text { text: root.detail; font-size: 11px; color: Theme.k-muted; overflow: elide; }
+        }
+        if root.soon: Rectangle {
+            width: 84px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 13px;
+            background: Theme.k-key-bg;
+            border-width: 1px;
+            border-color: Theme.k-border;
+            Text { text: "Tez orada"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        if !root.soon: Toggle {
+            y: (parent.height - self.height) / 2;
+            on: root.on;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
 export component CafeSetup inherits Rectangle {
     callback request-keyboard();
     // Ekran klaviaturasi ochiqmi (main.slint beradi): pastdagi MXIK maydoni klaviatura ostida qolmasin.
@@ -158,7 +202,7 @@ export component CafeSetup inherits Rectangle {
                     Text {
                         text: CafeState.first-run
                             ? "Dastur qaysi biznes uchun? Keyin Ombor > Sozlamalar > Kassa va printer bo'limida o'zgartirish mumkin."
-                            : "Kerakli modullarni yoqing. Do'kon rejimida kassa avvalgidek ishlaydi.";
+                            : "Biznes turini tanlang va kerakli modullarni yoqing. \"Tez orada\" modullari keyingi yangilanishda.";
                         font-size: 12px;
                         color: Theme.k-muted;
                         wrap: word-wrap;
@@ -174,26 +218,38 @@ export component CafeSetup inherits Rectangle {
                 }
             }
 
-            // 3 ta katta karta
+            // biznes turi: 5 ta karta (kafe / fast-food tanlansa kafe sozlamalari ham presetdan olinadi)
             HorizontalLayout {
-                spacing: 12px;
+                spacing: 10px;
                 TypeCard {
-                    title: "Do'kon";
-                    detail: "Shtrix-kod bilan savdo, ombor qoldig'i. Hozirgi rejim.";
-                    on: CafeState.business-type == "shop";
-                    clicked => { CafeState.choose-preset("shop"); }
-                }
-                TypeCard {
-                    title: "Fast-food";
-                    detail: "Menyu tugmalari, buyurtma raqami, oshxona printeri, olib ketish.";
-                    on: CafeState.business-type == "fastfood";
-                    clicked => { CafeState.choose-preset("fastfood"); }
+                    title: "Oziq-ovqat";
+                    detail: "Oziq-ovqat va ichimlik do'koni";
+                    on: Modules.draft-type == "grocery";
+                    clicked => { Modules.choose-type("grocery"); CafeState.choose-preset("shop"); }
                 }
                 TypeCard {
                     title: "Kafe";
-                    detail: "Fast-food + xizmat haqi (10%, faqat \"Shu yerda\").";
-                    on: CafeState.business-type == "cafe";
-                    clicked => { CafeState.choose-preset("cafe"); }
+                    detail: "Stollar, xizmat haqi, oshxona";
+                    on: Modules.draft-type == "cafe";
+                    clicked => { Modules.choose-type("cafe"); CafeState.choose-preset("cafe"); }
+                }
+                TypeCard {
+                    title: "Fast-food";
+                    detail: "Menyu, buyurtma raqami, olib ketish";
+                    on: Modules.draft-type == "fastfood";
+                    clicked => { Modules.choose-type("fastfood"); CafeState.choose-preset("fastfood"); }
+                }
+                TypeCard {
+                    title: "Kiyim";
+                    detail: "Kiyim va poyabzal do'koni";
+                    on: Modules.draft-type == "clothing";
+                    clicked => { Modules.choose-type("clothing"); CafeState.choose-preset("shop"); }
+                }
+                TypeCard {
+                    title: "Qurilish";
+                    detail: "Qurilish va xo'jalik mollari";
+                    on: Modules.draft-type == "building";
+                    clicked => { Modules.choose-type("building"); CafeState.choose-preset("shop"); }
                 }
             }
 
@@ -201,7 +257,7 @@ export component CafeSetup inherits Rectangle {
                 vertical-stretch: 1;
                 spacing: 16px;
 
-                // modullar ro'yxati
+                // modullar ro'yxati: umumiy modullar, kafe / fast-food rejimida kafe modullari ham
                 Rectangle {
                     horizontal-stretch: 1;
                     border-radius: 14px;
@@ -210,48 +266,43 @@ export component CafeSetup inherits Rectangle {
                     VerticalLayout {
                         Text {
                             height: 34px;
-                            text: "   MODULLAR";
+                            text: "   MODULLAR (o'chirilgan modul ma'lumoti o'chmaydi, faqat yashiriladi)";
                             font-size: 11px;
                             font-weight: 800;
                             color: Theme.k-muted;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
                         Flickable {
                             vertical-stretch: 1;
-                            viewport-height: CafeState.modules.length * 58px + 8px;
+                            viewport-height: Modules.rows.length * 58px + (CafeState.business-type != "shop" ? CafeState.modules.length * 58px + 34px : 0px) + 8px;
                             VerticalLayout {
                                 padding-left: 14px;
                                 padding-right: 14px;
                                 alignment: start;
-                                for m in CafeState.modules: Rectangle {
-                                    height: 58px;
-                                    opacity: m.soon || CafeState.business-type == "shop" ? 0.55 : 1.0;
-                                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.k-border-soft; }
-                                    HorizontalLayout {
-                                        spacing: 10px;
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            alignment: center;
-                                            spacing: 1px;
-                                            Text { text: m.title; font-size: 14px; font-weight: 700; color: Theme.k-text; overflow: elide; }
-                                            Text { text: m.detail; font-size: 11px; color: Theme.k-muted; overflow: elide; }
-                                        }
-                                        if m.soon: Rectangle {
-                                            width: 84px;
-                                            height: 26px;
-                                            y: (parent.height - self.height) / 2;
-                                            border-radius: 13px;
-                                            background: Theme.k-key-bg;
-                                            border-width: 1px;
-                                            border-color: Theme.k-border;
-                                            Text { text: "Tez kunda"; font-size: 11px; font-weight: 700; color: Theme.k-muted; horizontal-alignment: center; vertical-alignment: center; }
-                                        }
-                                        if !m.soon: Toggle {
-                                            y: (parent.height - self.height) / 2;
-                                            on: m.on;
-                                            enabled: CafeState.business-type != "shop";
-                                            clicked => { CafeState.toggle-module(m.key); }
-                                        }
+                                for m in Modules.rows: ModuleLine {
+                                    title: m.title;
+                                    detail: m.detail;
+                                    on: m.on;
+                                    soon: m.soon;
+                                    recommended: m.recommended;
+                                    clicked => { Modules.toggle(m.key); }
+                                }
+                                if CafeState.business-type != "shop": Text {
+                                    height: 34px;
+                                    text: "KAFE / FAST-FOOD";
+                                    font-size: 11px;
+                                    font-weight: 800;
+                                    color: Theme.k-muted;
+                                    vertical-alignment: center;
+                                }
+                                if CafeState.business-type != "shop": VerticalLayout {
+                                    for m in CafeState.modules: ModuleLine {
+                                        title: m.title;
+                                        detail: m.detail;
+                                        on: m.on;
+                                        soon: m.soon;
+                                        clicked => { CafeState.toggle-module(m.key); }
                                     }
                                 }
                             }

@@ -988,6 +988,50 @@ paths:
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "500": {$ref: "#/components/responses/InternalError"}
+  /api/v1/shop/modules:
+    get:
+      tags: [Sync]
+      summary: The shop's business type and modules
+      description: |
+        Business type (grocery|cafe|fastfood|clothing|building) and module switches (docs/design/business-types.md).
+        `effective` is what the kassas and phones show. `configured: false` = never saved: every built module is on.
+        Cafe modules (tables, kitchen, modifiers, recipes, waiter, delivery) mirror the cafe feature profile
+        (`/shop/features`); modules of kind `soon` are not built yet and are never effective.
+      responses:
+        "200":
+          description: Module profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopModules"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+    put:
+      tags: [Sync]
+      summary: Set the shop's business type and module overrides
+      description: |
+        Applied as a `business_modules` sync event (kassas and phones receive it through `GET /sync/pull`), stamped
+        with the server clock; last write wins. Data of a switched-off module is hidden, never deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BusinessModulesInput"}
+      responses:
+        "200":
+          description: The stored profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopModules"}
+        "400":
+          description: "`invalid_modules` (unknown business_type or module code) or `module_not_available` (a module that is not built yet switched on)."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "413":
+          description: "`modules_too_large`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "500": {$ref: "#/components/responses/InternalError"}
   /api/v1/cafe/stats:
     get:
       tags: [Dashboard]
@@ -2238,6 +2282,54 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/AdminDisabled"}
+  /api/v1/admin/shops/{shop}/modules:
+    parameters:
+      - {name: shop, in: path, required: true, schema: {type: string, maxLength: 128}}
+    get:
+      tags: [Admin]
+      summary: Vendor view of a shop's business type and modules
+      description: Same answer as `GET /api/v1/shop/modules`, for any shop.
+      security: [{adminToken: []}]
+      responses:
+        "200":
+          description: Module profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopModules"}
+        "400":
+          description: "`invalid_shop`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
+    put:
+      tags: [Admin]
+      summary: Vendor sets a shop's business type and module overrides
+      description: Same as `PUT /api/v1/shop/modules`, for any shop.
+      security: [{adminToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BusinessModulesInput"}
+      responses:
+        "200":
+          description: The stored profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ShopModules"}
+        "400":
+          description: "`invalid_shop`, `invalid_modules` or `module_not_available`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "413":
+          description: "`modules_too_large`."
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/AdminDisabled"}
   /api/v1/admin/shops/{shop}/devices/{id}/diagnostics:
     parameters:
       - {name: shop, in: path, required: true, schema: {type: string, maxLength: 128}}
@@ -3448,6 +3540,31 @@ components:
         kitchen_failed: {type: integer, format: int64, description: "Orders whose kitchen ticket failed to print: the latest status from the sale or a later cafe_kitchen_status event (a successful reprint clears it). Kassas older than that event only ever send pending, so their failures are not seen."}
         hourly: {type: array, items: {type: integer, format: int64}, minItems: 24, maxItems: 24}
         top_dishes: {type: array, items: {$ref: "#/components/schemas/CafeTopDish"}}
+    BusinessModulesInput:
+      type: object
+      required: [business_type]
+      properties:
+        business_type: {type: string, enum: [grocery, cafe, fastfood, clothing, building, shop], description: "`shop` is stored as grocery."}
+        modules:
+          type: object
+          description: Owner overrides by module code (absent = the business type's default).
+          additionalProperties: {type: boolean}
+    ModuleDef:
+      type: object
+      properties:
+        code: {type: string}
+        kind: {type: string, enum: [general, cafe, soon]}
+        cafe_alias: {type: array, items: {type: string}, description: "Cafe feature switches a cafe module mirrors."}
+    ShopModules:
+      type: object
+      properties:
+        business_type: {type: string, enum: [grocery, cafe, fastfood, clothing, building]}
+        configured: {type: boolean}
+        modules: {type: object, additionalProperties: {type: boolean}}
+        effective: {type: array, items: {type: string}}
+        updated_at: {type: string}
+        registry: {type: array, items: {$ref: "#/components/schemas/ModuleDef"}}
+        defaults: {type: object, additionalProperties: {type: array, items: {type: string}}}
     ShopFeatures:
       type: object
       properties:

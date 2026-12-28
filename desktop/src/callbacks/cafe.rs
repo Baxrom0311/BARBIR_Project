@@ -789,6 +789,8 @@ fn load_setup(ui: &MainWindow, db: &Database) {
     crate::callbacks::cafe_screens::load_urls(ui, db);
     crate::callbacks::cafe_qr_menu::load(ui, db, &f);
     DRAFT.with(|d| *d.borrow_mut() = Some(f));
+    // Biznes turi va umumiy modullar (oziq-ovqat, kiyim, qurilish ...): o'z qoralamasi, SAQLASH bilan birga yoziladi.
+    crate::callbacks::biz_modules::load_draft(ui, db);
 }
 
 fn draft() -> CafeFeatures {
@@ -1127,23 +1129,30 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 return;
             }
         }
+        if let Err(msg) = crate::callbacks::biz_modules::validate_draft() {
+            set_setup_status(&ui, &msg, true);
+            return;
+        }
         match f.save(&st.db) {
             Ok(()) => {
                 forget_features_cache();
                 mark_features_applied();
                 let saved = features(&st.db);
                 apply_features_to_ui(&ui, &saved);
+                // Umumiy modullar (biznes turi bilan): kafe sozlamalaridan keyin, tur ular bilan moslashtiriladi.
+                if let Err(msg) = crate::callbacks::biz_modules::save_draft(&ui, &st.db) {
+                    set_setup_status(&ui, &format!("Modullarni saqlab bo'lmadi: {msg}"), true);
+                    return;
+                }
                 let g = ui.global::<CafeState>();
                 g.set_first_run(false);
                 g.set_setup_open(false);
                 ui.set_keyboard_open(false);
                 refresh_menu(&ui, &st);
                 refresh_cart_ui(&ui, &st);
-                let label = match saved.business_type.as_str() {
-                    "fastfood" => "Fast-food",
-                    "cafe" => "Kafe",
-                    _ => "Do'kon",
-                };
+                let label = crate::callbacks::biz_modules::type_title(
+                    ui.global::<Modules>().get_business_type().as_str(),
+                );
                 set_toast(&ui, &mut st, &format!("Saqlandi: {label} rejimi"), false);
             }
             Err(msg) => set_setup_status(&ui, &msg, true),

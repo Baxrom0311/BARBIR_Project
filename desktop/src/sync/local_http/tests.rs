@@ -412,6 +412,31 @@ fn test_wifi_products_carry_track_stock_and_shop_features_route() {
 }
 
 #[test]
+fn test_wifi_shop_modules_follow_the_profile() {
+    let db = Database::open_in_memory().expect("db");
+    let sync_state = SyncState::new(0);
+    let started = Instant::now();
+    let get = || {
+        let (code, _, body) = route_protected_request("GET", "/api/v1/shop/modules", "", b"", &db, &sync_state, started);
+        assert_eq!(code, 200);
+        serde_json::from_str::<serde_json::Value>(&body).expect("json")
+    };
+    let v = get();
+    assert_eq!(v["business_type"], "grocery");
+    assert_eq!(v["configured"], false);
+    assert_eq!(v["effective"].as_array().map(Vec::len), Some(8), "never configured = every built module on: {v}");
+
+    let mut p = crate::modules::BusinessModules { business_type: "clothing".into(), ..Default::default() };
+    p.modules.insert("nasiya".into(), false);
+    p.save(&db).expect("save modules");
+    let v = get();
+    assert_eq!(v["business_type"], "clothing");
+    assert_eq!(v["configured"], true);
+    assert_eq!(v["effective"], serde_json::json!(["price_tags"]));
+    assert_eq!(v["modules"]["nasiya"], false);
+}
+
+#[test]
 fn test_wifi_phone_product_edit_applies_and_forwards_track_stock() {
     let db = Database::open_in_memory().expect("db");
     let prod = sample_product(&db, 10);

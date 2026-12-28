@@ -97,6 +97,8 @@ pub(crate) fn start(ui: &MainWindow, state: &Rc<RefCell<AppState>>) -> UiTimers 
                 crate::callbacks::cafe_tables::on_timer_tick(&ui, &mut st);
                 // Cafe features changed by another kassa / the cloud (or here): re-apply UI, menu and cart totals.
                 crate::callbacks::cafe::on_timer_tick(&ui, &st);
+                // Business type / modules changed (pulled, saved here, or the cafe profile they alias).
+                crate::callbacks::biz_modules::on_timer_tick(&ui, &st);
                 // Guest calls from table QR cards (module qr_call; empty board = nothing drawn).
                 crate::callbacks::cafe_qr_call::on_timer_tick(&ui);
                 if st.profile_seen != crate::profile::version() {

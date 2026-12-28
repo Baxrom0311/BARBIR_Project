@@ -1,5 +1,6 @@
 import { TaxFields } from "../components/tax_fields.slint";
 import { Theme, ProductTax, ChipPos } from "../theme.slint";
+import { Modules } from "../modules.slint";
 import { Icon } from "../components/icons.slint";
 import { Th, FieldInput, ChipBtn, BoardBtn, BoardCard } from "../components/ombor_form.slint";
 import { CafeMenuForm, CafeMenuFields, CafeMenuOrderPanel, CafeMxikPanel } from "../cafe/cafe_menu_admin.slint";
@@ -259,15 +260,15 @@ export component ProductForm inherits Rectangle {
                                 spacing: 8px;
                                 alignment: start;
                                 ChipBtn { label: "Dona"; on: !root.is-weighed; clicked => { root.is-weighed = false; root.unit = "dona"; root.recalc(); } }
-                                ChipBtn { label: "Kg"; on: root.is-weighed && root.unit == "kg"; clicked => { root.is-weighed = true; root.unit = "kg"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
-                                ChipBtn { label: "Litr"; on: root.is-weighed && root.unit == "litr"; clicked => { root.is-weighed = true; root.unit = "litr"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
-                                ChipBtn { label: "Metr"; on: root.is-weighed && root.unit == "metr"; clicked => { root.is-weighed = true; root.unit = "metr"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
-                                ChipBtn { label: "Markirovka"; on: root.is-marked; clicked => { root.is-marked = !root.is-marked; } }
+                                if Modules.weighed || root.is-weighed: ChipBtn { label: "Kg"; on: root.is-weighed && root.unit == "kg"; clicked => { root.is-weighed = true; root.unit = "kg"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
+                                if Modules.weighed || root.is-weighed: ChipBtn { label: "Litr"; on: root.is-weighed && root.unit == "litr"; clicked => { root.is-weighed = true; root.unit = "litr"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
+                                if Modules.weighed || root.is-weighed: ChipBtn { label: "Metr"; on: root.is-weighed && root.unit == "metr"; clicked => { root.is-weighed = true; root.unit = "metr"; root.pack-kind = "Qadoqsiz"; root.pack-qty = 1; root.recalc(); } }
+                                if Modules.marking || root.is-marked: ChipBtn { label: "Markirovka"; on: root.is-marked; clicked => { root.is-marked = !root.is-marked; } }
                             }
                             Text { text: "Kg, litr va metr: miqdor ming'dan bir qismigacha (1,250) kiritiladi, narx 1 birlik uchun."; font-size: 11px; color: Theme.k-muted; wrap: word-wrap; }
                         }
 
-                        if !root.is-weighed: VerticalLayout {
+                        if !root.is-weighed && (Modules.pack-units || root.has-pack): VerticalLayout {
                             spacing: 4px;
                             Th { text: "QADOQ TURI (ixtiyoriy)"; }
                             HorizontalLayout {

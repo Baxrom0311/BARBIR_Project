@@ -397,6 +397,7 @@ fn route_protected_request(
             )
         }
         ("GET", "/api/v1/shop/features") => (200, "OK", shop_features_json(db)),
+        ("GET", "/api/v1/shop/modules") => (200, "OK", shop_modules_json(db)),
         ("PUT", "/api/v1/shop/features") => {
             (405, "Method Not Allowed", r#"{"error":"method not allowed"}"#.to_string())
         }

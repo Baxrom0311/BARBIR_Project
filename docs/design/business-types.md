@@ -1,6 +1,6 @@
 # Biznes turiga qarab POS (loyiha, kelishish uchun)
 
-Holat: **taklif**. Egasi tasdiqlamaguncha kod yozilmaydi.
+Holat: **tasdiqlangan**. 1-bosqich (poydevor) kodda: bitta ro'yxat `backend/internal/models/modules.go`, `desktop/src/modules.rs`, `mobile/lib/models/business_modules.dart`; serverda `shop_modules` (migratsiya 034), `GET/PUT /api/v1/shop/modules` va `/api/v1/admin/shops/{shop}/modules`; kassaga `business_modules` sinxron hodisasi. Kafe modullari (tables, kitchen, modifiers, recipes, waiter, delivery) `cafe_features` kalitlaridan o'qiladi. Hech qachon saqlanmagan do'konda hamma tayyor modul yoqiq (hech narsa yo'qolmaydi).
 
 ## 1. G'oya
 Ro'yxatdan o'tishda (veb, telefon yoki kassa) egasi biznes turini tanlaydi. Tizim shu turga mos **modullar to'plamini** yoqadi. Keyin egasi Sozlamalarda alohida modulni yoqib/o'chira oladi. Tarif ba'zi modullarni cheklaydi.

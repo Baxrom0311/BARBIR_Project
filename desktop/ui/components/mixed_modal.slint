@@ -2,6 +2,7 @@
 import { Theme, Validation, CustomerDebtRow, KeyboardCtl } from "../theme.slint";
 import { Icon } from "icons.slint";
 import { UzPhoneInput } from "uz_phone_input.slint";
+import { Modules } from "../modules.slint";
 
 component PayLine inherits Rectangle {
     in property <string> label;
@@ -110,7 +111,7 @@ export component MixedModal inherits Rectangle {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 2px;
-                    Text { text: "Aralash to'lov / Nasiya"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
+                    Text { text: Modules.nasiya ? "Aralash to'lov / Nasiya" : "Aralash to'lov"; font-size: 20px; font-weight: 800; color: Theme.k-text; }
                     Text { text: "Qatorni tanlang, summani klaviatura bilan kiriting"; font-size: 13px; color: Theme.k-muted; }
                 }
                 VerticalLayout {
@@ -134,7 +135,8 @@ export component MixedModal inherits Rectangle {
                     spacing: 10px;
                     PayLine { label: "Naqd"; value: root.cash-text; placeholder: root.cash-auto ? root.total-text : "0"; active: root.active-pay == 0; clicked => { root.select-pay(0); } }
                     PayLine { label: "Karta"; value: root.card-text; active: root.active-pay == 1; clicked => { root.select-pay(1); } }
-                    PayLine { label: "Nasiya"; value: root.debt-text; active: root.active-pay == 2; accent: Theme.ombor-accent; clicked => { root.select-pay(2); } }
+                    // Nasiya moduli o'chiq: qator yashiriladi (allaqachon kiritilgan nasiya summasi bo'lsa ko'rinib turadi).
+                    if Modules.nasiya || root.debt-used: PayLine { label: "Nasiya"; value: root.debt-text; active: root.active-pay == 2; accent: Theme.ombor-accent; clicked => { root.select-pay(2); } }
 
                     if root.debt-used: Rectangle {
                         border-radius: 12px;

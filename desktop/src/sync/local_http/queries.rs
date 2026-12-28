@@ -145,3 +145,21 @@ pub(crate) fn shop_features_json(db: &Database) -> String {
     }
     serde_json::json!({"features": features, "updated_at": ""}).to_string()
 }
+
+/// `GET /api/v1/shop/modules` body, the cloud's shape (without registry / defaults): resolved business type,
+/// `configured` (false = never saved: every built module on), the owner's overrides and the effective modules.
+pub(crate) fn shop_modules_json(db: &Database) -> String {
+    use crate::cafe::features::CafeFeatures;
+    use crate::modules::{effective, resolve_type, BusinessModules};
+    let cafe = CafeFeatures::load(db);
+    let profile = BusinessModules::load(db);
+    let on: Vec<&str> = effective(profile.as_ref(), &cafe).into_iter().collect();
+    serde_json::json!({
+        "business_type": resolve_type(profile.as_ref(), &cafe),
+        "configured": profile.is_some(),
+        "modules": profile.as_ref().map(|p| p.modules.clone()).unwrap_or_default(),
+        "effective": on,
+        "updated_at": profile.map(|p| p.updated_at).unwrap_or_default(),
+    })
+    .to_string()
+}

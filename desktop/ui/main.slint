@@ -92,6 +92,7 @@ import { CafeQrCall, QrCallRow, QrCallBanner } from "cafe/cafe_qr_call.slint";
 import { CafeTablesState, CafeTableTile, CafeZoneChip, CafeSplitRow, CafeEqualShare } from "cafe/cafe_tables.slint";
 import { CafeAnalyticsState, CafeHourBar, CafeDishRow } from "cafe/cafe_analytics_tab.slint";
 import { CustomerDisplay } from "customer_display.slint";
+import { Modules, BizModuleRow } from "modules.slint";
 
 export {
     Theme,
@@ -144,6 +145,7 @@ export { CafeQrCall, QrCallRow }
 export { CafeTablesState, CafeTableTile, CafeZoneChip, CafeSplitRow, CafeEqualShare }
 export { CafeAnalyticsState, CafeHourBar, CafeDishRow }
 export { CustomerDisplay }
+export { Modules, BizModuleRow }
 export component MainWindow inherits Window {
     title: "Bari Biz! — POS & Ombor";
     icon: @image-url("../assets/baribiz_icon.png");
@@ -1321,7 +1323,7 @@ export component MainWindow inherits Window {
                     reprint-receipt(id) => { root.reprint-receipt(id); }
                 }
 
-                if !Theme.is-ombor && root.kassa-tab == 5: NasiyaScreen {
+                if !Theme.is-ombor && root.kassa-tab == 5 && Modules.nasiya: NasiyaScreen {
                     vertical-stretch: 1;
                     total-debt-text: root.nasiya-total-debt;
                     debtors-count-text: root.nasiya-debtors-count;
@@ -1602,7 +1604,7 @@ export component MainWindow inherits Window {
                     goto-writeoff => { root.ombor-tab = 4; root.tab-changed(4); }
                 }
 
-                if Theme.is-ombor && root.ombor-tab == 8: TagsScreen {
+                if Theme.is-ombor && root.ombor-tab == 8 && Modules.price-tags: TagsScreen {
                     vertical-stretch: 1;
                     tags: root.tag-rows;
                     filter: root.tags-filter;
@@ -1655,7 +1657,7 @@ export component MainWindow inherits Window {
                     random-pin => { root.staff-random-pin(); }
                 }
 
-                if Theme.is-ombor && root.ombor-tab == 3: SuppliersTab {
+                if Theme.is-ombor && root.ombor-tab == 3 && Modules.suppliers-debt: SuppliersTab {
                     vertical-stretch: 1;
                     keyboard-open: root.any-keyboard-open;
                     suppliers: root.suppliers;

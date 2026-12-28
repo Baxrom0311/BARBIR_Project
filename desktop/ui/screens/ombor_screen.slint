@@ -1,4 +1,5 @@
 import { Theme, ProductRow, OrderRow } from "../theme.slint";
+import { Modules } from "../modules.slint";
 import { Icon } from "../components/icons.slint";
 
 // O2: product list. Chips (all / low / out / not selling) with a one-line money summary, six columns, "+ Kirim" and "⋯".
@@ -52,7 +53,10 @@ export component OmborScreen inherits Rectangle {
             spacing: 8px;
             for pill[pi] in ["Barchasi " + root.count-all, "Kam " + root.count-low, "Tugagan " + root.count-out, "Muddati " + root.count-expiring, "Sotilmayapti " + root.count-dead, "Buyurtma " + root.count-order]: Rectangle {
                 property <int> fidx: pi == 3 ? 4 : (pi == 4 ? 3 : pi);
-                width: pill-text.preferred-width + 32px;
+                // Modul o'chiq: "Muddati" (expiry) / "Buyurtma" (reorder) chipi ko'rinmaydi (joy ham egallamaydi).
+                property <bool> shown: (pi != 3 || Modules.expiry) && (pi != 5 || Modules.reorder);
+                visible: self.shown;
+                width: self.shown ? pill-text.preferred-width + 32px : 0px;
                 height: 40px;
                 border-radius: 20px;
                 background: root.active-filter == fidx ? #C2410C : Theme.k-key-bg;

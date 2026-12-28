@@ -70,6 +70,8 @@ var isoShopRoutes = []string{
 	"delete /api/v1/web/sessions/{id}",
 	"get /api/v1/shop/features",
 	"put /api/v1/shop/features",
+	"get /api/v1/shop/modules",
+	"put /api/v1/shop/modules",
 	"get /api/v1/cafe/stats",
 	"get /api/v1/cafe/calls",
 	"post /api/v1/cafe/calls/ack",
@@ -113,6 +115,8 @@ var isoNonShopRoutes = []string{
 	"get /api/v1/admin/fleet",
 	"post /api/v1/admin/shops/{shop}/devices/{id}/diagnostics",
 	"get /api/v1/admin/shops/{shop}/devices/{id}/diagnostics",
+	"get /api/v1/admin/shops/{shop}/modules",
+	"put /api/v1/admin/shops/{shop}/modules",
 	"post /api/v1/web/auth/register",
 	"post /api/v1/web/auth/login",
 	"post /api/v1/web/auth/logout",
@@ -247,6 +251,34 @@ func isoCheckDebts(t *testing.T, v *isoTenant, body []byte) {
 	}
 }
 
+// isoBizType is the business type each shop sets in the write phase (all different, so a profile read from the
+// wrong shop shows up).
+func isoBizType(v *isoTenant) string {
+	switch v.name {
+	case "A":
+		return "clothing"
+	case "B":
+		return "building"
+	}
+	return "grocery"
+}
+
+func isoCheckModules(t *testing.T, v *isoTenant, body []byte) {
+	t.Helper()
+	var m models.ShopModulesView
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Errorf("%s modules: %s", v.name, body)
+		return
+	}
+	want := "grocery"
+	if m.Configured {
+		want = isoBizType(v)
+	}
+	if m.BusinessType != want {
+		t.Errorf("%s modules: business_type %q, want %q (%s)", v.name, m.BusinessType, want, body)
+	}
+}
+
 func isoCheckStats(t *testing.T, v *isoTenant, body []byte) {
 	t.Helper()
 	var s models.ServerStats
@@ -297,6 +329,7 @@ func isoReadCases(v *isoTenant) []isoCase {
 		{route: "post /api/v1/auth/qr/approve", method: "POST", path: "/api/v1/auth/qr/approve", body: map[string]any{"code": "ABCD-EFGH", "approve": true}},
 		{route: "get /api/v1/sessions", method: "GET", path: "/api/v1/sessions", own: v.session != ""},
 		{route: "get /api/v1/shop/features", method: "GET", path: "/api/v1/shop/features"},
+		{route: "get /api/v1/shop/modules", method: "GET", path: "/api/v1/shop/modules", check: isoCheckModules},
 		{route: "get /api/v1/cafe/stats", method: "GET", path: "/api/v1/cafe/stats"},
 		{route: "get /api/v1/cafe/calls", method: "GET", path: "/api/v1/cafe/calls"},
 		{route: "get /api/v1/loyalty/{phone}", method: "GET", path: "/api/v1/loyalty/901234567"},
@@ -475,6 +508,9 @@ func TestPostgresCrossTenantIsolation(t *testing.T) {
 		// the feature profile is per shop: each shop's PUT answers its own profile only
 		expect(run("write", v, isoCase{route: "put /api/v1/shop/features", method: "PUT", path: "/api/v1/shop/features", hdr: dev,
 			body: map[string]any{"business_type": "shop", "iso_marker": v.marker}, own: true}), http.StatusOK, "features put "+v.name)
+		// business type + modules are per shop: each shop's PUT answers (and later reads) its own type only
+		expect(run("write", v, isoCase{route: "put /api/v1/shop/modules", method: "PUT", path: "/api/v1/shop/modules", hdr: dev,
+			body: map[string]any{"business_type": isoBizType(v), "modules": map[string]bool{"nasiya": v.name != "B"}}, check: isoCheckModules}), http.StatusOK, "modules put "+v.name)
 		expect(run("write", v, isoCase{route: "post /api/v1/cafe/calls/ack", method: "POST", path: "/api/v1/cafe/calls/ack",
 			body: map[string]any{"ids": []string{"iso-call-1"}}}), http.StatusOK, "calls ack "+v.name)
 		// diagnostics: a shop queues a command for its own kassa only; an unknown command id is refused

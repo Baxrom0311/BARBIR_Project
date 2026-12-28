@@ -1,5 +1,6 @@
 import { Theme, Validation, CartItemRow, ProductRow, ReceiptLineRow, CustomerDebtRow, HeldCartRow, QuickGroupRow, QuickItemRow } from "../theme.slint";
 import { StatusBadge } from "../components/status_badge.slint";
+import { Modules } from "../modules.slint";
 import { Icon } from "../components/icons.slint";
 import { CafeLoyalty, CafeLoyaltyPopup } from "../cafe/cafe_loyalty.slint";
 
@@ -729,7 +730,7 @@ export component KassaScreen inherits Rectangle {
                     border-width: 1.5px;
                     border-color: Theme.k-border;
                     TouchArea { mouse-cursor: pointer; clicked => { root.open-mixed(); } }
-                    Text { text: "Aralash / Nasiya"; font-size: 14px; font-weight: 700; color: root.cart-items.length > 0 ? Theme.k-text : #8B97A8; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: Modules.nasiya ? "Aralash / Nasiya" : "Aralash to'lov"; font-size: 14px; font-weight: 700; color: root.cart-items.length > 0 ? Theme.k-text : #8B97A8; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
         }

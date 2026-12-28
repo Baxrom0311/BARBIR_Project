@@ -68,6 +68,8 @@ type localSnapshot struct {
 	Devices map[string]models.Device `json:"devices,omitempty"`
 	// ShopFeatures is the feature profile (cafe mode); nil = never set.
 	ShopFeatures *models.ShopFeatures `json:"shop_features,omitempty"`
+	// ShopModules is the business type + module overrides profile (event business_modules); nil = never set.
+	ShopModules *models.BusinessModules `json:"shop_modules,omitempty"`
 	// CafeConfig holds the cafe configuration entities (event cafe_config) by kind + "\x00" + key.
 	CafeConfig map[string]models.CafeConfig `json:"cafe_config,omitempty"`
 	// Loyalty holds the cafe loyalty ledger (event loyalty_entry) by entry id.
@@ -205,6 +207,7 @@ type parsedLocalEvent struct {
 	inventoryAudit *models.InventoryAuditRecord
 	stockAdjust    *models.StockAdjustRecord
 	features       json.RawMessage
+	modules        *models.BusinessModules
 	cafeConfig     *models.CafeConfig
 	kitchenStatus  *models.CafeKitchenStatus
 	deliveryStatus *models.CafeDeliveryStatus
@@ -412,6 +415,14 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 				continue
 			}
 			item.features = features
+		case "business_modules":
+			bm, err := models.ParseBusinessModules(ev.Payload, false)
+			if err != nil {
+				log.Printf("[sync] malformed %s event %s rejected: %v", ev.EventType, ev.ID, err)
+				effects.RejectedIDs = append(effects.RejectedIDs, ev.ID)
+				continue
+			}
+			item.modules = &bm
 		case "cafe_config":
 			cfg, err := models.ParseCafeConfig(ev.Payload)
 			if err != nil {
@@ -671,6 +682,23 @@ func (l *LocalStore) ProcessSyncBatch(_ context.Context, deviceID string, events
 					at = ev.CreatedAt
 				}
 				l.data.ShopFeatures = &models.ShopFeatures{Features: item.features, UpdatedAt: at}
+			} else {
+				logIt = false
+			}
+		}
+
+		if item.modules != nil {
+			// Last writer wins by the profile's updated_at (see putShopModules); a stale one is not relayed.
+			prev := ""
+			if l.data.ShopModules != nil {
+				prev = l.data.ShopModules.UpdatedAt
+			}
+			if l.data.ShopModules == nil || models.FeaturesNewer(item.modules.UpdatedAt, prev) {
+				bm := *item.modules
+				if bm.UpdatedAt == "" {
+					bm.UpdatedAt = ev.CreatedAt
+				}
+				l.data.ShopModules = &bm
 			} else {
 				logIt = false
 			}

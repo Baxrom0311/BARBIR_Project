@@ -1,5 +1,6 @@
 // Cashier chrome from the approved boards: left CHEKLAR column (K1), slim top bar and the ☰ menu (K4).
 import { Theme, HeldCartRow, KeyboardCtl } from "../theme.slint";
+import { Modules } from "../modules.slint";
 import { Icon } from "icons.slint";
 
 // Two bars = "on hold" (the ⏸ glyph is missing in Windows fonts).
@@ -347,7 +348,7 @@ export component KassaMenu inherits Rectangle {
                 alignment: start;
                 MenuHeading { label: "SAHIFALAR"; }
                 MenuItem { label: "Sotuv"; hint: root.current-tab == 0 ? "hozir shu yerda" : ""; current: root.current-tab == 0; clicked => { root.go-tab(0); } }
-                MenuItem { label: "Nasiyalar"; current: root.current-tab == 5; clicked => { root.go-tab(5); } }
+                if Modules.nasiya: MenuItem { label: "Nasiyalar"; current: root.current-tab == 5; clicked => { root.go-tab(5); } }
                 MenuItem { label: "Cheklar"; current: root.current-tab == 4; clicked => { root.go-tab(4); } }
                 MenuItem { label: "Vozvrat"; current: root.current-tab == 3; clicked => { root.go-tab(3); } }
                 MenuItem { label: "X-Hisobot"; current: root.current-tab == 1; clicked => { root.go-tab(1); } }
@@ -498,9 +499,9 @@ export component OmborSidebar inherits Rectangle {
         OmborNav { label: "Bosh sahifa"; on: root.active-tab == 9; clicked => { root.select-tab(9); } }
         OmborNav { label: "Tovarlar"; on: root.active-tab == 0; clicked => { root.select-tab(0); } }
         OmborNav { label: "Kirim"; on: root.active-tab == 1; clicked => { root.select-tab(1); } }
-        OmborNav { label: "Ta'minotchi"; on: root.active-tab == 3; clicked => { root.select-tab(3); } }
+        if Modules.suppliers-debt: OmborNav { label: "Ta'minotchi"; on: root.active-tab == 3; clicked => { root.select-tab(3); } }
         OmborNav { label: "Tezkor tovarlar"; on: root.active-tab == 10; clicked => { root.select-tab(10); } }
-        OmborNav { label: "Teglar"; on: root.active-tab == 8; clicked => { root.select-tab(8); } }
+        if Modules.price-tags: OmborNav { label: "Teglar"; on: root.active-tab == 8; clicked => { root.select-tab(8); } }
         if root.owner-tabs: OmborNav { label: "Analitika"; on: root.active-tab == 2; clicked => { root.select-tab(2); } }
         if root.owner-tabs: OmborNav { label: "Smenalar"; on: root.active-tab == 6; clicked => { root.select-tab(6); } }
         OmborNav { label: "Chiqim"; on: root.active-tab == 4; clicked => { root.select-tab(4); } }

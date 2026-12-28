@@ -109,15 +109,17 @@ class WarehouseScreenState extends State<WarehouseScreen> {
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
         ),
         actions: [
-          IconButton(
-            tooltip: "Buyurtma ro'yxati",
-            icon: const Icon(Icons.shopping_cart_checkout, size: 22),
-            onPressed: () => Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => ReorderScreen(controller: c),
+          // Module "reorder" off (Sozlamalar > Biznes turi va modullar): the button is hidden.
+          if (c.hasModule('reorder'))
+            IconButton(
+              tooltip: "Buyurtma ro'yxati",
+              icon: const Icon(Icons.shopping_cart_checkout, size: 22),
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => ReorderScreen(controller: c),
+                ),
               ),
             ),
-          ),
           IconButton(
             tooltip: 'Inventarizatsiya',
             icon: Badge(

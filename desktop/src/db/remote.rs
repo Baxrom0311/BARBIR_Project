@@ -591,6 +591,7 @@ fn apply_in(conn: &Connection, ev: &RemoteEvent, retry: bool, defer: &mut Vec<Va
         "staff_upsert" => super::staff::apply_staff_event(conn, &ev.payload),
         "handover_accept" => super::staff::apply_handover_event(conn, &ev.payload),
         "cafe_features" => crate::cafe::features::apply_remote(conn, &ev.payload),
+        "business_modules" => crate::modules::apply_remote(conn, &ev.payload),
         "cafe_config" => crate::cafe::config_sync::apply_remote(conn, &ev.payload, defer),
         "loyalty_entry" => crate::cafe::loyalty::apply_remote(conn, &ev.payload),
         "cafe_delivery_status" => crate::cafe::delivery::apply_remote_status(conn, &ev.payload),

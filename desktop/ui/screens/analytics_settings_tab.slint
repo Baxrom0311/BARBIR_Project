@@ -385,7 +385,7 @@ export component SettingsTab inherits Rectangle {
                             // ---------------------------------------------------------- 1: Kassa va printer
                             if root.section == 1: Text { text: "Kassa va printer"; font-size: 18px; font-weight: 800; color: Theme.k-text; }
                             // Kafe / fast-food (V2): biznes turi, modullar, oshxona printeri.
-                            if root.section == 1: BigButton { label: "Biznes turi va modullar (Do'kon / Fast-food / Kafe)"; outline: true; clicked => { CafeState.open-setup(); } }
+                            if root.section == 1: BigButton { label: "Biznes turi va modullar"; outline: true; clicked => { CafeState.open-setup(); } }
                             if root.section == 1: HorizontalLayout {
                                 spacing: 12px;
                                 StepField {

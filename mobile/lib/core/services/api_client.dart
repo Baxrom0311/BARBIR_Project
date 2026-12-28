@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
+import '../../models/business_modules.dart';
 import '../../models/product.dart';
 import '../../models/shop_features.dart';
 import '../../models/sync_event.dart';
@@ -386,6 +387,23 @@ class BariBizApiClient {
       final decoded = jsonDecode(resp.body);
       if (decoded is! Map<String, dynamic>) return null;
       return ShopFeatures.fromJson(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Business type and modules from `GET /api/v1/shop/modules`. Null when the server does not offer it (old
+  /// cloud / kassa) or on any error: the caller keeps its cached value.
+  Future<BusinessModules?> fetchShopModules() async {
+    try {
+      final resp = await client
+          .get(Uri.parse('$_cleanBase/api/v1/shop/modules'), headers: _headers)
+          .timeout(const Duration(seconds: 5));
+      _captureLicense(resp);
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) return null;
+      return BusinessModules.fromJson(decoded);
     } catch (_) {
       return null;
     }

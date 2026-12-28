@@ -1,6 +1,7 @@
 //! All UI callback registrations, grouped by feature.
 pub(crate) mod assistant;
 mod auth;
+pub(crate) mod biz_modules;
 mod cart;
 pub(crate) mod cafe;
 mod cafe_analytics;
@@ -46,6 +47,7 @@ pub(crate) fn register_all(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     auth::register(ui, state);
     cart::register(ui, state);
     cafe::register(ui, state);
+    biz_modules::register(ui, state);
     cafe_analytics::register(ui, state);
     cafe_menu_admin::register(ui, state);
     cafe_modifiers::register(ui, state);

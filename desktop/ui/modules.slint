@@ -1,0 +1,39 @@
+// Biznes turi va modullar (docs/design/business-types.md). Rust (`callbacks/biz_modules.rs`) to'ldiradi.
+// Standart qiymatlar: hamma tayyor modul YOQIQ (sozlama hali saqlanmagan do'kon avvalgidek ishlaydi).
+
+// Sozlash oynasidagi bitta umumiy modul. soon = hali tayyor emas ("Tez orada", yoqib bo'lmaydi).
+export struct BizModuleRow {
+    key: string,
+    title: string,
+    detail: string,
+    on: bool,
+    soon: bool,
+    recommended: bool,
+}
+
+export global Modules {
+    // Amaldagi (effective) modullar: ekran va tugmalar shularga qarab ko'rinadi.
+    in-out property <bool> pack-units: true;
+    in-out property <bool> weighed: true;
+    in-out property <bool> marking: true;
+    in-out property <bool> nasiya: true;
+    in-out property <bool> suppliers-debt: true;
+    in-out property <bool> reorder: true;
+    in-out property <bool> price-tags: true;
+    in-out property <bool> expiry: true;
+    // Kafe modullari (CafeFeatures dan, faqat kafe / fast-food rejimida)
+    in-out property <bool> tables: false;
+    in-out property <bool> kitchen: false;
+    in-out property <bool> modifiers: false;
+    in-out property <bool> recipes: false;
+    in-out property <bool> waiter: false;
+    in-out property <bool> delivery: false;
+    // grocery | cafe | fastfood | clothing | building
+    in-out property <string> business-type: "grocery";
+
+    // Sozlash oynasi qoralamasi
+    in-out property <string> draft-type: "grocery";
+    in-out property <[BizModuleRow]> rows: [];
+    callback choose-type(string);
+    callback toggle(string);
+}

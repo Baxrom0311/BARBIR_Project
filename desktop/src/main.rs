@@ -13,6 +13,7 @@ mod hardware;
 mod pairing;
 mod timers;
 mod license;
+mod modules;
 mod fiscal;
 mod profile;
 mod sync;

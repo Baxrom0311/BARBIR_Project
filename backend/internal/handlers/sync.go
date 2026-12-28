@@ -192,6 +192,8 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("POST /api/v1/shifts/{id}/accept", a.requireAuth(a.handleAcceptShift))
 	mux.HandleFunc("GET /api/v1/shop/features", a.requireAuth(a.handleGetShopFeatures))
 	mux.HandleFunc("PUT /api/v1/shop/features", a.requireAuth(a.handlePutShopFeatures))
+	mux.HandleFunc("GET /api/v1/shop/modules", a.requireAuth(a.handleGetShopModules))
+	mux.HandleFunc("PUT /api/v1/shop/modules", a.requireAuth(a.handlePutShopModules))
 	mux.HandleFunc("GET /api/v1/cafe/stats", a.requireAuth(a.handleCafeStats))
 	mux.HandleFunc("GET /api/v1/loyalty/{phone}", a.requireAuth(a.handleLoyaltyBalance))
 	mux.HandleFunc("GET /api/v1/cafe/calls", a.requireAuth(a.handleQRCallsList))
@@ -211,6 +213,9 @@ func (a *API) registerRoutes(handle func(pattern string, h func(http.ResponseWri
 	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices", a.requireLicenseAdmin(a.adminShopScope(a.handleListDevices)))
 	mux.HandleFunc("POST /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.requireLicenseAdmin(a.adminShopScope(a.handleRequestDiagnostics)))
 	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/devices/{id}/diagnostics", a.requireLicenseAdmin(a.adminShopScope(a.handleListDiagnostics)))
+	// Vendor view / change of any shop's business type and modules.
+	mux.HandleFunc("GET /api/v1/admin/shops/{shop}/modules", a.requireLicenseAdmin(a.adminShopScope(a.handleGetShopModules)))
+	mux.HandleFunc("PUT /api/v1/admin/shops/{shop}/modules", a.requireLicenseAdmin(a.adminShopScope(a.handleAdminPutShopModules)))
 	// Vendor alerts and fleet view (LICENSE_ADMIN_TOKEN, PostgreSQL only).
 	mux.HandleFunc("GET /api/v1/admin/alerts", a.requireAdminToken(a.handleAdminAlerts))
 	mux.HandleFunc("POST /api/v1/admin/alerts/{id}/ack", a.requireAdminToken(a.handleAdminAckAlert))
