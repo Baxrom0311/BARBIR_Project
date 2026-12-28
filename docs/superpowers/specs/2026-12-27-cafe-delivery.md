@@ -1,6 +1,7 @@
 # Cafe / fast-food: delivery by own couriers ("Yetkazib berish")
 
-Date: 2026-12-27 · Branch: `cafe8-delivery` (v2-cafe) · Module switch: `CafeFeatures.delivery` (already existed, was only
+Date: 2026-12-27 · Branch: `cafe8-delivery` (v2-cafe); cafe9 (`cafe9-delivery-sync`, 2026-12-28): courier list +
+status sync, `/kuryer`, KDS / board badge, held receipts keep delivery details · Module switch: `CafeFeatures.delivery` (already existed, was only
 an order-type label).
 
 ## Goal
@@ -67,20 +68,60 @@ Options considered:
      is back, or note the difference).
    Shift totals, nasiya, analytics and Telegram stay correct without any special case.
 
-### Couriers: local settings
-`settings.cafe_delivery` JSON `{default_fee, couriers: [names]}` on this kassa (no PIN, no staff accounts: couriers don't
-log in). Names trimmed, unique case-insensitively, ≤ 40 chars, ≤ 30 couriers. Not synced (simplest; a second kassa keeps
-its own list).
+### Couriers: synced list, local fee
+`settings.cafe_delivery` JSON `{default_fee, couriers: [names]}` (no PIN, no staff accounts: couriers don't log in). Names
+trimmed, unique case-insensitively, ≤ 40 chars, ≤ 30 couriers.
+- **The courier list syncs** (cafe9) as `cafe_config` kind `courier`: one entity per courier, key = lowercased trimmed name,
+  data `{name, sort_order}`, `null` = removed; last writer wins per key like every other kind (`cafe_config_versions`), so two
+  kassas adding / removing couriers at the same time converge. `Database::delivery_add_courier` / `delivery_remove_courier`
+  store and queue in one transaction; a pulled entity updates the local list (a full list skips a new name). A list saved
+  before courier sync is sent with the next add / remove. Courier names on delivery rows are plain text (removing a courier
+  never touches history).
+- The default fee and the fee MXIK code stay per kassa.
 
 ### Local data (desktop, `cafe/schema.rs` -> `delivery::migrate_delivery`, idempotent)
 - `cafe_deliveries(sale_id PK, order_id, phone, address, landmark, note, fee_uzs, payment, status, courier, created_at,
   updated_at)`, written in the checkout transaction (`orders::insert_order_tx_with_components`).
 - `cafe_delivery_addresses(phone PK, address, landmark, updated_at)`: phone -> last address (upsert in the same tx).
+- `cafe_remote_deliveries(sale_id PK, order_id, order_no, order_day, phone, address, landmark, note, fee_uzs, payment,
+  total_uzs, status, courier, created_at, updated_at)` (cafe9): deliveries sold on ANOTHER kassa of the shop, mirrored from
+  its pulled `sale` (`cafe.delivery`, not refunds; `INSERT OR IGNORE`; rows older than 30 days pruned). No FK (the sale lives
+  on the other kassa). "Yetkazmalar" lists both tables (`DeliveryRow.remote`, "· boshqa kassa"); a remote row can get a
+  courier and be marked delivered here, but "Bekor" (refund) stays on the selling kassa. The X/Z courier block counts only
+  this kassa's own sales (its shift), with statuses that may have been set on another kassa.
 - Status: `cooking -> on_way (courier required) -> delivered`; `on_way -> on_way` reassigns; `cancelled` only via
-  refund (`delivery::refund_tx` in `refund.rs`). Status/courier are local, never synced.
+  refund (`delivery::refund_tx` in `refund.rs`). Every change is synced (see "Status sync").
 
 Validation (Uzbek messages): phone via `validate_uz_phone` (required), address required, fee 0..=1 000 000, payment
 `paid|cod`; delivery meta on a non-delivery order or with the module off is refused (never a silent fee).
+
+## Status sync (cafe9, event `cafe_delivery_status`)
+- Payload `{sale_id, order_id, status: on_way|delivered|cancelled, courier, updated_at}`, entity id = sale id, queued in the
+  same transaction as the change ("Yo'lda" + courier, "Yetkazildi", and the refund cancel with the courier kept). Stamp =
+  `max(now, row version + 1 ms)` (the row's `updated_at` is its version).
+- Merge rule, identical on every kassa (`delivery::status_wins`) and the server (`models.DeliveryStatusWins`): `cancelled`
+  is final and beats everything, `delivered` only yields to `cancelled`, otherwise the newer `updated_at` wins (equal applies
+  again: idempotent replays). Rejected alternative: plain LWW — a kassa with a fast clock could reopen a delivered order.
+- A pulled event updates the own row or the mirror row; unknown delivery = ignored; never re-queued.
+- Server (migration `027_cafe_delivery_status.sql`): `cafe_orders.delivery_status`, `delivery_courier`, `delivery_status_at`,
+  `delivered_at` (set on delivered, kept by a later cancel). JSON store: the same fields in the stored sale's `cafe` object
+  (server side only; `Normalize` clears them from sale payloads). Unknown / non-delivery order or a losing status: accepted,
+  not relayed.
+- Telegram: **`/kuryer`** — today per courier (unassigned first as "Kuryersiz"): delivered count, open count, fees, "Naqd
+  topshirdi" (delivered COD), "Topshirishi kerak" (open COD), totals; same rules as the X/Z block (cancelled and fully
+  refunded orders left out, "" status = cooking). `/kafe` gets one line after the order counts: `Kuryerlar: 5 ta yetkazildi •
+  2 ta ochiq • kuryerlarda naqd: 60 000 so'm (/kuryer)` (only with delivery orders). `CafeCourierStore` in both stores.
+
+### Deploy order (cafe9): server first
+- An old server **rejects** `cafe_config` kind `courier` (unknown kind -> `rejected_ids`; the kassa marks the event failed
+  and never resends it). So the server must be deployed before kassas that add / remove couriers.
+- `cafe_delivery_status` on an old server takes the forward-compatible default (accepted, stored verbatim, relayed
+  unprojected): nothing is parked; Telegram just cannot show courier money until the new server runs.
+- Older kassas: an unknown `cafe_config` kind is reported as malformed on pull — logged, one WARN entry (operator log) per
+  event, skipped and recorded as applied (verified in `db/remote.rs` + `sync/worker.rs`); after the upgrade that kassa gets a
+  courier only with its next edit. An unknown event type (`cafe_delivery_status`) is silently ignored. Older kassas do not
+  mirror other kassas' deliveries.
+- Upgrade all kassas of a shop together where possible (a mixed shop works, just without cross-kassa courier lists).
 
 ## Sync and server
 - Sale payload: `cafe.delivery = {phone, address, landmark, note, fee_uzs, payment}` (`skip_serializing_if = None`):
@@ -101,10 +142,28 @@ Validation (Uzbek messages): phone via `validate_uz_phone` (required), address r
   refund cancels and nets the cash. `fiscal/queue.rs`: fee fiscal line + MXIK filter. `callbacks/cafe_delivery.rs`:
   phone digits, fee steps, slot shifting.
 - Go: `models` (parse/normalize), `db` local (fee stats net of refunds) + PostgreSQL twin, `telegram` (fee line).
+- cafe9 Rust: `delivery_tests.rs` courier list sync between two kassas (LWW, stale, malformed, unsent backfill), status
+  merge rule, status events queued with the change / by the refund, kassa A -> B mirror + status both ways + shift summary
+  + stale / unknown / malformed, shop sales not mirrored; `prep.rs` YETKAZISH flags on KDS + board; `cafe_screens.rs`
+  board JSON + pages; `staff_tests.rs` + `flow_tests.rs` held delivery receipt survives a restart.
+- cafe9 Go: `models` (courier kind, `ParseCafeDeliveryStatus`, `DeliveryStatusWins`, `SummarizeCouriers`, Normalize
+  clears status), `db` local (courier LWW, status merge + relay) + PostgreSQL twin (status columns + courier report),
+  `telegram` (`/kuryer`, `/kafe` courier line, HTML escaping).
+
+## KDS, order board, held receipts (cafe9)
+- Kitchen screen: a delivery ticket shows a blue **YETKAZISH** badge next to its number (also on the "Tayyor" chip):
+  `KdsTicket.delivery` / `KdsReady.delivery` (JSON key omitted when false, other tickets unchanged).
+- Order board: `/cafe/board/data` adds `"delivery": [order numbers]` (only numbers currently on the board); those numbers
+  carry a small "YETKAZISH" line. No address on the board (it faces customers).
+- Held receipts: `HeldLine.delivery` (first line only, like `order_type`; `skip_serializing_if = None`, so shop / older
+  files are unchanged) stores the attached delivery details; `restore_carts` re-attaches them (re-normalized; an invalid one
+  is dropped and the popup asks again).
 
 ## Not done / limits
-- Delivery details attached to a waiting receipt are kept in memory only: after a restart the order type survives but
-  the popup asks for phone/address again.
-- Couriers are per kassa; status/courier changes are not synced (Telegram counts orders and fees, not courier money).
 - "Kuryer oladi" by card terminal is not modelled (COD = cash).
-- The waiter phone app and KDS / order board do not show addresses.
+- The waiter phone app does not show delivery info.
+- A status event that arrives before the other kassa's sale (out-of-order pull) is ignored on that kassa; the server and the
+  selling kassa still have it.
+- COD cash belongs to the selling kassa's shift even when another kassa marks the order delivered (mark "Yetkazildi" at the
+  kassa that sold it, or move the cash).
+- The default fee and MXIK code are per kassa.

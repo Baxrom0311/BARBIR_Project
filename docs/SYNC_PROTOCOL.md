@@ -20,10 +20,10 @@ Event ids are globally unique and are the idempotency key everywhere (desktop UU
 Event types: `product_upsert`, `stock_intake`, `sale`, `shift_open`, `shift_close`, `writeoff`,
 `inventory_audit`, `stock_adjust`, `customer_debt_tx`, `supplier_tx`, `staff_upsert`, `cash_op`, `handover_accept`,
 `cafe_features` (see "Cafe / fast-food"), `cafe_config` (see "Cafe configuration"), `cafe_kitchen_status` (see "Cafe analytics links"),
-`loyalty_entry` (see "Cafe loyalty")
+`cafe_delivery_status` (see "Cafe delivery status"), `loyalty_entry` (see "Cafe loyalty")
 (authoritative list: the `switch` in `processEvent`, `backend/internal/db/store.go`). A server that meets an event type it does
 not know accepts it, keeps it verbatim in `sync_log` (relayed to the other devices) and projects nothing, so a newer kassa can talk
-to an older server without losing events. (`cafe_features`, `cafe_config`, `cafe_kitchen_status` and `loyalty_entry` are KNOWN types: a malformed one is still rejected.)
+to an older server without losing events. (`cafe_features`, `cafe_config`, `cafe_kitchen_status`, `cafe_delivery_status` and `loyalty_entry` are KNOWN types: a malformed one is still rejected.)
 
 ## Pull (new): `GET /api/v1/sync/pull?cursor=<int64>&limit=<1..500>`
 - Server appends every accepted event (all types, raw payload) to `sync_log`
@@ -114,8 +114,9 @@ Design: `docs/superpowers/specs/2026-12-26-cafe-fastfood-v2-design.md`. A plain 
   "payment": "paid|cod"}`. `fee_uzs` (>= 0, negative rejects the sale) is already part of the sale `total_uzs` (like the
   service charge). Stored as `cafe_orders.delivery` (JSONB) + `cafe_orders.delivery_fee_uzs`; dropped when `order_type`
   is not `delivery`; unknown `payment` = `paid`; texts clipped to 500 characters. Returned by the restore snapshot.
-  The local delivery status / courier (Tayyorlanmoqda / Yo'lda / Yetkazildi) is NOT synced; a cancelled delivery is a
-  refund (normal `sale` refund row with `refund_of_sale_id`). Spec: `docs/superpowers/specs/2026-12-27-cafe-delivery.md`.
+  The status / courier (Tayyorlanmoqda / Yo'lda / Yetkazildi / Bekor) follows as `cafe_delivery_status` (see "Cafe delivery
+  status"); a cancelled delivery is still a refund (normal `sale` refund row with `refund_of_sale_id`) plus its
+  `cancelled` status event. Spec: `docs/superpowers/specs/2026-12-27-cafe-delivery.md`.
 - `cafe_features`: payload = the desktop `CafeFeatures` JSON object (`business_type` `shop|fastfood|cafe` + module switches).
   Stored per shop in `shop_features` (last pushed wins, `updated_at` = event `created_at`), always logged for pull, also
   readable/writable over `GET/PUT /api/v1/shop/features`. Not an object or an unknown `business_type` -> rejected.
@@ -140,13 +141,38 @@ payload is unchanged.
   accepted, changes nothing and is not relayed. Kassas ignore the type on pull. Malformed (no order id, unknown status, bad
   timestamp) -> rejected.
 
+## Cafe delivery status (migration 027, all backwards compatible)
+Own-courier deliveries (module `delivery`, spec `docs/superpowers/specs/2026-12-27-cafe-delivery.md`). The order itself
+travels in its `sale` (`cafe.delivery`, status implicitly `cooking`); every later change is one event:
+- `cafe_delivery_status`: `{"sale_id": "...", "order_id": "...", "status": "on_way|delivered|cancelled", "courier": "Ali",
+  "updated_at": "<RFC 3339>"}`, entity id = sale id, idempotent by event id. Queued in the SAME SQLite transaction as the
+  change: "Yo'lda" (courier picked / reassigned), "Yetkazildi" (the courier came back, COD cash handed over), and the refund
+  of a delivery order (`cancelled`, courier kept). A local change is stamped `max(now, row version + 1 ms)`.
+- **Merge rule** (server `models.DeliveryStatusWins` = desktop `delivery::status_wins`): `cancelled` is final and beats
+  everything (even an older stamp); `delivered` only yields to `cancelled`; otherwise the newer `updated_at` wins (equal applies
+  again). So a late "Yo'lda" from a kassa with a skewed clock can never reopen a delivered / cancelled order.
+- Server: validation (failure -> `rejected_ids`): `sale_id` 1..100 characters, `status` in the list (`cooking` is never sent),
+  `updated_at` RFC 3339, courier clipped to 500 characters. Applied to the delivery order of that sale:
+  `cafe_orders.delivery_status`, `delivery_courier` (an empty courier keeps the stored one), `delivery_status_at`,
+  `delivered_at` (set when it becomes delivered, kept by a later cancel). An unknown order, a non-delivery order or a losing
+  status is accepted, changes nothing and is NOT relayed. The JSON store keeps the same fields inside the stored sale's
+  `cafe` object (server side only: `Normalize` clears them from a sale payload). Telegram `/kuryer` and the `/kafe` courier
+  line read them ("" = no event yet = cooking).
+- Kassa applying a pulled `cafe_delivery_status`: updates its own `cafe_deliveries` row (when it sold the order) or its
+  mirror `cafe_remote_deliveries` (filled from the other kassa's pulled `sale` with `cafe.delivery`, so the order shows in its
+  "Yetkazmalar" list and any kassa can send the courier / mark it delivered; "Bekor" = refund stays on the selling kassa).
+  Same merge rule; never re-queued. Unknown delivery = `Ignored`; malformed = WARN entry, cursor moves on.
+- **Deploy order: server first.** An OLD server does not know the type and takes the forward-compatible default (accepted,
+  stored verbatim, relayed unprojected), so nothing is parked as failed; it only cannot show courier money in Telegram.
+  Older kassas ignore the type on pull (unknown type = `Ignored`), and they do not mirror other kassas' deliveries.
+
 ## Cafe configuration (migration 018, all backwards compatible)
 Menu tiles, modifier groups, dish <-> group links, recipes (texnik karta) and the table map are backed up to the server and
 replicated to every kassa of the shop, so a dead kassa can be rebuilt and a second kassa gets the same setup. Open (unpaid)
 table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/src/cafe/config_sync.rs`.
 - One event type `cafe_config`, payload = one entity with its FULL current state:
   ```json
-  {"kind": "menu_item|modifier_group|dish_modifiers|recipe|table|stop|combo|qr_menu", "key": "<id>",
+  {"kind": "menu_item|modifier_group|dish_modifiers|recipe|table|stop|combo|qr_menu|courier", "key": "<id>",
    "data": {...} | null, "updated_at": "2026-12-26T10:00:00.123+00:00"}
   ```
   `data = null` = deleted. Keys and `data` shapes (snake_case, ids are the shared product / group / table ids):
@@ -160,6 +186,7 @@ table orders are NOT part of it (they stay on their kassa). Desktop: `desktop/sr
   | `stop` | dish product id | `{product_id, stop_day ("YYYY-MM-DD", Tashkent day of the stop), stopped_at, stopped_by}`; null = not stopped (stop-list "TUGADI"). Kassas count a stop only on its `stop_day` unless the owner keeps stops overnight; the automatic "xomashyo tugadi" stop is computed locally and never sent |
   | `combo` | combo product id | `{product_id, slots: [{name, qty, default_product_id, swaps: [{product_id, surcharge}]}]}` (slot number = position); null = no longer a combo. Deferred while the combo or a component product is unknown |
   | `qr_menu` | always `menu` | `{token, title}`: the public QR menu (`GET /menu/{token}`, docs/superpowers/specs/2026-12-27-cafe-qr-menu.md). `token` = 22..64 of `A-Z a-z 0-9 _ -`, `title` <= 100 characters; any other key is rejected. A token another shop already holds is rejected (unique across shops). The page is shown only while the shop profile is fastfood/cafe with `qr_menu: true`. Optional `rotated_at` (RFC 3339, when the token was made): **not plain LWW** — the server and every kassa keep the token with the newest `rotated_at` (missing = oldest, tie = larger token) whatever the event's `updated_at`, while `title` stays last writer wins by `updated_at`; so a kassa that pushes a title change with a stale token never undoes another kassa's "Yangi havola". The per-table refs of table QR cards (`?t=`) derive from the token (spec 2026-12-27-cafe-qr-call.md) |
+  | `courier` | lowercased trimmed courier name | `{name, sort_order}`: one delivery courier of the shop (module `delivery`); null = removed. Only the list syncs (the default fee and the fee MXIK code stay per kassa). Never deferred. Server: `name` must be a non-empty string. A kassa's courier list made before this kind existed is sent with its next courier add / remove. **Server first**: an old server REJECTS an unknown kind (`rejected_ids`, the kassa parks the event), and an old kassa reports it as malformed on pull (one WARN entry per event, skipped and recorded as applied: after upgrading, that kassa gets the courier only with the next edit of it) |
   A change that touches several entities queues one event per entity in the same SQLite transaction (saving a modifier group
   also sends `menu_item` for its options, which get hidden from the menu; deleting a group also sends the new `dish_modifiers`
   of every dish that used it; moving a tile sends `menu_item` for every tile of that category).
