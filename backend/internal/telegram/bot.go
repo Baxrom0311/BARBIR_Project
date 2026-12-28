@@ -119,37 +119,37 @@ func (b *Bot) ownerOnly(next tele.HandlerFunc) tele.HandlerFunc {
 
 func (b *Bot) registerHandlers() {
 	b.bot.Handle("/start", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		defer cancel()
 		return c.Send(b.startText(ctx))
 	}))
 
 	b.bot.Handle("/kafe", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(10*time.Second)
+		ctx, cancel := b.shopCtx(10 * time.Second)
 		defer cancel()
 		return c.Send(b.kafeText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/kuryer", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(10*time.Second)
+		ctx, cancel := b.shopCtx(10 * time.Second)
 		defer cancel()
 		return c.Send(b.kuryerText(ctx, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/nazorat", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(10*time.Second)
+		ctx, cancel := b.shopCtx(10 * time.Second)
 		defer cancel()
 		return c.Send(b.nazoratText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/taom", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(10*time.Second)
+		ctx, cancel := b.shopCtx(10 * time.Second)
 		defer cancel()
 		return c.Send(b.taomText(ctx, c.Message().Payload, time.Now()), tele.ModeHTML)
 	}))
 
 	b.bot.Handle("/xatolar", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		defer cancel()
 		items, err := b.store.ListCrashReports(ctx, 5)
 		if err != nil {
@@ -168,7 +168,7 @@ func (b *Bot) registerHandlers() {
 	}))
 
 	b.bot.Handle("/bugun", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		defer cancel()
 		sum, err := b.store.GetTodaySummary(ctx)
 		if err != nil {
@@ -196,7 +196,7 @@ func (b *Bot) registerHandlers() {
 
 	b.bot.Handle("/qoldiq", b.ownerOnly(func(c tele.Context) error {
 		query := strings.TrimSpace(c.Message().Payload)
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		defer cancel()
 		items, err := b.store.SearchStock(ctx, query)
 		if err != nil {
@@ -215,7 +215,7 @@ func (b *Bot) registerHandlers() {
 	}))
 
 	b.bot.Handle("/kam", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		defer cancel()
 		items, err := b.store.GetLowStockProducts(ctx)
 		if err != nil {
@@ -239,13 +239,13 @@ func (b *Bot) registerHandlers() {
 	}))
 
 	b.bot.Handle("/kunlik", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(10*time.Second)
+		ctx, cancel := b.shopCtx(10 * time.Second)
 		defer cancel()
 		return c.Send(b.BuildDailyDigest(ctx))
 	}))
 
 	b.bot.Handle("/qarz", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		defer cancel()
 		debts, err := b.store.GetDebtSummary(ctx)
 		if err != nil {
@@ -262,13 +262,13 @@ func (b *Bot) registerHandlers() {
 	}))
 
 	b.bot.Handle("/bonus", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		defer cancel()
 		return c.Send(b.bonusText(ctx, c.Message().Payload))
 	}))
 
 	b.bot.Handle("/holat", b.ownerOnly(func(c tele.Context) error {
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		defer cancel()
 		st, err := b.store.GetServerStats(ctx)
 		if err != nil {
@@ -439,7 +439,7 @@ func (b *Bot) NotifyShiftClosed(sh models.Shift) {
 		formatUZS(sh.TotalDebtSales), formatUZS(total), formatUZS(sh.NetProfit),
 	)
 	if b.bot != nil && b.store != nil && sh.ID != "" {
-		ctx, cancel := b.shopCtx(5*time.Second)
+		ctx, cancel := b.shopCtx(5 * time.Second)
 		msg += b.cafeLines(ctx, sh.ID)
 		cancel()
 	}
@@ -787,7 +787,7 @@ func (b *Bot) SendDailyDigest() {
 	if b == nil {
 		return
 	}
-	ctx, cancel := b.shopCtx(10*time.Second)
+	ctx, cancel := b.shopCtx(10 * time.Second)
 	defer cancel()
 	b.sendAlert(b.BuildDailyDigest(ctx))
 }
