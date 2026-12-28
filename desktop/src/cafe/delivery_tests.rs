@@ -324,3 +324,84 @@ fn refund_cancels_the_delivery_and_nets_the_cash() {
     assert!(db.delivery_shift_summary(&shift.id).unwrap().is_empty());
     assert!(db.delivery_set_status(&a.id, ST_ON_WAY, "Ali").is_err(), "cancelled is final");
 }
+
+// ---- courier list sync (cafe_config kind `courier`) ----
+
+/// Replays every pending outbox event of `from` into `to` as pulled events of another kassa (seq from `seq0`).
+fn replay(from: &Database, to: &Database, seq0: i64) -> Vec<crate::db::remote::RemoteOutcome> {
+    from.fetch_pending_outbox(1_000)
+        .expect("outbox")
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let ev = crate::db::remote::RemoteEvent {
+                seq: seq0 + i64::try_from(i).unwrap_or(0),
+                event_id: e.id,
+                device_id: "kassa-a".into(),
+                event_type: e.event_type,
+                entity_id: e.entity_id,
+                payload: e.payload,
+                created_at: e.created_at,
+            };
+            to.apply_remote_event(&ev, "kassa-b").expect("apply")
+        })
+        .collect()
+}
+
+fn courier_events(db: &Database) -> Vec<serde_json::Value> {
+    db.fetch_pending_outbox(1_000)
+        .expect("outbox")
+        .into_iter()
+        .filter(|e| e.event_type == "cafe_config" && e.payload["kind"] == "courier")
+        .map(|e| e.payload)
+        .collect()
+}
+
+#[test]
+fn courier_list_syncs_between_kassas_last_writer_wins() {
+    let a = Database::open_in_memory().unwrap();
+    let b = Database::open_in_memory().unwrap();
+    a.delivery_add_courier(" Ali ").unwrap();
+    a.delivery_add_courier("Vali").unwrap();
+    assert!(a.delivery_add_courier("ALI").is_err(), "duplicate refused, nothing queued");
+    a.delivery_remove_courier("vali").unwrap();
+    a.delivery_remove_courier("Nobody").unwrap();
+    let ev = courier_events(&a);
+    assert_eq!(ev.len(), 3, "{ev:?}");
+    assert_eq!((ev[0]["key"].as_str(), ev[0]["data"]["name"].as_str()), (Some("ali"), Some("Ali")));
+    assert!(ev[2]["data"].is_null(), "removal = data null");
+
+    // b already has its own courier: the lists merge per name
+    b.delivery_add_courier("Sardor").unwrap();
+    let b_events = b.fetch_pending_outbox(1_000).unwrap().len();
+    replay(&a, &b, 1);
+    assert_eq!(DeliverySettings::load(&b).couriers, vec!["Sardor".to_string(), "Ali".to_string()]);
+    assert_eq!(b.fetch_pending_outbox(1_000).unwrap().len(), b_events, "applied events are never queued again");
+
+    // a stale add (older than b's removal) changes nothing
+    b.delivery_remove_courier("Ali").unwrap();
+    let stale = serde_json::json!({"kind": "courier", "key": "ali", "updated_at": "2020-01-01T00:00:00Z", "data": {"name": "Ali", "sort_order": 0}});
+    let out = b
+        .with_conn(|c| crate::cafe::config_sync::apply_remote(c, &stale, &mut Vec::new()))
+        .unwrap();
+    assert_eq!(out, crate::db::remote::RemoteOutcome::Ignored);
+    assert_eq!(DeliverySettings::load(&b).couriers, vec!["Sardor".to_string()]);
+
+    // a name that does not match its key is malformed (skipped with a WARN by the pull loop)
+    let bad = serde_json::json!({"kind": "courier", "key": "x", "updated_at": "2030-01-01T00:00:00Z", "data": {"name": "Ali"}});
+    assert!(b.with_conn(|c| crate::cafe::config_sync::apply_remote(c, &bad, &mut Vec::new())).is_err());
+}
+
+#[test]
+fn couriers_saved_before_sync_are_sent_with_the_next_edit() {
+    let db = Database::open_in_memory().unwrap();
+    // a list stored by the previous version (no cafe_config events)
+    DeliverySettings { default_fee: 5_000, couriers: vec!["Ali".into(), "Vali".into()] }.save(&db).unwrap();
+    assert!(courier_events(&db).is_empty());
+    db.delivery_add_courier("Sardor").unwrap();
+    let keys: Vec<String> = courier_events(&db).iter().map(|e| e["key"].as_str().unwrap_or("").to_string()).collect();
+    assert_eq!(keys, vec!["ali", "vali", "sardor"]);
+    db.delivery_add_courier("Jasur").unwrap();
+    assert_eq!(courier_events(&db).len(), 4, "already sent couriers are not queued again");
+    assert_eq!(DeliverySettings::load(&db).default_fee, 5_000, "the fee stays local and untouched");
+}

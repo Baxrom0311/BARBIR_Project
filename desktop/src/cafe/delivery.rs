@@ -159,6 +159,86 @@ impl DeliverySettings {
     }
 }
 
+// ------------------------------------------------------------------ courier list sync (cafe_config kind `courier`)
+//
+// Every courier is its own `cafe_config` entity: key = the lowercased trimmed name ([`courier_key`]), data
+// `{"name": "Ali", "sort_order": 0}`, `null` = removed. Last writer wins per key like every other kind, so two kassas
+// adding / removing couriers at the same time converge. Only the list travels; the default fee and the MXIK code stay
+// per kassa. Courier names on delivery rows are plain text, so removing a courier never touches history.
+
+/// `cafe_config` key of a courier: trimmed and lowercased (names are unique case-insensitively).
+pub fn courier_key(name: &str) -> String {
+    clip(name, MAX_COURIER_CHARS).to_lowercase()
+}
+
+fn load_settings_conn(conn: &Connection) -> DbResult<DeliverySettings> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![KEY_DELIVERY_SETTINGS], |r| r.get(0))
+        .optional()?;
+    Ok(raw.and_then(|r| serde_json::from_str::<DeliverySettings>(&r).ok()).map(DeliverySettings::cleaned).unwrap_or_default())
+}
+
+fn store_settings_conn(conn: &Connection, s: &DeliverySettings) -> DbResult<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![KEY_DELIVERY_SETTINGS, serde_json::to_string(s)?],
+    )?;
+    Ok(())
+}
+
+/// `cafe_config` data of a courier entity (`config_sync::enqueue_current_tx`); `None` = not in the list (removed).
+pub(crate) fn courier_data(conn: &Connection, key: &str) -> DbResult<Option<serde_json::Value>> {
+    let s = load_settings_conn(conn)?;
+    Ok(s.couriers
+        .iter()
+        .position(|c| courier_key(c) == key)
+        .map(|i| serde_json::json!({"name": s.couriers[i], "sort_order": i})))
+}
+
+/// Pulled `courier` entity (another kassa added / renamed / removed a courier): the local list is updated, nothing is
+/// queued. A full list ([`MAX_COURIERS`]) keeps its couriers (the new one is skipped). Never deferred. A name that
+/// does not match its key is a validation error (malformed).
+pub(crate) fn apply_remote_courier(conn: &Connection, key: &str, data: Option<&serde_json::Map<String, serde_json::Value>>) -> DbResult<bool> {
+    let mut s = load_settings_conn(conn)?;
+    let pos = s.couriers.iter().position(|c| courier_key(c) == key);
+    match data {
+        None => {
+            if let Some(i) = pos {
+                s.couriers.remove(i);
+            }
+        }
+        Some(d) => {
+            let name = clip(d.get("name").and_then(serde_json::Value::as_str).unwrap_or(""), MAX_COURIER_CHARS);
+            if name.is_empty() || courier_key(&name) != key {
+                return Err(DbError::Validation(format!("cafe_config: courier {key:?} nomi noto'g'ri")));
+            }
+            match pos {
+                Some(i) => s.couriers[i] = name,
+                None if s.couriers.len() < MAX_COURIERS => s.couriers.push(name),
+                None => {}
+            }
+        }
+    }
+    store_settings_conn(conn, &s.cleaned())?;
+    Ok(true)
+}
+
+/// Queues the couriers this kassa never sent (a list made before courier sync existed), inside the caller's tx.
+fn enqueue_unsent_couriers_tx(tx: &Connection, s: &DeliverySettings) -> DbResult<()> {
+    for c in &s.couriers {
+        let key = courier_key(c);
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cafe_config_versions WHERE kind = ?1 AND key = ?2)",
+            params![super::config_sync::KIND_COURIER, key],
+            |r| r.get(0),
+        )?;
+        if !known {
+            super::config_sync::enqueue_current_tx(tx, super::config_sync::KIND_COURIER, &key)?;
+        }
+    }
+    Ok(())
+}
+
 /// Trimmed, at most `max` characters AND at most [`MAX_TEXT_BYTES`] bytes (cut at a character boundary).
 fn clip(s: &str, max: usize) -> String {
     let mut out = String::new();
@@ -393,6 +473,40 @@ pub struct CourierSummary {
 }
 
 impl Database {
+    /// Adds a courier to the list (errors in Uzbek: empty, too long, duplicate, list full) and queues it as a
+    /// `cafe_config` `courier` entity in the same transaction, so every kassa of the shop gets it.
+    pub fn delivery_add_courier(&self, name: &str) -> DbResult<()> {
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let mut s = load_settings_conn(&tx)?;
+            s.add_courier(name)?;
+            store_settings_conn(&tx, &s)?;
+            // The new courier has no version yet, so this queues it (plus any courier never sent before).
+            enqueue_unsent_couriers_tx(&tx, &s)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Removes a courier (case-insensitive name) and queues the removal (`data = null`). Unknown name = no-op.
+    pub fn delivery_remove_courier(&self, name: &str) -> DbResult<()> {
+        let key = courier_key(name);
+        self.with_conn(|conn| {
+            let tx = conn.transaction()?;
+            let mut s = load_settings_conn(&tx)?;
+            let before = s.couriers.len();
+            s.couriers.retain(|c| courier_key(c) != key);
+            if s.couriers.len() == before {
+                return Ok(());
+            }
+            store_settings_conn(&tx, &s)?;
+            enqueue_unsent_couriers_tx(&tx, &s)?;
+            super::config_sync::enqueue_current_tx(&tx, super::config_sync::KIND_COURIER, &key)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     /// The phone's last delivery address `(address, landmark)` (autofill). `None` when never delivered there.
     pub fn delivery_last_address(&self, phone: &str) -> DbResult<Option<(String, String)>> {
         let Ok(phone) = crate::validation::validate_uz_phone(phone, true) else { return Ok(None) };

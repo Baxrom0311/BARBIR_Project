@@ -344,6 +344,9 @@ const (
 	// default_product_id, swaps: [{product_id, surcharge}]}]}.
 	CafeConfigCombo = "combo"
 	// CafeConfigQRMenu ("qr_menu", key "menu"): the public QR menu settings {token, title}, see qrmenu.go.
+	// CafeConfigCourier is one delivery courier of the shop (key = lowercased name, data {name, sort_order}, null =
+	// removed). Desktop: desktop/src/cafe/delivery.rs. Couriers do not log in; the name is only a label.
+	CafeConfigCourier = "courier"
 )
 
 // Limits of one cafe_config entity.
@@ -371,7 +374,7 @@ func (c CafeConfig) Deleted() bool {
 func IsCafeConfigKind(kind string) bool {
 	switch kind {
 	case CafeConfigMenuItem, CafeConfigModifierGroup, CafeConfigDishModifiers, CafeConfigRecipe, CafeConfigTable,
-		CafeConfigStop, CafeConfigCombo, CafeConfigQRMenu:
+		CafeConfigStop, CafeConfigCombo, CafeConfigQRMenu, CafeConfigCourier:
 		return true
 	}
 	return false
@@ -426,6 +429,15 @@ func ParseCafeConfig(raw []byte) (CafeConfig, error) {
 	if out.Kind == CafeConfigQRMenu {
 		if _, err := ParseQRMenuSettings(data); err != nil {
 			return CafeConfig{}, err
+		}
+	}
+	if out.Kind == CafeConfigCourier {
+		var c struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(data, &c)
+		if strings.TrimSpace(c.Name) == "" || utf8.RuneCountInString(c.Name) > maxCafeText {
+			return CafeConfig{}, errors.New("cafe_config courier name must be 1..500 characters")
 		}
 	}
 	compact, err := json.Marshal(obj)

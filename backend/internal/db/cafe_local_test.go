@@ -298,3 +298,37 @@ func TestLocalCafeDeliveryFeeStats(t *testing.T) {
 		t.Fatal("takeaway got delivery")
 	}
 }
+
+func TestLocalCafeConfigCourierLastWriterWins(t *testing.T) {
+	st, err := OpenLocal(filepath.Join(t.TempDir(), "couriers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	eff, err := st.ProcessSyncBatch(ctx, "k1", []models.OutboxEvent{
+		cafeConfigEv("a1", "courier", "ali", "2026-12-28T10:00:00Z", `{"name":"Ali","sort_order":0}`),
+		cafeConfigEv("a2", "courier", "ali", "2026-12-28T10:05:00Z", `null`),
+		cafeConfigEv("a3", "courier", "ali", "2026-12-28T10:01:00Z", `{"name":"Ali","sort_order":0}`), // stale
+		cafeConfigEv("v1", "courier", "vali", "2026-12-28T10:00:00Z", `{"name":"Vali","sort_order":1}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eff.AcceptedIDs) != 4 || len(eff.RejectedIDs) != 0 {
+		t.Fatalf("accepted=%v rejected=%v", eff.AcceptedIDs, eff.RejectedIDs)
+	}
+	if c := st.data.CafeConfig[cafeConfigKey("courier", "ali")]; !c.Deleted() {
+		t.Fatalf("ali should stay removed: %+v", c)
+	}
+	pull, err := st.PullEvents(ctx, "k2", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range pull.Events {
+		ids = append(ids, e.EventID)
+	}
+	if strings.Join(ids, ",") != "a1,a2,v1" {
+		t.Fatalf("relayed = %v", ids)
+	}
+}

@@ -454,8 +454,8 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
 
     on!(on_add_courier, |ui, st| {
         let g = ui.global::<CafeDelivery>();
-        let mut s = DeliverySettings::load(&st.db);
-        if let Err(err) = s.add_courier(g.get_new_courier().as_str()).and_then(|_| s.save(&st.db)) {
+        // Ro'yxat kassalar orasida sinxronlanadi (cafe_config `courier`).
+        if let Err(err) = st.db.delivery_add_courier(g.get_new_courier().as_str()) {
             set_settings_status(&ui, &err.to_string(), true);
             return;
         }
@@ -465,9 +465,7 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     });
 
     on!(on_remove_courier, |ui, st, name| {
-        let mut s = DeliverySettings::load(&st.db);
-        s.couriers.retain(|c| c != name.as_str());
-        match s.save(&st.db) {
+        match st.db.delivery_remove_courier(name.as_str()) {
             Ok(()) => set_settings_status(&ui, "Kuryer o'chirildi", false),
             Err(err) => set_settings_status(&ui, &err.to_string(), true),
         }
