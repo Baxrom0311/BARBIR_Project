@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useHead } from '@unhead/vue'
 import { api } from '../../lib/api'
 import { session } from '../../lib/session'
-import { currentShop, loadShell, selectShop, shell } from '../../lib/backoffice'
+import { bo, currentShop, loadShell, selectShop, shell } from '../../lib/backoffice'
 import { formatUzPhone } from '../../lib/validation'
 import { markRedirected, shouldOnboard } from '../../lib/onboarding'
 
@@ -65,6 +65,19 @@ watch(() => route.fullPath, () => { open.value = false })
 
 // A new, unconfigured shop goes through the onboarding wizard first (rule and loop guards: lib/onboarding.ts).
 // Do'konlarim stays reachable so the owner can always manage shops.
+// Banner + menu entry while the shop has no business type/modules saved (independent of the one-time redirect).
+const setupNeeded = ref(false)
+async function refreshSetupNeeded() {
+  const s = currentShop()
+  setupNeeded.value = false
+  if (shell.status !== 'ready' || !s) return
+  try {
+    const m = await bo(s.shop_id).modules()
+    if (currentShop()?.shop_id === s.shop_id) setupNeeded.value = m.configured === false
+  } catch { /* unknown: no banner */ }
+}
+const setupLink = computed(() => ({ path: '/kabinet/boshlash', query: { shop: shell.shopId } }))
+
 let checking = ''
 async function maybeOnboard() {
   const s = currentShop()
@@ -79,7 +92,7 @@ async function maybeOnboard() {
     checking = ''
   }
 }
-watch(() => [shell.status, shell.shopId] as const, () => { void maybeOnboard() }, { immediate: true })
+watch(() => [shell.status, shell.shopId] as const, () => { void maybeOnboard(); void refreshSetupNeeded() }, { immediate: true })
 onMounted(() => { loadShell() })
 </script>
 <template>
@@ -102,6 +115,10 @@ onMounted(() => { loadShell() })
         <p class="num mt-1 text-sm text-mute">{{ formatUzPhone(shell.me.phone) }}</p>
       </div>
       <nav class="mt-3 flex flex-col gap-0.5">
+        <RouterLink v-if="setupNeeded" :to="setupLink" class="flex min-h-[44px] items-center gap-3 rounded-xl bg-brand px-3 text-[15px] font-bold text-[#04130d]" data-test="menu-setup">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
+          Sozlashni yakunlash
+        </RouterLink>
         <RouterLink
           v-for="m in menu" :key="m.to" :to="m.to"
           class="flex min-h-[44px] items-center gap-3 rounded-xl px-3 text-[15px] font-semibold"
@@ -125,6 +142,13 @@ onMounted(() => { loadShell() })
         <button type="button" class="btn btn-primary btn-sm mt-4" @click="loadShell()">Qayta urinish</button>
       </div>
       <template v-else-if="shell.status === 'ready'">
+        <div v-if="setupNeeded && !freePage" class="mb-5 flex flex-col gap-3 rounded-2xl border border-brand bg-brand-soft p-4 sm:flex-row sm:items-center sm:justify-between" data-test="setup-banner">
+          <div>
+            <p class="font-extrabold text-brand-ink">Do‘konni sozlashni yakunlang</p>
+            <p class="mt-1 text-sm text-ink">Biznes turini va kerakli modullarni tanlang: kassa va kabinet shunga moslashadi.</p>
+          </div>
+          <RouterLink :to="setupLink" class="btn btn-primary btn-sm shrink-0">Sozlashni boshlash</RouterLink>
+        </div>
         <RouterView v-if="shell.shopId || freePage" :key="shell.shopId" />
         <div v-else class="rounded-2xl border border-dashed border-line bg-card p-8 text-center">
           <p class="text-xl font-extrabold">Hali do‘kon yo‘q</p>
