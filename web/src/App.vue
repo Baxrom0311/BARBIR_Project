@@ -29,11 +29,12 @@ function toggle() {
   <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-lg focus:bg-brand focus:px-4 focus:py-2 focus:font-bold focus:text-[#04130d]">{{ t.nav.skip }}</a>
   <header class="print:hidden sticky top-0 z-50 border-b border-line bg-canvas/90 backdrop-blur">
     <div class="wrap flex h-16 items-center gap-3">
-      <RouterLink to="/" class="flex items-center gap-2 whitespace-nowrap text-lg font-extrabold tracking-tight" aria-label="Bari Biz! — bosh sahifa">
+      <RouterLink :to="inCabinet ? '/kabinet' : '/'" class="flex items-center gap-2 whitespace-nowrap text-lg font-extrabold tracking-tight" :aria-label="inCabinet ? 'Bari Biz! — kabinet' : 'Bari Biz! — bosh sahifa'">
         <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#09090B"/><path d="M9 8h7.5a4.5 4.5 0 0 1 2 8.5A4.8 4.8 0 0 1 17.5 26H9z" fill="none" stroke="#10B981" stroke-width="3" stroke-linejoin="round"/><circle cx="24" cy="23" r="2.2" fill="#10B981"/></svg>
         {{ t.brand }}
       </RouterLink>
-      <nav class="ml-6 hidden items-center gap-1 md:flex" aria-label="Asosiy">
+      <span v-if="inCabinet" class="ml-1 rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-bold text-brand-ink">Kabinet</span>
+      <nav v-if="!inCabinet" class="ml-6 hidden items-center gap-1 md:flex" aria-label="Asosiy">
         <RouterLink v-for="n in t.nav.items" :key="n.href" :to="'/' + n.href" class="rounded-lg px-3 py-2 text-[15px] font-semibold text-mute hover:text-ink">{{ n.label }}</RouterLink>
       </nav>
       <div class="ml-auto flex items-center gap-2">
@@ -41,17 +42,18 @@ function toggle() {
           <svg v-if="dark" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
           <svg v-else width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
         </button>
-        <RouterLink v-if="session.status === 'in'" to="/kabinet" class="btn btn-primary !px-4">{{ t.auth.meta.cabinet }}</RouterLink>
+        <RouterLink v-if="inCabinet" to="/" class="btn btn-ghost hidden !px-4 sm:inline-flex">Saytga qaytish</RouterLink>
+        <RouterLink v-else-if="session.status === 'in'" to="/kabinet" class="btn btn-primary !px-4">{{ t.auth.meta.cabinet }}</RouterLink>
         <template v-else>
           <RouterLink to="/kirish" class="btn btn-ghost hidden sm:inline-flex">{{ t.nav.login }}</RouterLink>
           <RouterLink to="/royxat" class="btn btn-primary hidden !px-4 min-[430px]:inline-flex">{{ t.nav.start }}</RouterLink>
         </template>
-        <button type="button" class="grid h-11 w-11 place-items-center rounded-xl border border-line bg-card md:hidden" :aria-expanded="open" aria-controls="mnav" :aria-label="t.nav.menu" @click="open = !open">
+        <button v-if="!inCabinet" type="button" class="grid h-11 w-11 place-items-center rounded-xl border border-line bg-card md:hidden" :aria-expanded="open" aria-controls="mnav" :aria-label="t.nav.menu" @click="open = !open">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path v-if="!open" d="M4 7h16M4 12h16M4 17h16"/><path v-else d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
     </div>
-    <nav v-show="open" id="mnav" class="wrap border-t border-line pb-3 md:hidden" aria-label="Mobil menyu">
+    <nav v-show="open && !inCabinet" id="mnav" class="wrap border-t border-line pb-3 md:hidden" aria-label="Mobil menyu">
       <RouterLink v-for="n in t.nav.items" :key="n.href" :to="'/' + n.href" class="block rounded-lg px-2 py-3 text-base font-semibold" @click="open = false">{{ n.label }}</RouterLink>
       <RouterLink v-if="session.status === 'in'" to="/kabinet" class="btn btn-primary mt-2 w-full" @click="open = false">{{ t.auth.meta.cabinet }}</RouterLink>
       <template v-else>
