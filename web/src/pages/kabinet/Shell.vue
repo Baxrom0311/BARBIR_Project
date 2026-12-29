@@ -70,7 +70,8 @@ const setupNeeded = ref(false)
 async function refreshSetupNeeded() {
   const s = currentShop()
   setupNeeded.value = false
-  if (shell.status !== 'ready' || !s) return
+  // A linked kassa means the shop is already set up (same rule as the redirect): no check at all.
+  if (shell.status !== 'ready' || !s || (s.devices?.active ?? 0) > 0) return
   try {
     const m = await bo(s.shop_id).modules()
     if (currentShop()?.shop_id === s.shop_id) setupNeeded.value = m.configured === false
