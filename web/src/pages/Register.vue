@@ -69,7 +69,8 @@ async function submit() {
     password.value = ''
     repeat.value = ''
     session.status = 'in'
-    await router.push(next)
+    // A new account sets up its shop first (wizard); the kassa onboarding page keeps priority when it sent us here.
+    await router.push(next === '/kabinet' ? '/kabinet/boshlash?yangi=1' : next)
   } catch (e) {
     const m = mapAuthError(e)
     await fail(m.message, m.field)

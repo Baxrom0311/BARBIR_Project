@@ -5,30 +5,11 @@ import StateBox from '../../components/bo/StateBox.vue'
 import Notice from '../../components/bo/Notice.vue'
 import ShopInfoForm from '../../components/bo/ShopInfoForm.vue'
 import QuickProductsEditor from '../../components/bo/QuickProductsEditor.vue'
+import { MODULE_TEXT, savedType, TYPE_NAME } from '../../lib/onboarding'
 
 // Business type and modules (same profile the kassas apply through the business_modules event).
-const TYPES: Record<string, string> = { grocery: 'Oziq-ovqat va ichimlik', cafe: 'Kafe / restoran', fastfood: 'Fast-food', clothing: 'Kiyim / poyabzal', building: 'Qurilish / xo‘jalik' }
-const MODS: Record<string, [string, string]> = {
-  pack_units: ['Blok / dona', 'Qadoq shtrix-kodi va blok narxi'],
-  weighed: ['Tarozi tovarlari', 'Kg, litr, metr; vazn shtrix-kodi'],
-  marking: ['Markirovka (Asl Belgisi)', 'DataMatrix, qayta sotishni bloklash'],
-  nasiya: ['Nasiya', 'Mijoz qarzi va to‘lovlari'],
-  suppliers_debt: ['Ta’minotchi qarzi', 'Qarz, to‘lov, muddat'],
-  reorder: ['Buyurtma ro‘yxati', 'Minimal / maksimal qoldiq'],
-  price_tags: ['Narx teglari', 'Teg chop etish'],
-  expiry: ['Yaroqlilik muddati', 'Partiya muddati va ogohlantirish'],
-  variants: ['Variantlar', 'O‘lcham / rang'],
-  exchange: ['Almashtirish', 'Vozvrat + yangi sotuv'],
-  seasonal_discounts: ['Mavsumiy chegirma', 'Kolleksiya bo‘yicha'],
-  wholesale: ['Ulgurji narx', 'Narx guruhlari'],
-  delivery: ['Yetkazib berish', 'Manzil va holat'],
-  tables: ['Stollar', 'Ochiq hisob'],
-  kitchen: ['Oshxona', 'Printer / ekran'],
-  modifiers: ['Qo‘shimchalar', 'Menyu modifikatorlari'],
-  recipes: ['Retseptlar', 'Xomashyo hisobdan chiqishi'],
-  waiter: ['Ofitsiant', 'Xizmat haqi'],
-  serials: ['Seriya raqami', 'IMEI, kafolat'],
-}
+const TYPES = TYPE_NAME
+const MODS = MODULE_TEXT
 const data = ref<Modules | null>(null)
 const loading = ref(true)
 const error = ref('')
@@ -39,7 +20,7 @@ const err = ref('')
 
 function fill(m: Modules) {
   data.value = m
-  form.business_type = m.business_type
+  form.business_type = savedType(m)
   const on: Record<string, boolean> = {}
   for (const d of m.registry) on[d.code] = m.effective.includes(d.code)
   form.modules = on

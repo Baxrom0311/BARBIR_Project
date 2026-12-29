@@ -66,7 +66,7 @@ export interface Heartbeat {
 }
 export interface Device { device_id: string; kassa_no: number; app_version: string; first_seen: string; last_seen: string; heartbeat?: Heartbeat }
 export interface ModuleDef { code: string; kind: 'general' | 'cafe' | 'soon' }
-export interface Modules { business_type: string; configured: boolean; modules: Record<string, boolean>; effective: string[]; registry: ModuleDef[]; defaults: Record<string, string[]> }
+export interface Modules { business_type: string; chosen_type?: string; configured: boolean; modules: Record<string, boolean>; effective: string[]; registry: ModuleDef[]; defaults: Record<string, string[]> }
 
 export interface ProductInput {
   name: string; barcode: string; pack_barcode: string; category: string; sku?: string; unit: string; pack_qty: number

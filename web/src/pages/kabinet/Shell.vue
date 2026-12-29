@@ -6,6 +6,7 @@ import { api } from '../../lib/api'
 import { session } from '../../lib/session'
 import { currentShop, loadShell, selectShop, shell } from '../../lib/backoffice'
 import { formatUzPhone } from '../../lib/validation'
+import { markRedirected, shouldOnboard } from '../../lib/onboarding'
 
 // App shell of the owner cabinet: shop switcher + menu (sidebar on wide screens, drawer on phones). Every child page
 // works on shell.shopId and is re-created when the shop changes.
@@ -61,6 +62,24 @@ watch(() => shell.status, (s) => {
   }
 })
 watch(() => route.fullPath, () => { open.value = false })
+
+// A new, unconfigured shop goes through the onboarding wizard first (rule and loop guards: lib/onboarding.ts).
+// Do'konlarim stays reachable so the owner can always manage shops.
+let checking = ''
+async function maybeOnboard() {
+  const s = currentShop()
+  if (shell.status !== 'ready' || !s || freePage.value || checking === s.shop_id) return
+  checking = s.shop_id
+  try {
+    if (await shouldOnboard(s) && shell.shopId === s.shop_id && !freePage.value) {
+      markRedirected(s.shop_id)
+      await router.replace({ path: '/kabinet/boshlash', query: { shop: s.shop_id } })
+    }
+  } finally {
+    checking = ''
+  }
+}
+watch(() => [shell.status, shell.shopId] as const, () => { void maybeOnboard() }, { immediate: true })
 onMounted(() => { loadShell() })
 </script>
 <template>

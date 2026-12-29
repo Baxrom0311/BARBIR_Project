@@ -6228,6 +6228,10 @@ components:
       type: object
       properties:
         business_type: {type: string, enum: [grocery, cafe, fastfood, clothing, building]}
+        chosen_type:
+          type: string
+          enum: ["", grocery, cafe, fastfood, clothing, building]
+          description: "The saved profile's type (cafe / fast-food kept even before a kassa runs cafe mode); empty when never configured."
         configured: {type: boolean}
         modules: {type: object, additionalProperties: {type: boolean}}
         effective: {type: array, items: {type: string}}

@@ -10,6 +10,8 @@ Holat: **tasdiqlangan**. 1-bosqich (poydevor) kodda: bitta ro'yxat `backend/inte
 
 Narx qoidasi (variant + narx ro'yxati + mavsumiy chegirma birga yoqilganda): variantning o'z narxi asosiy narx (tovar `sale_price` o'rniga; variant qatori doim dona); tovar uchun narx ro'yxatida narx / miqdor narxi bo'lsa, u hamma variantga ustun (ro'yxat tovarni narxlaydi, o'lchamni emas; miqdor narxi tovarning barcha variantlari jamini sanaydi); mavsumiy chegirma shundan keyin qator summasidan olinadi. Vozvrat va almashtirishning vozvrat qismi asl chekning narx ro'yxati nomini saqlaydi; almashtirishdagi yangi tovar asl chek ro'yxati bo'yicha narxlanadi (ro'yxat o'chirilgan yoki modul o'chiq bo'lsa Chakana).
 
+2-bosqich (veb) kodda: ro'yxatdan o'tgandan keyin `/kabinet/boshlash` ustasi (do'kon -> biznes turi -> modullar -> tarif -> kassani ulash), `web/src/lib/onboarding.ts`. Kabinet faqat yangi, sozlanmagan (kassa ham, savdo ham yo'q) do'konni ustaga yuboradi. `GET .../modules` javobida `chosen_type` (saqlangan tur, kafe ham) — `/ulash` shu turni oldindan tanlaydi.
+
 ## 1. G'oya
 Ro'yxatdan o'tishda (veb, telefon yoki kassa) egasi biznes turini tanlaydi. Tizim shu turga mos **modullar to'plamini** yoqadi. Keyin egasi Sozlamalarda alohida modulni yoqib/o'chira oladi. Tarif ba'zi modullarni cheklaydi.
 

@@ -284,6 +284,10 @@ func EffectiveModules(p *BusinessModules, features json.RawMessage) []string {
 type ShopModulesView struct {
 	// BusinessType is the resolved type (see ResolveBusinessType).
 	BusinessType string `json:"business_type"`
+	// ChosenType is the type the owner (or a kassa) saved, cafe / fast-food included ("" = never saved). The resolved
+	// BusinessType falls back to grocery for cafe / fast-food until a kassa runs cafe mode; the web onboarding and
+	// the kassa linking page use ChosenType to keep the owner's choice.
+	ChosenType string `json:"chosen_type"`
 	// Configured is false until the owner (or a kassa) saved a module profile: until then the grocery set is on.
 	Configured bool            `json:"configured"`
 	Modules    map[string]bool `json:"modules"`
@@ -309,6 +313,7 @@ func BuildShopModulesView(p *BusinessModules, features json.RawMessage) ShopModu
 			v.Modules[k] = on
 		}
 		v.UpdatedAt = p.UpdatedAt
+		v.ChosenType = NormalizeBusinessType(p.BusinessType)
 	}
 	return v
 }

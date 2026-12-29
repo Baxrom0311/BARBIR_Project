@@ -5,3 +5,5 @@ export const CONTACT = {
   email: '',
 }
 export const SITE_URL = 'https://baribiz.uz/'
+// Kassa (Windows) installer link shown on the last onboarding step. Empty = "ask support" with the contacts above.
+export const KASSA_DOWNLOAD_URL = ''

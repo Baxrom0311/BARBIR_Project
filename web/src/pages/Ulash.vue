@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useHead } from '@unhead/vue'
 import { uz } from '../i18n/uz'
 import { api, ApiError, mapAuthError, normalizeDeviceCode, type DeviceCodeInfo } from '../lib/api'
 import { checkSession, session } from '../lib/session'
 import { STORE_NAME_MAX } from '../lib/validation'
+import { bo } from '../lib/backoffice'
+import { savedType } from '../lib/onboarding'
 import AuthShell from '../components/AuthShell.vue'
 
 // Kassa onboarding: the owner scanned the QR on a fresh kassa (or typed its 6-character code). They log in /
@@ -28,6 +30,22 @@ const busy = ref(false)
 const error = ref('')
 const doneShop = ref('')
 const confirmDeny = ref(false)
+// The type is preselected from the shop's saved profile (onboarding wizard / Sozlamalar) until the owner picks one.
+const typeTouched = ref(false)
+
+async function preselectType(shopId: string) {
+  if (typeTouched.value || !shopId || shopId === 'new' || !info.value) return
+  try {
+    const m = await bo(shopId).modules()
+    const t = savedType(m)
+    if (m.configured && !typeTouched.value && shopChoice.value === shopId && info.value?.business_types.some((b) => b.code === t)) businessType.value = t
+  } catch { /* no hint: the owner picks */ }
+}
+watch(shopChoice, (id, old) => {
+  if (typeTouched.value) return
+  if (old && old !== id) businessType.value = ''
+  void preselectType(id)
+})
 
 const nextPath = computed(() => (code.value ? `/ulash?code=${code.value}` : '/ulash'))
 const signupLink = computed(() => ({ path: '/royxat', query: { next: nextPath.value } }))
@@ -168,7 +186,7 @@ onMounted(async () => {
         <legend class="label">{{ u.typeTitle }}</legend>
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <label v-for="b in info.business_types" :key="b.code" class="flex min-h-[48px] cursor-pointer items-center gap-3 rounded-xl border border-line px-4" :class="businessType === b.code ? 'border-ink' : ''">
-            <input v-model="businessType" type="radio" name="btype" :value="b.code" class="h-5 w-5" :data-test="'type-' + b.code" />
+            <input v-model="businessType" type="radio" name="btype" :value="b.code" class="h-5 w-5" :data-test="'type-' + b.code" @change="typeTouched = true" />
             <span class="font-semibold">{{ b.name }}</span>
           </label>
         </div>

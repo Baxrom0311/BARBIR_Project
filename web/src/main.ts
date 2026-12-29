@@ -11,6 +11,8 @@ export const createApp = ViteSSG(
       { path: '/royxat', component: () => import('./pages/Register.vue') },
       { path: '/shartlar', component: () => import('./pages/Legal.vue'), props: { slug: 'shartlar' } },
       { path: '/maxfiylik', component: () => import('./pages/Legal.vue'), props: { slug: 'maxfiylik' } },
+      // Onboarding wizard: outside the cabinet shell (the shell redirects here, so it must not render the shell).
+      { path: '/kabinet/boshlash', component: () => import('./pages/kabinet/Boshlash.vue') },
       {
         path: '/kabinet',
         component: () => import('./pages/kabinet/Shell.vue'),

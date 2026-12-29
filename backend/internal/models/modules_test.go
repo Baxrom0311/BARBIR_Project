@@ -159,4 +159,11 @@ func TestParseBusinessModules(t *testing.T) {
 	if v.Configured || v.BusinessType != "grocery" || len(v.Effective) != 8 || len(v.Registry) != len(Modules) {
 		t.Errorf("view of a never configured shop: %+v", v)
 	}
+	if v.ChosenType != "" {
+		t.Errorf("never configured shop has a chosen type: %q", v.ChosenType)
+	}
+	// A saved cafe profile without a cafe-mode kassa resolves to grocery but keeps the owner's choice.
+	if v := BuildShopModulesView(&BusinessModules{BusinessType: "cafe", Modules: map[string]bool{}}, nil); v.BusinessType != "grocery" || v.ChosenType != "cafe" || !v.Configured {
+		t.Errorf("cafe profile view: %+v", v)
+	}
 }
