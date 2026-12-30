@@ -219,6 +219,28 @@ Access in front of it.
 
 Without a separate host: set `ADMIN_STATIC_DIR=/srv/baribiz/admin` and open `https://<api-host>/admin/` (same
 origin, nothing else to configure).
+## Kassa installer on baribiz.uz (/yuklab-olish)
+
+The website page `https://baribiz.uz/yuklab-olish` (prerendered, `web/src/pages/YuklabOlish.vue`) links to
+`/yuklab-olish/BariBiz-Setup.exe` and reads `/yuklab-olish/BariBiz-Setup.json` (version, SHA-256, size). The exe is
+never committed. After a release (CI artifact `BariBiz-Setup`, see `docs/RELEASING.md`), on the server:
+
+```sh
+# from the unpacked artifact: BariBiz-Setup-X.Y.Z.exe, BariBiz-Setup-X.Y.Z.exe.sha256, BariBiz-Setup.json
+sha256sum -c BariBiz-Setup-X.Y.Z.exe.sha256
+sudo install -d /srv/baribiz-site/yuklab-olish
+sudo install -m 0644 BariBiz-Setup-X.Y.Z.exe /srv/baribiz-site/yuklab-olish/BariBiz-Setup.exe
+sudo install -m 0644 BariBiz-Setup-X.Y.Z.exe /srv/baribiz-site/yuklab-olish/   # versioned copy (optional)
+sudo install -m 0644 BariBiz-Setup.json /srv/baribiz-site/yuklab-olish/BariBiz-Setup.json
+```
+
+Copy the exe before the JSON, so the page never shows a checksum for a file that is not there yet. Caddy already
+serves `/srv/baribiz-site`; its SPA fallback (`try_files {path} {path}/ /index.html`) does not shadow the files because
+they exist. When deploying a new website build, do not `rsync --delete` over `/srv/baribiz-site/yuklab-olish/`
+(exclude it, or copy the installer again afterwards): the web build contains only `yuklab-olish/index.html`.
+Optionally serve the exe with `Content-Disposition: attachment` and a short cache (`Cache-Control: no-cache`) so a new
+version is picked up at once. Not code-signed yet: browsers and SmartScreen warn; the page explains "Run anyway".
+
 ## Subscription billing (migration 037, env)
 
 PostgreSQL only (code in `backend/internal/billing`). Prepaid: the owner (website) or an admin opens an invoice

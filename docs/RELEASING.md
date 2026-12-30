@@ -25,8 +25,29 @@ The updater offers an update only when the published version is greater than the
      `UPDATES_DIR/latest.json`:
      `{"version":"X.Y.Z","download_url":"BariBiz.exe","sha256":"<hex>","signature":"<contents of BariBiz.exe.sig>","changelog":"..."}`
      (`signature` may also come from the env var `POS_UPDATE_SIGNATURE` next to `POS_LATEST_VERSION`, `POS_UPDATE_URL`, `POS_UPDATE_SHA256`).
-5. Build the installer (`installer/BariBiz.iss`, Inno Setup) for new shops. It is built outside CI today.
+5. Installer for new shops: the same CI run (job `windows-exe`; also `EXE (fast)`) builds it with Inno Setup
+   (`scripts/build_installer.ps1`) and uploads the artifact `BariBiz-Setup`: `BariBiz-Setup-X.Y.Z.exe`, its `.sha256` and
+   `BariBiz-Setup.json`. Publish it on the website (`docs/ops/README.md`, "Kassa installer on baribiz.uz").
 6. Verify on one till first: the update banner, the swap, and that the app runs. Then the rest update themselves.
+
+## Installer (installer/BariBiz.iss)
+
+- Per-user install, no administrator rights: program in `%LOCALAPPDATA%\BariBiz\app\BariBiz.exe`, data in
+  `%LOCALAPPDATA%\BariBiz\` (database, `backups\`). The in-app updater swaps the exe in place, so updated tills and
+  installer-made tills stay identical. Do not change `AppId`: an upgrade finds the old install by it.
+- Installing over an existing install (any version) closes the running kassa (`taskkill`, then forced) and keeps the data.
+  The optional task "toza bazadan boshlash" moves the old database aside as `baribiz.db.eski-<time>` (never deletes it).
+- Uninstall removes the program, shortcuts and the updater's leftovers in `app\`. The data folder is deleted only when the
+  user answers "Ha" to "Ma'lumotlarni ham o'chirish?" (default "Yo'q") and then confirms a second warning; a silent
+  uninstall always keeps it.
+- Tasks: desktop shortcut (on), "Windows bilan birga ishga tushirish" (off, Startup folder shortcut), Xprinter driver
+  (only when `installer/drivers/XprinterDriver.exe` is present at build time).
+- Texts are Uzbek (Latin) via `[Messages]`/`[CustomMessages]`; Inno Setup has no Uzbek translation, the remaining rare
+  dialogs are English.
+- **Not code-signed.** Windows SmartScreen shows "Windows protected your PC"; the user clicks "More info" / "Подробнее",
+  then "Run anyway" ("Baribir ishga tushirish"). The website page `/yuklab-olish` explains this. Removing the warning needs
+  an Authenticode code-signing certificate (OV, or EV for immediate SmartScreen reputation), then `SignTool=` in the
+  `.iss` plus `signtool sign` of `BariBiz.exe` in CI with the certificate kept in a repository secret.
 
 ## 3. How a till updates and rolls back
 

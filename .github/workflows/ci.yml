@@ -118,6 +118,10 @@ jobs:
           else
             echo "UPDATE_SIGNING_KEY not set: release is not signed"
           fi
+      # Inno Setup installer around the exe: BariBiz-Setup-<version>.exe + .sha256 + BariBiz-Setup.json (website manifest).
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: ../scripts/build_installer.ps1 -Exe target/release/BariBiz.exe -OutDir target/installer
       - uses: actions/upload-artifact@v4
         with:
           name: BariBiz-windows
@@ -125,6 +129,15 @@ jobs:
             desktop/target/release/BariBiz.exe
             desktop/target/release/BariBiz.exe.sha256
             desktop/target/release/BariBiz.exe.sig
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BariBiz-Setup
+          path: |
+            desktop/target/installer/BariBiz-Setup-*.exe
+            desktop/target/installer/BariBiz-Setup-*.exe.sha256
+            desktop/target/installer/BariBiz-Setup.json
           if-no-files-found: error
           retention-days: 14
 

@@ -27,6 +27,7 @@ export const uz = {
     primary: 'Bepul boshlash',
     secondary: 'Imkoniyatlar',
     note: 'Windows kassa dasturi + Android ilova (iOS tez orada). Karta talab qilinmaydi.',
+    download: 'Kassa dasturini yuklab olish',
     proofs: [
       { title: 'Internetsiz ishlaydi', text: 'Savdo qurilmaning o‘zida bajariladi' },
       { title: 'Telefonda hisobot', text: 'Bugungi savdo va qoldiq cho‘ntagingizda' },
@@ -226,6 +227,7 @@ export const uz = {
     title: 'Bugunoq kassangizni sinab ko‘ring',
     text: 'Hisob oching va birinchi savdoni qiling.',
     button: 'Bepul boshlash',
+    download: 'Kassa dasturini yuklab olish',
   },
   footer: {
     rights: 'Barcha huquqlar himoyalangan.',

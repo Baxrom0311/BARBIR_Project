@@ -37,6 +37,7 @@ export const createApp = ViteSSG(
         ],
       },
       { path: '/ulash', component: () => import('./pages/Ulash.vue') },
+      { path: '/yuklab-olish', component: () => import('./pages/YuklabOlish.vue') },
       { path: '/:pathMatch(.*)*', component: () => import('./pages/NotFound.vue') },
     ],
     scrollBehavior(to, _from, saved) {

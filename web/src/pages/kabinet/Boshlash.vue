@@ -11,7 +11,7 @@ import {
   nextStep, planAction, prevStep, savedType, STEP_TITLE, stepIndex, STEPS, TYPE_NAME, visibleModules, type Step,
 } from '../../lib/onboarding'
 import { STORE_NAME_MAX } from '../../lib/validation'
-import { CONTACT, KASSA_DOWNLOAD_URL } from '../../config'
+import { CONTACT, KASSA_DOWNLOAD_PAGE, KASSA_DOWNLOAD_URL } from '../../config'
 
 // Onboarding wizard of a new owner (lib/onboarding.ts has the rules). Lives outside the cabinet shell, so the shell's
 // redirect can never loop back into itself. ?shop=<id> picks the shop, ?yangi=1 (right after signup) starts at step 1.
@@ -39,7 +39,8 @@ const planNote = ref('')
 
 const visible = computed(() => (mods.value ? visibleModules(mods.value.registry, type.value) : []))
 const plans = computed(() => billing.value?.plans ?? [])
-const downloadUrl = /^https:\/\//.test(KASSA_DOWNLOAD_URL) ? KASSA_DOWNLOAD_URL : ''
+// The download page (checksum, SmartScreen note, steps) when an installer is published on this site or elsewhere.
+const downloadUrl = /^(https:\/\/|\/)/.test(KASSA_DOWNLOAD_URL) ? KASSA_DOWNLOAD_PAGE : ''
 const hasContact = !!(CONTACT.phone || CONTACT.telegram)
 
 async function go(to: Step) {
@@ -372,7 +373,7 @@ function goBack() {
                 <span class="num grid h-8 w-8 shrink-0 place-items-center rounded-full bg-brand-soft font-extrabold text-brand-ink" aria-hidden="true">1</span>
                 <div class="min-w-0">
                   <p class="font-bold">Kassa dasturini o‘rnating (Windows 10/11)</p>
-                  <a v-if="downloadUrl" :href="downloadUrl" class="btn btn-ghost btn-sm mt-2" rel="noopener" data-test="download">Kassa dasturini yuklab olish</a>
+                  <RouterLink v-if="downloadUrl" :to="downloadUrl" target="_blank" class="btn btn-ghost btn-sm mt-2" data-test="download">Kassa dasturini yuklab olish</RouterLink>
                   <p v-else class="mt-1 text-sm text-mute" data-test="download-ask">
                     O‘rnatish faylini bizdan so‘rang<template v-if="hasContact">:
                       <a v-if="CONTACT.phone" :href="'tel:' + CONTACT.phone" class="num font-bold text-brand-ink underline">{{ CONTACT.phone }}</a>

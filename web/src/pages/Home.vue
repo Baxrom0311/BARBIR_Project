@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useHead } from '@unhead/vue'
 import { uz as t } from '../i18n/uz'
-import { SITE_URL } from '../config'
+import { KASSA_DOWNLOAD_PAGE, SITE_URL } from '../config'
 import PosMock from '../components/PosMock.vue'
 import PhoneMock from '../components/PhoneMock.vue'
 
@@ -36,7 +36,7 @@ useHead({
           <RouterLink to="/royxat" class="btn btn-primary">{{ t.hero.primary }}</RouterLink>
           <RouterLink to="/#imkoniyatlar" class="btn btn-ghost">{{ t.hero.secondary }}</RouterLink>
         </div>
-        <p class="mt-4 text-sm text-mute">{{ t.hero.note }}</p>
+        <p class="mt-4 text-sm text-mute">{{ t.hero.note }} <RouterLink :to="KASSA_DOWNLOAD_PAGE" class="font-bold text-brand-ink underline" data-test="hero-download">{{ t.hero.download }}</RouterLink></p>
         <ul class="mt-8 grid gap-3 sm:grid-cols-3">
           <li v-for="c in t.hero.proofs" :key="c.title" class="rounded-xl border border-line bg-card p-3.5">
             <p class="flex items-center gap-2 text-[15px] font-extrabold"><svg class="shrink-0" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgb(var(--c-brand-ink))" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>{{ c.title }}</p>
@@ -209,7 +209,10 @@ useHead({
         <h2 class="h2">{{ t.cta.title }}</h2>
         <p class="mt-2 text-[#D4D4D8]">{{ t.cta.text }}</p>
       </div>
-      <RouterLink to="/royxat" class="btn btn-primary shrink-0">{{ t.cta.button }}</RouterLink>
+      <div class="flex shrink-0 flex-col gap-3 sm:flex-row">
+        <RouterLink to="/royxat" class="btn btn-primary">{{ t.cta.button }}</RouterLink>
+        <RouterLink :to="KASSA_DOWNLOAD_PAGE" class="btn border border-white/20 text-[#F4F4F5] hover:border-white/50" data-test="cta-download">{{ t.cta.download }}</RouterLink>
+      </div>
     </div>
   </section>
 
