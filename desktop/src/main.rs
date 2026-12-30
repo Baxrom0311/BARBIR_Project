@@ -179,6 +179,9 @@ fn main() {
     }
     hardware::printer::set_tspl_receipts(db.get_setting("printer_language").ok().flatten().as_deref() == Some("tspl"));
     hardware::printer::set_usb_direct(db.get_setting("printer_transport").ok().flatten().as_deref() == Some("usb"));
+    hardware::printer_health::set_status_check(hardware::printer_health::status_check_from_setting(
+        db.get_setting(hardware::printer_health::SETTING_STATUS_CHECK).ok().flatten().as_deref(),
+    ));
 
     if want_demo {
         let _ = std::fs::remove_file(&demo_flag);
@@ -236,15 +239,20 @@ fn main() {
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| "XP-80C".to_string());
-            let online = check_printer_online(&printer_name);
+            // A job that just went out outweighs a spooler that calls the printer offline (printer_health).
+            let health = hardware::printer_health::history_for(&printer_name);
+            let now = hardware::printer_health::now_secs();
+            let check = hardware::printer_health::status_check_enabled();
+            let online = hardware::printer_health::trusted_online(check_printer_online(&printer_name), check, &health, now);
             hw.printer_online.store(online, Ordering::Relaxed);
             // Remote telemetry: the exact state (paper out / offline / error) for the vendor's device list.
             let usb_direct = hardware::printer::usb_direct_enabled();
-            let status = if usb_direct {
+            let raw = if usb_direct || !check {
                 hardware::printer::PrinterStatus::Unknown
             } else {
                 hardware::printer::spooler_status(&printer_name)
             };
+            let status = hardware::printer_health::telemetry_status(raw, check, &health, now);
             crate::sync::telemetry::record_printer(status, usb_direct, online);
             let _ports = list_serial_scanner_ports();
             hw.scanner_online.store(true, Ordering::Relaxed);
@@ -478,6 +486,9 @@ fn main() {
         dev_preview::apply(&ui, &state);
         dev_preview::snapshot_if_requested(&ui, &state);
     }
+
+    // Pulled settings / quick products / modules / cafe state reach the screen at once (sync::remote_refresh).
+    crate::sync::remote_refresh::install(&ui, &state);
 
     // Splash animation + status timer (kept alive until the event loop ends)
     let _ui_timers = timers::start(&ui, &state);

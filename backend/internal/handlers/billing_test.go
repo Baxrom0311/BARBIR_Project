@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -106,5 +107,29 @@ func TestBillingEndpointsWithoutPostgres(t *testing.T) {
 	}
 	if rec := call(http.MethodPost, "/api/v1/admin/billing/shops/lic-x/trial", admin, "application/json"); rec.Code != http.StatusNotImplemented {
 		t.Errorf("admin trial without billing: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Billing admin actions record who did them: the admin gate's principal, not a shared hardcoded name.
+func TestAdminActorOfUsesGatePrincipal(t *testing.T) {
+	req := httptest.NewRequest("POST", "/api/v1/admin/billing/shops/x/trial", nil)
+	if got := adminActorOf(req); got != adminActor {
+		t.Fatalf("no principal: %q", got)
+	}
+	for _, p := range []*adminPrincipal{
+		{Actor: "admin:owner@example.uz", Role: db.AdminRoleOwner},
+		{Actor: "token", Role: db.AdminRoleOwner},
+	} {
+		r := req.WithContext(context.WithValue(req.Context(), adminCtxKey{}, p))
+		if got := adminActorOf(r); got != p.Actor {
+			t.Fatalf("principal %q: got %q", p.Actor, got)
+		}
+		if got := lifecycleActor(r); got != p.Actor {
+			t.Fatalf("lifecycle principal %q: got %q", p.Actor, got)
+		}
+	}
+	empty := req.WithContext(context.WithValue(req.Context(), adminCtxKey{}, &adminPrincipal{}))
+	if got := adminActorOf(empty); got != adminActor {
+		t.Fatalf("empty principal: %q", got)
 	}
 }

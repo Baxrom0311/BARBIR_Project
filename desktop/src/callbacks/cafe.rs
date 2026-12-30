@@ -628,7 +628,13 @@ pub(crate) fn on_timer_tick(ui: &MainWindow, st: &AppState) {
     if APPLIED_VERSION.with(|v| v.get()) == ver {
         return;
     }
-    APPLIED_VERSION.with(|v| v.set(ver));
+    reapply_features(ui, st);
+}
+
+/// UI, menyu va savatni versiyadan qat'i nazar qayta qo'llaydi: pull tranzaksiyasi commit bo'lgandan keyin
+/// `sync::remote_refresh` chaqiradi (versiya commitdan oldin oshadi, timer eski holatni o'qib qolgan bo'lishi mumkin).
+pub(crate) fn reapply_features(ui: &MainWindow, st: &AppState) {
+    APPLIED_VERSION.with(|v| v.set(CafeFeatures::version()));
     let f = features(&st.db);
     apply_features_to_ui(ui, &f);
     refresh_menu(ui, st);

@@ -467,8 +467,14 @@ export component SettingsTab inherits Rectangle {
                                     title: "Chekda vozvrat QR-kodi";
                                     detail: "Kassada skanerlansa, shu chek qaytarish uchun ochiladi";
                                     on: ReceiptCfg.refund-qr;
-                                    last: true;
                                     clicked => { ReceiptCfg.refund-qr = !ReceiptCfg.refund-qr; }
+                                }
+                                ToggleRow {
+                                    title: "Printer holatini tekshirish";
+                                    detail: "Chop etishdan oldin Windows printer holatini so'raydi. Chek chiqsa ham «o'chiq» desa, o'chiring";
+                                    on: ReceiptCfg.status-check;
+                                    last: true;
+                                    clicked => { ReceiptCfg.status-check = !ReceiptCfg.status-check; }
                                 }
                             }
                             // Chop etish jurnali: the last 200 print jobs (time, kind, result, error)

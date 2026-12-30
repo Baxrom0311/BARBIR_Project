@@ -781,6 +781,13 @@ pub fn send_raw_to_queue_only(printer_name: &str, data: &[u8]) -> PrintOutcome {
 }
 
 fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> PrintOutcome {
+    let outcome = send_raw_checked(printer_name, data, allow_usb_direct);
+    // What really happened vouches for (or against) the printer on the next job, the status dot and telemetry.
+    super::printer_health::record_job(printer_name, outcome.sent_to_hardware);
+    outcome
+}
+
+fn send_raw_checked(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> PrintOutcome {
     let converted;
     let data: &[u8] = if TSPL_RECEIPTS.load(std::sync::atomic::Ordering::Relaxed) && !super::tspl_receipt::is_tspl(data) {
         converted = super::tspl_receipt::escpos_to_tspl(data);
@@ -811,8 +818,14 @@ fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> Pri
             }
         }
         // Read the queue's state BEFORE sending (a fault only adds a message: the job is still sent, never blocked).
-        let mut status = spooler_status(printer_name);
-        if usb_failed && !status.is_fault() {
+        // Some drivers report a working USB queue as offline: a job that went out in the last 30 minutes overrules
+        // that, and "Printer holatini tekshirish" = off skips the reading altogether (see printer_health).
+        let health = super::printer_health::history_for(printer_name);
+        let now = super::printer_health::now_secs();
+        let check = super::printer_health::status_check_enabled();
+        let trusted = health.recently_printed(now);
+        let mut status = super::printer_health::pre_print_status(check, || spooler_status(printer_name), &health, now);
+        if usb_failed && check && !trusted && !status.is_fault() {
             // the USB device itself could not be opened: it is unplugged or switched off
             status = PrinterStatus::Offline;
         }
@@ -821,13 +834,17 @@ fn send_raw_impl(printer_name: &str, data: &[u8], allow_usb_direct: bool) -> Pri
         }
         match send_raw_windows(printer_name, data) {
             Ok(written) => {
-                info!(printer = printer_name, bytes = written, usb_failed, "Chek printerga yuborildi");
-                let message = if usb_failed {
+                info!(printer = printer_name, bytes = written, usb_failed, trusted, "Chek printerga yuborildi");
+                // The queue printed the last job too: the USB fallback is the working path, not a warning.
+                let fallback_used = usb_failed && !trusted;
+                let message = if fallback_used {
                     format!("USB ishlamadi, Windows navbati ({printer_name}) ga yuborildi ({written} bayt): chiqmasligi mumkin")
+                } else if usb_failed {
+                    format!("Windows navbati ({printer_name}) ga yuborildi ({written} bayt)")
                 } else {
                     format!("Xprinter ({printer_name}) ga yuborildi ({written} bayt)")
                 };
-                PrintOutcome { sent_to_hardware: true, fallback_used: usb_failed, message: with_status_note(status, message), status }
+                PrintOutcome { sent_to_hardware: true, fallback_used, message: with_status_note(status, message), status }
             }
             Err(err) => {
                 warn!(printer = printer_name, error = %err, "Printer topilmadi, mock rejimda saqlandi");

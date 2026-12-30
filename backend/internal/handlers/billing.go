@@ -23,9 +23,18 @@ import (
 
 const billingMaxBody = 8 << 10
 
-// adminActor names the admin in billing_events / admin_audit_log. There are no personal admin accounts yet: the
-// shared LICENSE_ADMIN_TOKEN is the actor.
+// adminActor is the fallback actor of an admin action when no gate principal is in the request context (never the
+// case behind adminGate; kept so a misrouted call still records something recognisable).
 const adminActor = "admin-token"
+
+// adminActorOf names the admin in billing_events / admin_audit_log: the admin gate's principal ("admin:<email>" for
+// a personal session, "token" for LICENSE_ADMIN_TOKEN), else adminActor.
+func adminActorOf(r *http.Request) string {
+	if p := adminFrom(r.Context()); p != nil && p.Actor != "" {
+		return p.Actor
+	}
+	return adminActor
+}
 
 func (a *API) registerBillingRoutes(handle func(string, func(http.ResponseWriter, *http.Request))) {
 	handle("GET /api/v1/web/shops/{shop_id}/billing", a.webAuth(a.handleWebBilling))
@@ -280,7 +289,7 @@ func (a *API) handleAdminBillingMarkPaid(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_reference"})
 		return
 	}
-	res, err := svc.MarkPaidManual(r.Context(), r.PathValue("id"), body.Method, ref, adminActor)
+	res, err := svc.MarkPaidManual(r.Context(), r.PathValue("id"), body.Method, ref, adminActorOf(r))
 	if err != nil {
 		billingErr(w, "mark paid", err)
 		return
@@ -303,13 +312,13 @@ func (a *API) handleAdminBillingCreateInvoice(w http.ResponseWriter, r *http.Req
 	if body.Cycle == "" {
 		body.Cycle = billing.CycleMonthly
 	}
-	inv, created, err := svc.CreateInvoice(r.Context(), strings.TrimSpace(body.PlanCode), body.Cycle, adminActor)
+	inv, created, err := svc.CreateInvoice(r.Context(), strings.TrimSpace(body.PlanCode), body.Cycle, adminActorOf(r))
 	if err != nil {
 		billingErr(w, "admin create invoice", err)
 		return
 	}
 	if created {
-		if err := svc.Store.AdminAudit(r.Context(), adminActor, "billing_invoice_create", inv.TenantID,
+		if err := svc.Store.AdminAudit(r.Context(), adminActorOf(r), "billing_invoice_create", inv.TenantID,
 			map[string]any{"invoice": inv.Number, "plan_code": inv.PlanCode, "billing_cycle": inv.Cycle, "amount_uzs": inv.AmountUZS}); err != nil {
 			log.Printf("[billing] audit invoice create: %v", err)
 		}
@@ -336,7 +345,7 @@ func (a *API) handleAdminBillingTrial(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_days"})
 		return
 	}
-	sub, err := svc.ExtendTrial(r.Context(), body.Days, adminActor)
+	sub, err := svc.ExtendTrial(r.Context(), body.Days, adminActorOf(r))
 	if err != nil {
 		billingErr(w, "extend trial", err)
 		return
@@ -355,7 +364,7 @@ func (a *API) handleAdminBillingPlan(w http.ResponseWriter, r *http.Request) {
 	if !readBillingBody(w, r, &body) {
 		return
 	}
-	sub, err := svc.ChangePlan(r.Context(), strings.TrimSpace(body.PlanCode), adminActor)
+	sub, err := svc.ChangePlan(r.Context(), strings.TrimSpace(body.PlanCode), adminActorOf(r))
 	if err != nil {
 		billingErr(w, "change plan", err)
 		return

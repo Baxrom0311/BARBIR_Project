@@ -451,13 +451,9 @@ func (a *API) adminAuditDetails(r *http.Request, reason string) map[string]any {
 	return map[string]any{"ip": maskIP(a.clientIP(r)), "reason": reason}
 }
 
-// lifecycleActor is the audit actor of a tenant lifecycle call: the admin gate's principal ("admin:<email>" or
-// "token"), else adminActor (billing.go).
+// lifecycleActor is the audit actor of a tenant lifecycle call (see adminActorOf in billing.go).
 func lifecycleActor(r *http.Request) string {
-	if p := adminFrom(r.Context()); p != nil && p.Actor != "" {
-		return p.Actor
-	}
-	return adminActor
+	return adminActorOf(r)
 }
 
 // lifecycleAudited tells the admin gate that the store already wrote the audit entry in its transaction.

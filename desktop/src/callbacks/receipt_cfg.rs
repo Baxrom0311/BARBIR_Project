@@ -29,6 +29,9 @@ pub(crate) fn load_into_ui(ui: &MainWindow, db: &Database) {
     g.set_blind_z(db.z_blind_close_enabled());
     g.set_kassa_no(cfg.kassa_no as i32);
     g.set_refund_qr(cfg.refund_qr);
+    g.set_status_check(crate::hardware::printer_health::status_check_from_setting(
+        db.get_setting(crate::hardware::printer_health::SETTING_STATUS_CHECK).ok().flatten().as_deref(),
+    ));
     g.set_printer(printer_name(db).into());
     refresh_profile_summary(ui, db);
 }
@@ -100,6 +103,14 @@ pub(crate) fn register(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                         g.set_status(format!("Vozvrat QR sozlamasi saqlanmadi: {err}").into());
                         return;
                     }
+                    let status_check = g.get_status_check();
+                    let value = if status_check { "true" } else { "false" };
+                    if let Err(err) = st.db.set_setting(crate::hardware::printer_health::SETTING_STATUS_CHECK, value) {
+                        g.set_status_error(true);
+                        g.set_status(format!("Printer holati sozlamasi saqlanmadi: {err}").into());
+                        return;
+                    }
+                    crate::hardware::printer_health::set_status_check(status_check);
                     g.set_status_error(false);
                     g.set_status("Chek sozlamalari saqlandi".into());
                 }
