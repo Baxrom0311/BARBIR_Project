@@ -172,3 +172,35 @@ Use this when WAL-G cannot be used, or to move to another PostgreSQL major versi
 5. `x/` contains secrets (`server.env`): delete it (`rm -rf x b.tar.gz.age`) when done.
 
 The automated version of E is `DRILL_MODE=dump baribiz-restore-drill.sh`.
+
+## F. Today's live setup (local age archive, before S3)
+
+Until the S3 bucket exists, production runs the simple `/usr/local/bin/baribiz-backup.sh`
+(copy: [baribiz-backup.sh](./baribiz-backup.sh)): nightly and before every deploy it writes
+`/var/backups/baribiz/baribiz-YYYYMMDD-HHMM.tar.age` (plain tar of `db.dump`, `state.tgz`, `baribiz.env`),
+encrypted to `/etc/baribiz-backup.pub`. The private identity is only on the owner's machine
+(`~/.baribiz-backup-age.key`), never on the server. Local copies are kept 14 days.
+
+Drill (run from the owner's machine; the decrypted dump goes back only to the same server and is deleted):
+
+```bash
+f=$(ssh go-judge 'ls -1 /var/backups/baribiz/*.tar.age | tail -1')
+mkdir -m 0700 drill && cd drill
+ssh go-judge "sudo cat $f" > b.age
+age -d -i ~/.baribiz-backup-age.key b.age | tar -xf - db.dump      # never extract baribiz.env here
+scp -q db.dump go-judge:/tmp/drill.dump && cd .. && rm -rf drill
+ssh go-judge 'sudo chown postgres /tmp/drill.dump
+  sudo -u postgres createdb baribiz_drill
+  sudo -u postgres pg_restore --no-owner --no-acl -d baribiz_drill /tmp/drill.dump
+  # row counts of every public table in both databases, then diff (A.7 does the same)
+  sudo -u postgres dropdb baribiz_drill; sudo rm -f /tmp/drill.dump'
+```
+
+Drill log:
+
+| Date | Archive | Result |
+|------|---------|--------|
+| 2026-12-30 | baribiz-20261230-1613.tar.age | restored cleanly; 68/68 tables identical row counts to production (sales 1072, sync_log 1559, tenants 3), migrations 041 |
+
+Gap: this archive lives on the same server. Losing the server loses the backups too, until the `offsite`
+rclone remote (S3) is configured. That is the top open item in [BACKUP-PITR.md](./BACKUP-PITR.md).
