@@ -459,6 +459,8 @@ export global ReceiptCfg {
     in property <int> start-section: 1;
     // Small QR with the sale id on sale receipts (scan it to open the refund).
     in-out property <bool> refund-qr: true;
+    // "Printer holatini tekshirish": read the Windows spooler state before printing (off for drivers that lie).
+    in-out property <bool> status-check: true;
     in-out property <[PrintLogRow]> print-log: [];
     callback refresh-print-log();
     in-out property <string> paper: "80";

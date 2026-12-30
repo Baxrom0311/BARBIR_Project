@@ -1,6 +1,7 @@
 use crate::db::products::Product;
 use crate::db::{CrashLogRecord, Database, OutboxEvent};
 use crate::updater::UpdaterState;
+use super::remote_refresh::RemoteChanges;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -520,14 +521,20 @@ async fn run_sync_cycle(
     // the pull then continues from the snapshot's cursor instead of replaying the server log from 0. While the
     // bootstrap is still pending (network trouble, unsent local events) the pull waits.
     let (pull_allowed, bootstrapped) = super::bootstrap::maybe_run(db, client, &base_url, &device_id, &sync_token).await;
+    // What the snapshot / pull changed, for the live UI refresh (signalled once, after everything committed).
+    let mut remote = RemoteChanges::NONE;
     if bootstrapped {
-        state.catalog_revision.fetch_add(1, Ordering::Relaxed);
+        remote.add(RemoteChanges::ALL);
     }
 
     // Step 3b (sync protocol v2): pull the other kassas'/phones' events and apply them to this database.
-    if pull_allowed && pull_remote_events(db, client, &base_url, &device_id, &sync_token).await {
+    if pull_allowed && pull_remote_events(db, client, &base_url, &device_id, &sync_token, &mut remote).await {
+        remote.add(RemoteChanges::PRODUCTS);
+    }
+    if remote.contains(RemoteChanges::PRODUCTS) {
         state.catalog_revision.fetch_add(1, Ordering::Relaxed);
     }
+    super::remote_refresh::signal(remote);
 
     // Step 3c: kassa number agreement (once after the first successful auth) and the 5-minute heartbeat.
     // Both swallow every error; neither touches the UI thread.
@@ -744,13 +751,14 @@ struct PullPage {
 /// `GET /api/v1/sync/pull` until `more` is false. Each event is applied in its own transaction (together with its
 /// id and the cursor); the page cursor moves only after the whole page is committed. Network errors, 5xx and replies
 /// that are not our JSON are transient: the cursor stays and the next tick retries. Returns true when the catalog
-/// (stock/products) changed.
+/// (stock/products) changed; `changes` collects what the applied events touched (see `remote_refresh`).
 async fn pull_remote_events(
     db: &Database,
     client: &reqwest::Client,
     base_url: &str,
     device_id: &str,
     sync_token: &str,
+    changes: &mut RemoteChanges,
 ) -> bool {
     // Deferred stock events (product unknown when they arrived) get another chance first.
     let mut catalog_changed = db.retry_deferred_remote_events();
@@ -812,6 +820,7 @@ async fn pull_remote_events(
             match db.apply_remote_event_mode(&ev, device_id, recover) {
                 Ok(crate::db::remote::RemoteOutcome::Applied { catalog_changed: c, warnings }) => {
                     catalog_changed |= c;
+                    changes.add(super::remote_refresh::changes_for(&ev.event_type, c));
                     if recover && ev.device_id == device_id {
                         recovered += 1;
                     }

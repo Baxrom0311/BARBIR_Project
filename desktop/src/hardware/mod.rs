@@ -1,6 +1,7 @@
 pub mod keyboard;
 pub mod print_log;
 pub mod printer;
+pub mod printer_health;
 pub mod receipt_code;
 pub mod receipt_config;
 pub mod scanner;

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Vafoyev/baribr-backend/internal/accounts"
 	"github.com/Vafoyev/baribr-backend/internal/adminauth"
+	"github.com/Vafoyev/baribr-backend/internal/billing"
 	"github.com/Vafoyev/baribr-backend/internal/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -405,6 +406,31 @@ func TestPostgresAdminPanel(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM admin_audit_log`); err == nil {
 		t.Fatal("admin_audit_log must stay append-only")
+	}
+
+	// billing admin actions record the real admin, not a shared "admin-token" name
+	e.a.Billing = billing.NewService(pool, billing.Config{GraceDays: 14, TrialPlan: "dokon"}, nil)
+	expectAdmin(t, e.do("POST", "/api/v1/admin/billing/shops/bill-adm-c/trial", map[string]any{"days": 7}, ownerCookie, nil), 200, "", "billing trial (session)")
+	expectAdmin(t, e.do("POST", "/api/v1/admin/billing/shops/bill-adm-c/trial", map[string]any{"days": 3}, "",
+		map[string]string{"Authorization": "Bearer " + token}), 200, "", "billing trial (token)")
+	var actors []string
+	rows, err := pool.Query(ctx, `SELECT actor FROM billing_events WHERE tenant_id = 'bill-adm-c' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			t.Fatal(err)
+		}
+		actors = append(actors, a)
+	}
+	rows.Close()
+	if len(actors) != 2 || actors[0] != "admin:owner@example.uz" || actors[1] != "token" {
+		t.Fatalf("billing_events actors: %v", actors)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM admin_audit_log WHERE tenant_id = 'bill-adm-c' AND actor = 'admin-token'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("hardcoded admin-token actor in audit: %d %v", n, err)
 	}
 
 	// idle sessions die after 2 hours
