@@ -8,6 +8,10 @@ description = "Bari Biz! — Offline-first Native Windows POS & Warehouse Manage
 name = "BariBiz"
 path = "src/main.rs"
 
+[features]
+# Live end-to-end sync tests (src/sync/e2e_tests.rs) against a running server; see docs/SYNC_PROTOCOL.md.
+e2e = []
+
 [dependencies]
 slint = "1.9"
 rusqlite = { version = "0.32", features = ["bundled"] }

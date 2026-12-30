@@ -90,6 +90,86 @@ jobs:
       # Tests prove the Windows-only code compiles; the optimized release build is made by the release flow.
       - run: cargo test --locked
 
+  e2e:
+    # Real end-to-end sync: the Go server (built from this commit) on PostgreSQL, and simulated kassas that are real
+    # desktop SQLite databases driven by the real sync worker (desktop/src/sync/e2e_tests.rs, feature `e2e`).
+    # How to run it locally: docs/SYNC_PROTOCOL.md, "End-to-end tests".
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: baribr
+          POSTGRES_PASSWORD: baribr
+          POSTGRES_DB: baribr_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U baribr -d baribr_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://baribr:baribr@localhost:5432/baribr_e2e?sslmode=disable
+      E2E_DATABASE_URL: postgres://baribr:baribr@localhost:5432/baribr_e2e?sslmode=disable
+      SYNC_TOKEN: e2e-only-sync-token-not-a-secret
+      PORT: "18080"
+      PUBLIC_BASE_URL: http://127.0.0.1:18080
+      E2E_SERVER_URL: http://127.0.0.1:18080
+      WEB_ALLOWED_ORIGINS: http://e2e.local
+      E2E_WEB_ORIGIN: http://e2e.local
+    steps:
+      - uses: actions/checkout@v4
+      - name: E2E paths and a throwaway licence signing key
+        run: |
+          d="$RUNNER_TEMP/e2e"
+          mkdir -p "$d/updates"
+          {
+            echo "E2E_DIR=$d"
+            echo "E2E_SERVER_BIN=$d/baribiz-server"
+            echo "E2E_SERVER_LOG=$d/server.log"
+            echo "E2E_SERVER_PIDFILE=$d/server.pid"
+            echo "E2E_SERVER_CTL=$GITHUB_WORKSPACE/scripts/e2e/server.sh"
+            echo "LICENSE_STORE_PATH=$d/licenses.json"
+            echo "LOCAL_STORE_PATH=$d/server_sync_data.json"
+            echo "UPDATES_DIR=$d/updates"
+            echo "LICENSE_SIGNING_KEY=$(openssl rand -base64 32)"
+          } >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - name: Build the server
+        working-directory: backend
+        run: go build -o "$E2E_SERVER_BIN" ./cmd/server
+      - name: Linux build dependencies of the desktop crate (Slint, serialport)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libudev-dev libinput-dev libgbm-dev libdrm-dev libseat-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev postgresql-client
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+          key: e2e
+      # Compile first, so the server only runs while the tests do.
+      - name: Build the e2e tests
+        working-directory: desktop
+        run: cargo test --locked --features e2e --no-run
+      - name: Start the server
+        run: bash scripts/e2e/server.sh start
+      - name: Run the e2e scenarios
+        working-directory: desktop
+        timeout-minutes: 10
+        run: cargo test --locked --features e2e sync::e2e_tests:: -- --nocapture --test-threads=1
+      - name: Server log
+        if: always()
+        run: |
+          bash scripts/e2e/server.sh stop || true
+          tail -n 300 "$E2E_SERVER_LOG" || true
+
   # Manual: builds the optimized Windows exe and publishes it as a downloadable artifact.
   windows-exe:
     if: github.event_name == 'workflow_dispatch'

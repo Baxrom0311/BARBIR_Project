@@ -550,3 +550,44 @@ Not an outbox event and not in the pull: guest calls are ephemeral (15 minutes).
   younger than 15 min). The server list is the truth: a call acked by another kassa / phone disappears on the next poll. With the
   module off nothing is sent. A 404/501 (older server) is ignored.
 
+
+## End-to-end tests (CI job `e2e`)
+
+`desktop/src/sync/e2e_tests.rs` proves the protocol against a LIVE server: the Go server built from the same commit runs
+on PostgreSQL, and each simulated kassa is a real desktop SQLite database (temp folder) driven by the real sync worker
+cycle (`run_sync_cycle`), without UI. The owner's web back-office is the real `/api/v1/web/*` API. One test runs the
+scenarios in order (they share one shop and the server restart):
+
+| # | Scenario | Checked |
+|---|---|---|
+| setup | web register (account + trial shop, cookie session), kassas sign in with `POST /api/v1/auth/login` (per-device token) | |
+| 1 | product created on A with stock, A sells, push, B pulls | B / server stock move exactly once; replayed pulls change nothing |
+| 2 | A edits offline, B edits later, B pushes, then A | the newer `updated_at` wins on A, B and the server; A's stale edit loses |
+| 3 | web price change, web `stock-adjust`, web product create + stock | `product_upsert` / `stock_adjust` reach both kassas |
+| 7 | web `POST/PUT /customers`, `PUT /settings` | `customer_upsert` (incl. rename) and `shop_settings` reach both kassas |
+| 4 | `UPDATE server_epoch` via `psql` | both kassas re-queue (`restore_resent > 0`) and re-push; `sales` and `sync_log` row counts and stock unchanged |
+| 5 | fresh kassa C, `arm_snapshot_bootstrap_if_young` | bootstrap from `/restore/snapshot` completes; C's catalog + stock equal A's and B's |
+| 6 | server stopped, A and B sell, server restarted | events wait (never parked), queues drain, server gets every sale once, all three kassas agree |
+
+The module is compiled only with the cargo feature `e2e`, so the normal `cargo test` never needs a server.
+
+Run it like CI does (Linux; the job installs the Slint / serialport build packages listed in `.github/workflows/ci.yml`):
+
+```bash
+# 1. PostgreSQL with an empty database, e.g. docker run -e POSTGRES_USER=baribr -e POSTGRES_PASSWORD=baribr -e POSTGRES_DB=baribr_e2e -p 5432:5432 postgres:16
+export DATABASE_URL=postgres://baribr:baribr@localhost:5432/baribr_e2e?sslmode=disable E2E_DATABASE_URL=$DATABASE_URL
+export SYNC_TOKEN=e2e-only-sync-token-not-a-secret PORT=18080 PUBLIC_BASE_URL=http://127.0.0.1:18080
+export WEB_ALLOWED_ORIGINS=http://e2e.local E2E_WEB_ORIGIN=http://e2e.local E2E_SERVER_URL=http://127.0.0.1:18080
+export LICENSE_SIGNING_KEY=$(openssl rand -base64 32) LICENSE_STORE_PATH=/tmp/e2e/licenses.json UPDATES_DIR=/tmp/e2e/updates
+export E2E_SERVER_BIN=/tmp/e2e/baribiz-server E2E_SERVER_LOG=/tmp/e2e/server.log E2E_SERVER_PIDFILE=/tmp/e2e/server.pid
+export E2E_SERVER_CTL=$PWD/scripts/e2e/server.sh
+mkdir -p /tmp/e2e/updates && (cd backend && go build -o "$E2E_SERVER_BIN" ./cmd/server)
+# 2. server, scenarios, stop
+bash scripts/e2e/server.sh start
+(cd desktop && cargo test --features e2e sync::e2e_tests:: -- --nocapture --test-threads=1)
+bash scripts/e2e/server.sh stop
+```
+
+Needs `psql` on the PATH (epoch rotation and exact row counts). Use an empty database: the test asserts exact counts for
+its own shop only, but the server's signup limits apply per IP. The scenarios take well under a minute; the job's time is
+the first compile of the desktop crate (cached afterwards).

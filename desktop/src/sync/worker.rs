@@ -283,7 +283,7 @@ pub(crate) fn cloud_base_url_with(db: &Database, local_server_ready: bool) -> St
     trimmed
 }
 
-async fn run_sync_cycle(
+pub(crate) async fn run_sync_cycle(
     db: &Database,
     state: &SyncState,
     updater: &UpdaterState,
