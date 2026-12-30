@@ -22,6 +22,7 @@ class HealthInfo {
     this.serverVersion,
     this.error,
     this.pendingHost,
+    this.dataEpoch = '',
   });
 
   final bool ok;
@@ -34,6 +35,21 @@ class HealthInfo {
 
   /// Host waiting for the user's confirmation (`confirm_required` / `queue_decision`).
   final String? pendingHost;
+
+  /// Server data epoch (`data_epoch` / `X-Data-Epoch`); '' from servers that do not send one.
+  final String dataEpoch;
+}
+
+/// Header carrying the server data epoch on `/health` and push replies (same value as `data_epoch`).
+const String kDataEpochHeader = 'X-Data-Epoch';
+
+/// The data epoch of a reply: the body field, else the header ('' when neither is there).
+String dataEpochOf(Object? body, Map<String, String> headers) {
+  final fromBody = body is Map
+      ? (body['data_epoch'] ?? '').toString().trim()
+      : '';
+  if (fromBody.isNotEmpty) return fromBody;
+  return headerValue(headers, kDataEpochHeader) ?? '';
 }
 
 /// Ultra-lean HTTP client communicating directly with Desktop POS (`BariBiz.exe :8080`)
@@ -162,6 +178,7 @@ class BariBizApiClient {
           uptimeSec: (data['uptime_sec'] as num?)?.toInt() ?? 0,
           storeName: rawStore.isEmpty ? null : rawStore,
           serverVersion: rawVer.isEmpty ? null : rawVer,
+          dataEpoch: dataEpochOf(data, resp.headers),
         );
       }
       if (resp.statusCode == 503) {
@@ -436,6 +453,7 @@ class BariBizApiClient {
     try {
       final data = jsonDecode(resp.body);
       if (data is! Map<String, dynamic>) return const PushResult();
+      final epoch = dataEpochOf(data, resp.headers);
       final sent = events.map((e) => e.id).toSet();
       final rawRejected = data['rejected_ids'];
       final rejected = rawRejected is List
@@ -448,7 +466,11 @@ class BariBizApiClient {
                 .where((id) => sent.contains(id) && !rejected.contains(id))
                 .toList()
           : <String>[];
-      return PushResult(accepted: accepted, rejected: rejected.toList());
+      return PushResult(
+        accepted: accepted,
+        rejected: rejected.toList(),
+        dataEpoch: epoch,
+      );
     } catch (_) {
       return const PushResult();
     }
@@ -487,9 +509,16 @@ const int kCatalogPageCap = 200;
 
 /// Outcome of one push: ids stored by the server and ids it refused for good (`rejected_ids`).
 class PushResult {
-  const PushResult({this.accepted = const [], this.rejected = const []});
+  const PushResult({
+    this.accepted = const [],
+    this.rejected = const [],
+    this.dataEpoch = '',
+  });
   final List<String> accepted;
   final List<String> rejected;
+
+  /// Server data epoch of the reply ('' when not sent).
+  final String dataEpoch;
 
   bool get handledNothing => accepted.isEmpty && rejected.isEmpty;
 }

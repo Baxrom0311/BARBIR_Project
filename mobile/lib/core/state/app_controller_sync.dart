@@ -194,6 +194,7 @@ extension AppControllerSync on AppController {
       }
       outbox = [];
       await _persistOutbox();
+      await _clearEpochArchive();
     }
     if (plan.otherShop) {
       // Cached catalog (with cost prices), history, count draft, rejected-event notes and the cafe
@@ -371,6 +372,11 @@ extension AppControllerSync on AppController {
         );
       }
 
+      // Server restore: only the cloud's data epoch counts (the LAN route is a desktop kassa).
+      final isCloud = attempted == SyncRoute.cloud;
+      var repushedNow = isCloud
+          ? await _noteServerEpoch(health.dataEpoch)
+          : 0;
       var rejectedNow = 0;
       var pushedAny = false;
       while (outbox.isNotEmpty) {
@@ -384,6 +390,11 @@ extension AppControllerSync on AppController {
           );
         }
         final acceptedSet = res.accepted.toSet();
+        if (isCloud && acceptedSet.isNotEmpty) {
+          await _archiveAccepted(
+            batch.where((e) => acceptedSet.contains(e.id)),
+          );
+        }
         if (res.rejected.isNotEmpty) {
           // Rejected for good: remember them (bounded) and let the queue move on.
           final rej = res.rejected.toSet();
@@ -423,6 +434,7 @@ extension AppControllerSync on AppController {
             .toList();
         await _persistOutbox();
         await _persistMovements();
+        if (isCloud) repushedNow += await _noteServerEpoch(res.dataEpoch);
       }
 
       var catalogChanged = false;
@@ -464,7 +476,7 @@ extension AppControllerSync on AppController {
           lanHint ??
           (rejectedNow > 0
               ? "$rejectedNow ta amal server tomonidan rad etildi"
-              : null);
+              : (repushedNow > 0 ? epochRepushMessage(repushedNow) : null));
       return true;
     } on SyncException catch (e) {
       if (e.sessionRevoked) {
@@ -491,6 +503,46 @@ extension AppControllerSync on AppController {
         unawaited(syncAll(silent: true));
       }
     }
+  }
+
+  /// Applies a data epoch the cloud reported (see [applyEpoch]). Returns how many archived events went
+  /// back into the outbox (0 unless the server was restored).
+  Future<int> _noteServerEpoch(String seen) async {
+    if (seen.trim().isEmpty) return 0;
+    final host = AppController._hostOf(cloudUrl);
+    final stored = storedEpochFor(_prefs?.getString(_kDataEpoch), host);
+    // An archive of another shop is never sent here.
+    final archive = queueBelongsToOtherShop(eventArchiveShop, currentShopId)
+        ? const <ArchivedEvent>[]
+        : pruneArchive(eventArchive, DateTime.now());
+    final d = applyEpoch(
+      storedEpoch: stored,
+      newEpoch: seen,
+      outbox: outbox,
+      archive: archive,
+    );
+    if (d.epochToStore != stored) {
+      await _prefs?.setString(
+        _kDataEpoch,
+        encodeStoredEpoch(host, d.epochToStore),
+      );
+    }
+    if (d.repushed > 0) {
+      outbox = d.outbox;
+      await _persistOutbox();
+    }
+    return d.repushed;
+  }
+
+  /// Keeps the events the cloud just accepted (bounded, see [archiveAccepted]) for a re-push after a restore.
+  Future<void> _archiveAccepted(Iterable<PendingOutboxEvent> accepted) async {
+    final tag = currentShopId;
+    if (eventArchiveShop != tag) {
+      if (queueBelongsToOtherShop(eventArchiveShop, tag)) eventArchive = [];
+      eventArchiveShop = tag;
+    }
+    eventArchive = archiveAccepted(eventArchive, accepted, DateTime.now());
+    await _persistEventArchive();
   }
 
   void _recordFailure(
@@ -586,7 +638,8 @@ extension AppControllerSync on AppController {
   }
 
   /// Wipes everything cached about the current shop (catalog with cost prices, history, count draft,
-  /// rejected-event notes). The unsent outbox is NOT touched: it is tied to its shop id.
+  /// rejected-event notes, the accepted-events archive and the last server epoch). The unsent outbox is NOT
+  /// touched: it is tied to its shop id.
   Future<void> _wipeShopData() async {
     products = [];
     movements = [];
@@ -601,6 +654,7 @@ extension AppControllerSync on AppController {
     await _persistMovements();
     await _persistFailedEvents();
     await _persistStocktake();
+    await _clearEpochArchive();
   }
 
   /// (Re)arms the next automatic poll. Only while the app is in the foreground; the interval stretches

@@ -56,7 +56,7 @@ Steps:
 What this does not cover:
 
 - Events older than 30 days that were missing from the backup. They are pruned on the kassa and cannot be re-sent.
-- Phones. The mobile outbox has no epoch check yet. Phone events that went through a kassa's Wi-Fi server are re-sent by that kassa.
+- Phone events older than 30 days, or beyond the newest 3000 the phone keeps. Phones re-send the events the cloud accepted on their next sync over the internet (note "Server tiklangan: N ta amal qayta yuborildi"); events that went through a kassa's Wi-Fi server are re-sent by that kassa.
 - The epoch is global. Rotating it after a single-shop `tenantrestore` makes every shop's kassas re-send 30 days of events. That is safe but means a burst of pushes (each shop is still limited to 120 pushes per minute).
 - If a dump from before migration 030 is restored, the migration seeds a new random epoch on start. That has the same effect as rotating it.
 - The single-shop JSON store (`DATABASE_URL` empty) has no epoch, so kassas never re-send after its file is restored.

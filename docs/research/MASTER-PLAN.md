@@ -65,5 +65,5 @@ Faqat kassada qoladi: sotuv, vozvrat, smena ochish/yopish, kassa pul, uskuna soz
 - Zaxira cron'i haqiqatan ishlaydimi va serverdan tashqari nusxa bormi (bugungi zaxira skripti "offsite remote not configured" dedi).
 - 943-son qaror (savdo dasturi reyestri) bo'yicha Soliq qo'mitasining yozma javobi.
 - Haqiqiy hodisa hajmi `sync_log` dan o'lchanishi (masshtab raqamlari taxmin).
-- ~~Server tiklangandan keyin kassalar 30 kunlik hodisalarni qayta yuborishi uchun mexanizm yo'q.~~ Qilindi: `server_epoch` (migratsiya 030), `/health` va push javobida `data_epoch`; tiklashdan keyin epoch aylantiriladi (`docs/ops/README.md`). Mobil ilovada hali yo'q.
+- ~~Server tiklangandan keyin kassalar 30 kunlik hodisalarni qayta yuborishi uchun mexanizm yo'q.~~ Qilindi: `server_epoch` (migratsiya 030), `/health` va push javobida `data_epoch`; tiklashdan keyin epoch aylantiriladi (`docs/ops/README.md`). Mobil ham: bulut qabul qilgan amallarini 30 kun (≤3000 ta) saqlaydi va epoch o'zgarsa qayta yuboradi (`mobile/lib/core/services/epoch_logic.dart`).
 - Kassadagi qaysi ma'lumotlar bulutga bormaydi: `docs/research/sync-coverage.md`.

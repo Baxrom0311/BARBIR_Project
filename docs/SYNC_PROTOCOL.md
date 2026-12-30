@@ -294,6 +294,8 @@ back to the outbox (no echo).
 - Phone talks to the **server** by default (works from anywhere); the LAN path to the desktop stays as an optional fast path.
 - A stocktake from the phone has one event id. If it reaches the desktop by LAN and later by pull, the second arrival is
   dropped by the applied-id table.
+- After a server restore the phone re-pushes the events the cloud accepted in the last 30 days (see "Server restore: data
+  epoch").
 
 ## Owner web back-office (`/api/v1/web/shops/{shop_id}/...`)
 - Website cookie session + the shop must be linked to the account (404 otherwise). Every web write is
@@ -342,7 +344,20 @@ The desktop stores the last epoch it saw in the setting `server_data_epoch` and 
   nothing. `failed` rows are not touched.
 
 Synced rows older than 30 days are pruned on the kassa (`prune_synced_queues`), so a backup older than that loses events
-for good. Phones have no epoch check yet.
+for good.
+
+The phone (`mobile/`) does the same for its own events (`mobile/lib/core/services/epoch_logic.dart`, wired in
+`app_controller_sync.dart`):
+- every event the **cloud** accepts is kept in an archive (SharedPreferences key `baribiz_event_archive`, versioned JSON
+  `{"v":1,"shop":"<outbox shop tag>","entries":[{"acked_at":"...","event":{...}}]}`), at most 30 days old (by ack time)
+  and at most 3000 entries (oldest dropped). Rejected events are not archived; a bad entry is skipped on load;
+- the last epoch is stored per cloud host (`baribiz_data_epoch`, `{"v":1,"host":"...","epoch":"..."}`) and checked on the
+  cloud `/health` of every sync cycle and on every push reply (`data_epoch`, else the `X-Data-Epoch` header). The LAN route
+  (a desktop kassa) is ignored. Same rules as the desktop: no epoch = nothing, first epoch = only stored, a different epoch
+  puts the archived events back at the front of the outbox (ids already queued are skipped) and the normal push loop sends
+  them; the user sees "Server tiklangan: N ta amal qayta yuborildi";
+- the archive and the stored epoch are cleared whenever the phone wipes shop data (logout, revoked session, another shop),
+  clears the queue (including a queue of another shop) or clears all local data, so events never cross shops.
 
 ## Cart removals (`cart_removal`)
 One event per product taken off a receipt before payment (line removed, quantity lowered, basket cleared, receipt cancelled).

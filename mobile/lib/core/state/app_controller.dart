@@ -22,6 +22,7 @@ import '../services/cafe_stats_api.dart';
 import '../services/price_lists_api.dart';
 import '../services/device_api.dart';
 import '../services/device_identity.dart';
+import '../services/epoch_logic.dart';
 import '../app_navigator.dart';
 import '../services/lan_discovery.dart';
 import '../services/login_api.dart';
@@ -71,6 +72,8 @@ const _kStocktake = 'baribiz_stocktake_draft';
 const _kFailedEvents = 'baribiz_failed_events';
 const _kRecentSuppliers = 'baribiz_recent_suppliers';
 const _kOutboxShop = 'baribiz_outbox_shop';
+const _kEventArchive = 'baribiz_event_archive';
+const _kDataEpoch = 'baribiz_data_epoch';
 const _kTrustedHosts = 'baribiz_trusted_hosts';
 const _kShopFeatures = 'baribiz_shop_features';
 const _kShopModules = 'baribiz_shop_modules';
@@ -291,6 +294,11 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _featuresCheckedAt;
   List<WarehouseMovement> movements = [];
   List<PendingOutboxEvent> outbox = [];
+
+  /// Events the cloud accepted (bounded, oldest first), pushed again when the server was restored
+  /// (data epoch changed). Tagged with [eventArchiveShop] like the outbox.
+  List<ArchivedEvent> eventArchive = [];
+  String eventArchiveShop = '';
   StocktakeDraft? stocktake;
 
   BariBizApiClient _apiFor(String url) {
@@ -352,6 +360,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> discardOutbox() async {
     outbox = [];
     await _persistOutbox();
+    await _clearEpochArchive();
     notifyListeners();
   }
 
@@ -472,6 +481,7 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     await _persistCatalog();
     await _persistMovements();
     await _persistOutbox();
+    await _clearEpochArchive();
     notifyListeners();
   }
 
@@ -527,6 +537,10 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     outbox = List<PendingOutboxEvent>.of(queue.events);
     outboxShopId = queue.shop;
     skippedCorruptEntries += queue.skipped;
+    final archive = decodeArchive(_prefs?.getString(_kEventArchive));
+    eventArchive = List<ArchivedEvent>.of(archive.entries);
+    eventArchiveShop = archive.shop;
+    skippedCorruptEntries += archive.skipped;
     movements = _decodeEntries(
       _prefs?.getString(_kMovements),
       WarehouseMovement.fromJson,
@@ -634,6 +648,23 @@ class AppController extends ChangeNotifier with WidgetsBindingObserver {
     }
     // Events and their shop tag are ONE value: a crash can never leave them out of step.
     await _prefs?.setString(_kOutbox, encodeOutbox(outboxShopId, outbox));
+  }
+
+  Future<void> _persistEventArchive() async {
+    if (eventArchive.isEmpty) eventArchiveShop = '';
+    await _prefs?.setString(
+      _kEventArchive,
+      encodeArchive(eventArchiveShop, eventArchive),
+    );
+  }
+
+  /// Forgets the accepted-events archive and the last seen server epoch (shop wiped / switched / queue
+  /// cleared), so events never cross shops.
+  Future<void> _clearEpochArchive() async {
+    eventArchive = [];
+    eventArchiveShop = '';
+    await _prefs?.remove(_kEventArchive);
+    await _prefs?.remove(_kDataEpoch);
   }
 
   Future<void> _persistMovements() async {
