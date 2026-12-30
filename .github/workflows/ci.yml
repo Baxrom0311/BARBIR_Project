@@ -163,7 +163,7 @@ jobs:
       - name: Run the e2e scenarios
         working-directory: desktop
         timeout-minutes: 10
-        run: cargo test --locked --features e2e sync::e2e_tests:: -- --nocapture --test-threads=1
+        run: cargo test --locked --features e2e e2e_tests -- --nocapture --test-threads=1
       - name: Server log
         if: always()
         run: |

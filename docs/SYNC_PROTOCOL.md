@@ -584,7 +584,7 @@ export E2E_SERVER_CTL=$PWD/scripts/e2e/server.sh
 mkdir -p /tmp/e2e/updates && (cd backend && go build -o "$E2E_SERVER_BIN" ./cmd/server)
 # 2. server, scenarios, stop
 bash scripts/e2e/server.sh start
-(cd desktop && cargo test --features e2e sync::e2e_tests:: -- --nocapture --test-threads=1)
+(cd desktop && cargo test --features e2e e2e_tests -- --nocapture --test-threads=1)
 bash scripts/e2e/server.sh stop
 ```
 
