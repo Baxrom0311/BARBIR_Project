@@ -46,6 +46,19 @@ Do every step on staging first (`docs/ops/STAGING.md`), watch it for at least a 
    Watch the logs for `new row violates row-level security policy` (SQLSTATE 42501): a write path without a shop
    on its context. Reads of such a path return empty results instead, so also watch for owners reporting empty
    screens.
+
+   **Staging soak with the smoke script.** Most of the checklist above is automated by
+   `scripts/ops/staging_smoke.sh` (details in `docs/ops/STAGING.md`, "Smoke test script"):
+
+   ```bash
+   ssh go-judge
+   sudo bash -c 'set -a; . /etc/baribiz-staging.env; set +a; BASE=http://127.0.0.1:8081 bash /path/to/scripts/ops/staging_smoke.sh'
+   ```
+
+   It does not cover the nightly tenant backup or QR login (check those by hand). The production FORCE flip
+   requires **several clean runs** on staging with `DB_RLS_FORCE=true` (at least one right after the restart and
+   more spread over the soak day; signup limits allow two runs per hour) **and no 42501 errors** in the staging
+   journal for the whole soak: `journalctl -u baribiz-staging --since "-24h" | grep -c 42501` must print 0.
 5. **Rollback** at any time: unset `DB_RLS_FORCE` (and `DB_RLS_CONTEXT`) and restart; the server runs `NO FORCE`.
    The policies can stay; they cost nothing while not enforced.
 

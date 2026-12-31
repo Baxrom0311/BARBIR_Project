@@ -66,6 +66,34 @@ Choose one:
    `sales`). Note how long they take.
 5. Only then production, using the deploy routine with its backup step first.
 
+### Smoke test script
+
+`scripts/ops/staging_smoke.sh` runs the API side of the smoke test (and the RLS-ROLLOUT.md step 4 checklist) against
+the running staging server, on the host itself:
+
+```bash
+ssh go-judge
+cd /path/to/checkout   # or copy scripts/ops/staging_smoke.sh to the host
+sudo bash -c 'set -a; . /etc/baribiz-staging.env; set +a; BASE=http://127.0.0.1:8081 bash scripts/ops/staging_smoke.sh'
+```
+
+It creates two throwaway trial shops (`smoke-<timestamp>-A/B`) through the public signup, pushes a product, a shift and
+a sale for shop A as a kassa, and checks the phone endpoints, a second kassa's pull, the owner website API, the
+public QR menu and a waiter call, device-code onboarding (approved through A's website session), vendor admin
+`fleet` / `tenants`, `/metrics`, and that shop B (and the legacy `SYNC_TOKEN` shop) sees none of A's data, including
+after B pushes events that reuse A's ids. Last it scans the `baribiz-staging` journal since the start of the run
+for `42501` / row-level security / `shop_context_missing` errors and prints the server's `RLS:` start-up line.
+
+- Output: one line per check, `PASS <name>`, `FAIL <name>: <reason>` or `SKIP <name>: <reason>`, then `SUMMARY`.
+  Exit code 1 when any check failed. Tokens, passwords and cookies are never printed.
+- It refuses to run unless `BASE` contains `:8081` (`SMOKE_ALLOW_ANY=1` overrides; never use it for production).
+- Uses `LICENSE_ADMIN_TOKEN`, `METRICS_TOKEN`, `SYNC_TOKEN` and `WEB_ALLOWED_ORIGINS` from the env file; a missing
+  admin or metrics token turns those checks into `SKIP`.
+- Signup allows 5 per IP per hour and each run makes 2, so at most two runs per hour.
+- The shops stay on staging (harmless; their ids are printed). `SMOKE_CLEANUP=1` asks the admin API to start their
+  deletion; the purge itself is only possible after the 30-day window.
+- Needs only bash, curl and python3 (standard library). `SMOKE_UNIT=none` skips the journal scan.
+
 ## Metrics
 
 The server serves Prometheus metrics at `GET /metrics` (text format 0.0.4, no extra dependencies;
