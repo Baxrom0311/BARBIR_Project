@@ -1,0 +1,7 @@
+[Unit]
+Description=Bari Biz staging smoke test (RLS FORCE soak)
+After=baribiz-staging.service
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/bin/bash -c "set -a; . /etc/baribiz-staging.env; set +a; BASE=http://127.0.0.1:8081 SMOKE_CLEANUP=1 /usr/local/bin/baribiz-staging-smoke.sh"

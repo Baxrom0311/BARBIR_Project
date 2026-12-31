@@ -1,0 +1,7 @@
+[Unit]
+Description=Run the staging smoke test every 3 hours
+[Timer]
+OnCalendar=*-*-* 00/3:17:00
+Persistent=true
+[Install]
+WantedBy=timers.target

@@ -182,3 +182,9 @@ failing `archive_command` makes `pg_wal` grow.
 
 Without Prometheus yet: the systemd units already alert on failure through `baribiz-alert@` (Telegram),
 and `curl -s -H "Authorization: Bearer $METRICS_TOKEN" localhost:8080/metrics | grep backup` gives a manual check.
+
+### Automatic soak (installed 2026-12-31)
+
+`baribiz-staging-smoke.timer` runs `/usr/local/bin/baribiz-staging-smoke.sh` (copy of `scripts/ops/staging_smoke.sh`)
+every 3 hours with `SMOKE_CLEANUP=1` (units in `systemd/`). Results: `journalctl -u baribiz-staging-smoke --since -2d | grep -E "SUMMARY|FAIL"`.
+First manual run 2026-12-31: pass=56 fail=0 skip=0 under `DB_RLS_FORCE=true`.
