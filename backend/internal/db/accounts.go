@@ -65,6 +65,11 @@ INSERT INTO account_shops (account_id, shop_id, store_name) VALUES ($1::uuid, $2
 ON CONFLICT (account_id, shop_id) DO UPDATE
 SET store_name = CASE WHEN EXCLUDED.store_name <> '' THEN EXCLUDED.store_name ELSE account_shops.store_name END`,
 		accountID, shopID, storeName)
+	if err != nil {
+		return err
+	}
+	// The shop also gets its control-plane row (idempotent; a re-link repeats it harmlessly).
+	_, err = s.pool.Exec(ctx, ensureTenantSQL, shopID, storeName, accountID)
 	return err
 }
 

@@ -29,6 +29,23 @@ func TestPostgresSignupAtomic(t *testing.T) {
 	if err != nil || len(shops) != 1 || shops[0].ShopID != "trial-abc" || shops[0].StoreName != "Magazin" {
 		t.Fatalf("shops: %v %+v", err, shops)
 	}
+	// the shop has its control-plane row from the same transaction (migration 042)
+	var tStatus, tName, tOwner string
+	if err := st.pool.QueryRow(ctx, `SELECT status, name, COALESCE(owner_account_id::text, '') FROM tenants WHERE id = 'trial-abc'`).
+		Scan(&tStatus, &tName, &tOwner); err != nil || tStatus != "trial" || tName != "Magazin" || tOwner != acc.ID {
+		t.Fatalf("tenant row: %v %q %q %q", err, tStatus, tName, tOwner)
+	}
+	// linking an existing shop creates its row too, and never overwrites a status billing already set
+	if _, err := st.pool.Exec(ctx, `INSERT INTO tenants (id, status) VALUES ('trial-paid', 'active') ON CONFLICT (id) DO UPDATE SET status = 'active', name = '', owner_account_id = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.LinkShop(ctx, acc.ID, "trial-paid", "Ikkinchi"); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	if err := st.pool.QueryRow(ctx, `SELECT status, name, COALESCE(owner_account_id::text, '') FROM tenants WHERE id = 'trial-paid'`).
+		Scan(&tStatus, &tName, &tOwner); err != nil || tStatus != "active" || tName != "Ikkinchi" || tOwner != acc.ID {
+		t.Fatalf("linked tenant row: %v %q %q %q", err, tStatus, tName, tOwner)
+	}
 	if n, err := st.ShopStoreName(ctx, "trial-abc"); err != nil || n != "Magazin" {
 		t.Fatalf("store name: %q %v", n, err)
 	}
