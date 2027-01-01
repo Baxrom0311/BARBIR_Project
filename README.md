@@ -1,3 +1,5 @@
+> **Arxivlangan (2027-01-01).** Kod endi BARIBIZ tashkilotining alohida private repolarida (backend, desktop, mobile, web, admin, infra). Bu repo faqat tarix uchun qoldirildi.
+
 # Bari Biz! (BARIBR / SAVDO PRO)
 
 Offline-first retail POS and warehouse system for beverage and grocery shops in Uzbekistan.
